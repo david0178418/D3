@@ -30,13 +30,7 @@ jobs:
           app="$PWD/dist/D3-linux-x64.AppImage"
           (cd "$RUNNER_TEMP" && "$app" --appimage-extract > /dev/null)
           export D3_HOME="$RUNNER_TEMP/workspace"
-          Xvfb :99 -screen 0 1280x900x24 &
-          display=$!
-          DISPLAY=:99 "$RUNNER_TEMP/squashfs-root/AppRun" --no-sandbox &
-          desktop=$!
-          trap 'kill "$desktop" "$display"' EXIT
-          curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:4783/main.js -o "$RUNNER_TEMP/main.js"
-          cmp dist/public/main.js "$RUNNER_TEMP/main.js"
+          xvfb-run -a node --experimental-strip-types tests/desktop.ts "$RUNNER_TEMP/squashfs-root/AppRun" --no-sandbox
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop
@@ -67,20 +61,7 @@ jobs:
         shell: pwsh
         run: |
           $env:D3_HOME = "$env:RUNNER_TEMP\workspace"
-          $app = Start-Process ".\D3-windows-x64.exe" -PassThru
-          try {
-            curl.exe -fsS --retry 8 --retry-connrefused http://127.0.0.1:4783/main.js -o main.js
-            if ($LASTEXITCODE -ne 0) { throw 'Could not load D3' }
-            for ($i = 0; $i -lt 30; $i++) {
-              $window = Get-Process -Name D3 -ErrorAction SilentlyContinue | Where-Object MainWindowTitle -Like '*Workspace*'
-              if ($window) { break }
-              Start-Sleep -Seconds 1
-            }
-            if (!$window -or !$window.CloseMainWindow()) { throw 'Missing D3 window' }
-            if (!$app.WaitForExit(20000)) { throw 'D3 did not exit' }
-          } finally {
-            if (!$app.HasExited) { $app.Kill($true) }
-          }
+          node --experimental-strip-types tests/desktop.ts "$PWD\D3-windows-x64.exe"
 
   release:
     if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
@@ -107,5 +88,5 @@ jobs:
           if gh release view -- "$TAG" > /dev/null; then
             gh release upload --clobber -- "$TAG" D3-linux-x64.AppImage D3-windows-x64.exe
           else
-            gh release create --verify-tag --title "$TAG" --notes "Run the portable .exe on Windows or make the AppImage executable and run it on Linux." -- "$TAG" D3-linux-x64.AppImage D3-windows-x64.exe
+            gh release create --verify-tag --title "$TAG" --notes "Run the portable .exe on Windows or make the AppImage executable and run it on Linux. Closing the window keeps D3 running. Launch it again to reopen or use Quit D3 in Settings to stop it." -- "$TAG" D3-linux-x64.AppImage D3-windows-x64.exe
           fi

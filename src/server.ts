@@ -20,6 +20,7 @@ const local = "http://127.0.0.1:" + port
 const base = env.D3_ORIGIN ?? local
 if (base !== local && (!base.startsWith("https://") || new URL(base).origin !== base))
 	throw Error("D3_ORIGIN must be an HTTPS origin without a trailing slash.")
+const electron = process.argv.includes("--electron")
 const compiled = Bun.isStandaloneExecutable
 const assets = compiled ? join(dirname(process.execPath), "public") : join(import.meta.dir, "../dist/public")
 const store = storage(env.D3_HOME ?? join(homedir(), ".local/share/d3"))
@@ -158,7 +159,7 @@ const api = function (path: string, body: unknown, key: string, isLocal: boolean
 	}
 	const desktop = isLocal && key === desktopKey
 	const device = state.devices.find((d) => d.state === "active" && d.hash === digest(key))
-	if (!desktop && !device) return json({ error: "Open the desktop link or pair this browser with D3." }, 401)
+	if (!desktop && !device) return json({ error: "Open D3 or pair this browser from Settings on the desktop." }, 401)
 	if (path === "/workspace") {
 		if (z.object({ revision: z.string() }).safeParse(body).data?.revision === revision)
 			return new Response(null, { status: 204, headers: headers() })
@@ -167,6 +168,7 @@ const api = function (path: string, body: unknown, key: string, isLocal: boolean
 			base,
 			revision,
 			desktop,
+			background: desktop && electron,
 			models,
 			sandbox,
 			shares: state.shares.map(({ codeHash, ...s }) => s),
@@ -241,7 +243,7 @@ function stop() {
 process.once("SIGINT", stop)
 process.once("SIGTERM", stop)
 const address = local + "/#desktop=" + desktopKey
-if (process.argv.includes("--electron")) {
+if (electron) {
 	// The parent owns the write end. EOF also covers an unexpected Electron exit.
 	process.stdin.on("end", stop).on("error", stop).resume()
 	console.log(address)

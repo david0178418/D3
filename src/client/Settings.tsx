@@ -23,6 +23,24 @@ export const Settings = function ({ w, send }: Panel) {
 	return (
 		<div className="stack">
 			<h1>Settings</h1>
+			{w.background && (
+				<section className="card stack">
+					<h2>Background mode</h2>
+					<p>
+						Closing the window keeps tasks and sharing active. Launch D3 again or choose Open D3
+						from the system tray to return.
+					</p>
+					<button
+						className="danger"
+						onClick={async () => {
+							if (confirm("Quit D3? This disconnects all devices and interrupts running tasks."))
+								await call("/shutdown", {})
+						}}
+					>
+						Quit D3
+					</button>
+				</section>
+			)}
 			<section className="card stack">
 				<h2>Personal controls</h2>
 				<label>
@@ -209,12 +227,15 @@ export const Settings = function ({ w, send }: Panel) {
 						requests. Compare the number shown on both devices before approving.
 					</p>
 					<p className="muted">
-						The host must stay awake.{" "}
+						Keep D3 running and the computer awake.{" "}
 						{w.base === location.origin
 							? "This address only works on this computer. Configure private HTTPS to use a phone."
 							: w.base}
 					</p>
-					<button onClick={async () => setInvite(await send({ op: "invite" }))}>
+					<button
+						disabled={w.base === location.origin}
+						onClick={async () => setInvite(await send({ op: "invite" }))}
+					>
 						<Smartphone /> Create 5-minute invitation
 					</button>
 					{invite?.link && (
@@ -256,7 +277,7 @@ export const Settings = function ({ w, send }: Panel) {
 					>
 						<Download /> Export data
 					</button>
-					{w.desktop && (
+					{w.desktop && !w.background && (
 						<button
 							className="danger"
 							onClick={async () => {

@@ -1,8 +1,9 @@
 D3 for Windows and Linux x64
 
 Launch the Windows portable executable or make the Linux AppImage executable
-and run it. Keep the D3 window open for other connected devices.
-Closing the window stops the host and interrupts running tasks.
+and run it. Closing the window keeps D3 running for tasks and connected devices.
+Launch D3 again or choose Open D3 from the system tray to return.
+Choose Quit D3 in Settings or the tray to disconnect devices and stop tasks.
 
 For setup, data storage and troubleshooting, see README.md in this folder.
 

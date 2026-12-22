@@ -12,7 +12,9 @@ On Windows, run `D3-windows-x64.exe`. This portable app extracts its runtime to 
 2. Open **Organize a list**. Edit the unassigned item with the pencil, pin the list and settle the conversation. Open the pin and choose **Start with this resource without AI**. The new conversation uses your corrected list. **Share → Edit the list** allows another browser to update it live.
 3. Try **Chart a budget**. For your own requests, connect a local model as described below. Examples are built in and labeled separately.
 
-Keep the D3 window open while sharing. Closing it or choosing **Settings → Stop desktop host** stops the local host for all devices and interrupts running tasks. Reopening D3 restores the saved workspace.
+Closing the window keeps D3 running in the background. Tasks continue and connected devices can still use the workspace while the computer is awake and reachable. Launch D3 again to return to the same window, or choose **Open D3** from the system tray where available.
+
+To stop D3, choose **Quit D3** in Settings or the tray and confirm. This disconnects devices and interrupts running tasks. Quit before replacing the executable. D3 does not automatically start at login.
 
 ## Build from source
 

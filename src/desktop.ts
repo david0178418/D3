@@ -1,9 +1,22 @@
-import { app, BrowserWindow, dialog, session } from "electron"
+import { app, BrowserWindow, dialog, Menu, nativeImage, session, Tray } from "electron"
 import { spawn } from "node:child_process"
-import { join } from "node:path"
+import { createHash } from "node:crypto"
+import { mkdirSync } from "node:fs"
+import { join, resolve } from "node:path"
 import { createInterface } from "node:readline"
 
+// Scope the single-instance lock to the workspace so separate D3_HOME hosts still work.
+if (process.env.D3_HOME) {
+	const id = createHash("sha256").update(resolve(process.env.D3_HOME)).digest("hex")
+	const profile = join(app.getPath("userData"), id)
+	mkdirSync(profile, { recursive: true })
+	app.setPath("userData", profile)
+}
+
+let tray: Tray | undefined
+
 const start = function () {
+	Menu.setApplicationMenu(null)
 	const root = app.isPackaged ? process.resourcesPath : join(app.getAppPath(), "..")
 	const binary = process.platform === "win32" ? "d3-host.exe" : "d3-host"
 	const host = spawn(join(root, binary), ["--electron"], {
@@ -20,13 +33,14 @@ const start = function () {
 	}
 	host.once("error", fail)
 	host.once("close", (code) => {
-		if (!closing && (!ready || code !== 0)) fail()
-		else app.quit()
+		if (!closing && (!ready || code !== 0)) return fail()
+		closing = true
+		app.quit()
 	})
 	app.on("before-quit", (event) => {
+		closing = true
 		if (!host.pid || host.exitCode !== null || host.signalCode !== null) return
 		event.preventDefault()
-		closing = true
 		host.stdin.end()
 		setTimeout(() => host.kill(), 3000).unref()
 	})
@@ -47,9 +61,43 @@ const start = function () {
 		window.webContents.setWindowOpenHandler(({ url }) =>
 			url === new URL("/notices.txt", address).href ? { action: "allow" } : { action: "deny" },
 		)
-		window.on("closed", () => app.quit())
+		const show = function () {
+			if (closing) return
+			if (window.isMinimized()) window.restore()
+			window.show()
+			window.focus()
+		}
+		app.on("second-instance", show)
+		window.on("close", (event) => {
+			if (closing) return
+			event.preventDefault()
+			window.hide()
+		})
+		const quit = function () {
+			if (closing) return
+			const choice = dialog.showMessageBoxSync({
+				type: "question",
+				buttons: ["Keep running", "Quit D3"],
+				defaultId: 0,
+				cancelId: 0,
+				message: "Quit D3?",
+				detail: "This disconnects all devices and interrupts running tasks.",
+			})
+			if (choice === 1) app.quit()
+		}
+		const icon = nativeImage.createFromPath(join(root, "public/icon-192.png"))
+		tray = new Tray(icon.resize({ width: 24 }))
+		tray.setToolTip("D3 · Workspace")
+		tray.setContextMenu(Menu.buildFromTemplate([
+			{ label: "Open D3", click: show },
+			{ type: "separator" },
+			{ label: "Quit D3", click: quit },
+		]))
+		tray.on("click", show)
+		app.once("will-quit", () => tray?.destroy())
 		void window.loadURL(address).catch(fail)
 	})
 }
 
-void app.whenReady().then(start)
+if (app.requestSingleInstanceLock()) void app.whenReady().then(start)
+else app.quit()
