@@ -249,7 +249,7 @@ export const Sharing = function ({ workspace, item, send }: SharingProps) {
 								}}
 							/>
 							<p>
-								Anyone with the link and separate code has this access. The desktop must stay awake and
+								Anyone with the link and separate code has this access. Keep D3 running and the computer awake and
 								reachable.
 							</p>
 							<button className="primary" disabled={busy || snapshot?.length === 0} onClick={create}>

@@ -91,7 +91,7 @@ const Pair = function ({ invitation }: { invitation?: string }) {
 					</button>
 				</>
 			) : (
-				<p>Open the private link printed by the desktop host, or pair this device from Settings.</p>
+				<p>Open D3 on your computer. To pair this browser, go to Settings → Owner devices in D3.</p>
 			)}
 			{error}
 		</div>
@@ -308,10 +308,12 @@ const App = function () {
 						))}
 					</nav>
 				)}
-				<div className="connection">
-					<i className={offline ? "off" : ""} />
-					{offline ? "Disconnected · retrying" : busy ? "Saving…" : "Desktop connected"}
-				</div>
+				{(!w.background || offline || busy) && (
+					<div className="connection">
+						<i className={offline ? "off" : ""} />
+						{offline ? "Disconnected · retrying" : busy ? "Saving…" : "Desktop connected"}
+					</div>
+				)}
 			</aside>
 			<main>
 				{offline && (

@@ -182,6 +182,7 @@ export const workspaceSchema = stateSchema.extend({
 	revision: z.string(),
 	base: z.string(),
 	desktop: z.boolean(),
+	background: z.boolean().optional(),
 	models: z.array(z.string()),
 	sandbox: z.string(),
 })
