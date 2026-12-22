@@ -1,6 +1,6 @@
 import { $ } from "bun"
-import { copyFile, mkdir, mkdtemp, rm } from "node:fs/promises"
-import { dependencies } from "./package.json"
+import { copyFile, mkdir, rm } from "node:fs/promises"
+import { dependencies, devDependencies, version, name } from "./package.json"
 
 const assets = ["index.html", "manifest.webmanifest", "icon-192.png", "icon-512.png"]
 const stylesAndFrame = ["main.css", "frame.css", "frame.html"]
@@ -31,26 +31,45 @@ await Bun.build({
 	banner: "/*! Third-party notices in /notices.txt */",
 })
 
-if (process.argv.includes("--desktop")) {
-	// Ship the program separately too, so it can be relinked with a modified
-	// runtime. Keep the target version in sync with the bundled Bun notices.
+if (process.argv.includes("--desktop") || process.argv.includes("--start")) {
+	await rm("dist/app", { recursive: true, force: true })
+	await Bun.write("dist/app/package.json", JSON.stringify({
+		name, version, main: "main.cjs", description: "D3 personal workspace", author: "D3 contributors",
+	}))
+	await $`bun build --target node --format cjs --external electron src/desktop.ts --outfile dist/app/main.cjs`
+	// Include the relinkable program alongside the matching runtime notices.
 	await $`bun build --target bun src/server.ts --outfile dist/server.js`
-	await $`bun build --compile --target bun-linux-x64-v1.4.1 --no-compile-autoload-dotenv --no-compile-autoload-bunfig dist/server.js --outfile dist/D3`
+	const targets = process.platform === "win32" ? ["win"] : process.argv.includes("--windows") ? ["linux", "win"] : ["linux"]
+	for (const platform of targets) {
+		const windows = platform === "win"
+		const host = windows ? "d3-host.exe" : "d3-host"
+		const target = windows ? "bun-windows-x64-v1.4.1" : "bun-linux-x64-v1.4.1"
+		await $`bun build --compile --target ${target} --no-compile-autoload-dotenv --no-compile-autoload-bunfig dist/server.js --outfile dist/${host}`
 
-	// Allowlist the files instead of archiving old builds or local work.
-	const files = [...assets, ...stylesAndFrame, "main.js", "frame.js", "notices.txt"]
-	const paths = files.map((name) => `public/${name}`)
-	await $`tar -czf dist/D3-linux-x64.tar.gz --owner=0 --group=0 --transform=s,^,D3/, README.md -C packaging Read-me.txt third-party/Bun-1.4.1.md third-party/WebKit-LGPL-2.0.txt -C ../dist D3 server.js ${paths}`
-
-	if (process.argv.includes("--windows")) {
-		// Reuse the exact allowlisted package contents, swapping only the executable.
-		const staging = await mkdtemp("dist/windows-")
-		try {
-			await $`tar -xzf dist/D3-linux-x64.tar.gz -C ${staging} --exclude=D3/D3`
-			await $`bun build --compile --target bun-windows-x64-v1.4.1 --no-compile-autoload-dotenv --no-compile-autoload-bunfig dist/server.js --outfile ${staging}/D3/D3.exe`
-			await $`python3 -m zipfile -c ../D3-windows-x64.zip D3`.cwd(staging)
-		} finally {
-			await rm(staging, { recursive: true, force: true })
+		if (process.argv.includes("--start")) {
+			delete process.env.ELECTRON_RUN_AS_NODE
+			await $`electron dist/app`
+			break
 		}
+		const config = {
+			appId: "com.deegeegames.d3",
+			productName: "D3",
+			electronVersion: devDependencies.electron,
+			directories: { app: "dist/app", output: "dist" },
+			npmRebuild: false,
+			files: ["main.cjs", "!node_modules/**"],
+			extraResources: [
+				{ from: "dist", filter: [host, "server.js"] },
+				{ from: output, to: "public", filter: [...assets, ...stylesAndFrame, "main.js", "frame.js", "notices.txt"] },
+				{ from: "packaging", filter: ["Read-me.txt", "third-party/**"] },
+				"README.md",
+			],
+			linux: { target: "AppImage", category: "Utility", icon: "public/icon-512.png", artifactName: "D3-linux-x64.AppImage" },
+			// Use a separate NSIS temporary directory for each running instance.
+			portable: { unpackDirName: true },
+			win: { target: "portable", icon: "public/icon-512.png", artifactName: "D3-windows-x64.exe", signAndEditExecutable: process.platform === "win32" },
+		}
+		await Bun.write("dist/builder.json", JSON.stringify(config))
+		await $`electron-builder --config dist/builder.json ${windows ? "--win" : "--linux"} --x64 --publish never`
 	}
 }

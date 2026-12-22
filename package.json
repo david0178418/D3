@@ -7,7 +7,8 @@
 		"check": "tsc --noEmit",
 		"test": "bun test",
 		"build": "bun build.ts",
-		"start": "bun run build && bun src/server.ts",
+		"start": "bun build.ts --start",
+		"host": "bun run build && bun src/server.ts",
 		"desktop": "bun build.ts --desktop"
 	},
 	"dependencies": {
@@ -20,6 +21,8 @@
 		"@types/bun": "^1.5.0",
 		"@types/react": "^19.3.4",
 		"@types/react-dom": "^19.3.0",
+		"electron": "45.8.2",
+		"electron-builder": "26.18.0",
 		"typescript": "^7.1.2"
 	}
 }

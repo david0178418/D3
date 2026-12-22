@@ -241,14 +241,10 @@ function stop() {
 process.once("SIGINT", stop)
 process.once("SIGTERM", stop)
 const address = local + "/#desktop=" + desktopKey
-console.log("Private desktop link (keep it secret)\n" + address)
-if (compiled && env.D3_NO_OPEN !== "1") {
-	const opener = process.platform === "win32"
-		? [join(env.SystemRoot ?? "C:\\Windows", "System32", "rundll32.exe"), "url.dll,FileProtocolHandler"]
-		: ["/usr/bin/xdg-open"]
-	try {
-		Bun.spawn([...opener, address], { stdout: "ignore", stderr: "ignore" }).unref()
-	} catch {
-		console.warn("Open the private link above in your browser.")
-	}
+if (process.argv.includes("--electron")) {
+	// The parent owns the write end. EOF also covers an unexpected Electron exit.
+	process.stdin.on("end", stop).on("error", stop).resume()
+	console.log(address)
+} else {
+	console.log("Private desktop link (keep it secret)\n" + address)
 }

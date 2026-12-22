@@ -1,16 +1,16 @@
 D3 for Windows and Linux x64
 
-Keep the extracted folder together. Double-click D3.exe or D3 to open your workspace
-in your default browser. You can try the examples without an account.
-Closing a browser tab leaves D3 running for other connected devices.
-Use the desktop shutdown control when you want to stop the host.
+Launch the Windows portable executable or make the Linux AppImage executable
+and run it. Keep the D3 window open for other connected devices.
+Closing the window stops the host and interrupts running tasks.
 
 For setup, data storage and troubleshooting, see README.md in this folder.
 
 Third-party notices
 
 The browser and host use the libraries credited in public/notices.txt.
-The desktop executable includes Bun 1.4.1 and its JavaScriptCore runtime.
+Electron and Chromium notices are in the application directory.
+The d3-host executable includes Bun 1.4.1 and its JavaScriptCore runtime.
 See third-party/ for Bun's notices and the WebKit library terms.
 
 To replace the runtime, build your modified Bun from the bun-v1.4.1 tag
