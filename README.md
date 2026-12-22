@@ -1,31 +1,31 @@
 # D3
 
-Turn a request into a tool you can use again. Compare two images, ask someone to choose one, or keep an editable list for your next trip. D3 runs on a Windows or Linux desktop and opens in a browser. Your conversations, files and decisions stay on the host unless you choose to share them.
+Turn a request into a tool you can use again. Compare two images, ask someone to choose one, or keep an editable list for your next trip. D3 opens in its own Electron window on Windows and Linux. Your conversations, files and decisions stay on the host unless you choose to share them.
 
 This is a development preview for small personal workspaces. Each new Git tag pushed to GitHub triggers checks and publishes both x64 packages on [Releases](https://github.com/david0178418/D3/releases) after they pass.
 
 ## Try a task
 
-Download `D3-windows-x64.zip` or `D3-linux-x64.tar.gz` and extract the entire folder. Double-click **D3.exe** on Windows or **D3** on Linux. Keep the executable beside `public/`. You need a default browser and, on Linux, glibc and `xdg-open`. No account, CLI or model is needed for the examples.
+On Windows, run `D3-windows-x64.exe`. This portable app extracts its runtime to a temporary directory at launch. On Linux, download `D3-linux-x64.AppImage`, run `chmod +x D3-linux-x64.AppImage` and open it. If FUSE is unavailable, try `./D3-linux-x64.AppImage --appimage-extract-and-run`. No account, CLI or model is needed for the examples.
 
 1. Open **Compare images**. Drag the divider and choose a version. To ask someone else first, use **Share** in the comparison, review the preview and choose **Create link and code**. Send the link and code separately. Their choice and note appear in the task.
 2. Open **Organize a list**. Edit the unassigned item with the pencil, pin the list and settle the conversation. Open the pin and choose **Start with this resource without AI**. The new conversation uses your corrected list. **Share → Edit the list** allows another browser to update it live.
 3. Try **Chart a budget**. For your own requests, connect a local model as described below. Examples are built in and labeled separately.
 
-Closing a tab leaves the host running. Reopen <http://127.0.0.1:4783> in the same browser profile. Use **Settings → Stop desktop host** before relaunching. A restart issues a fresh private desktop link. Never send that link to someone else.
+Keep the D3 window open while sharing. Closing it or choosing **Settings → Stop desktop host** stops the local host for all devices and interrupts running tasks. Reopening D3 restores the saved workspace.
 
 ## Build from source
 
-Use Linux x86-64 with glibc, [Bun](https://bun.com) 1.4.1 and GNU tar. From a checkout of this revision, run
+Use Linux x86-64 with glibc, [Bun](https://bun.com) 1.4.1 and Node.js 24. From a checkout of this revision, run
 
 ```sh
 bun install --frozen-lockfile
 bun run check
 bun test
-bun run desktop
+bun start
 ```
 
-Extract `dist/D3-linux-x64.tar.gz` to install. To also cross-compile `dist/D3-windows-x64.zip`, run `bun run desktop --windows` with Python 3 installed. Alternatively run `bun start` in the checkout and open the private URL printed to the terminal. Stop with Ctrl+C. Browser assets and desktop packaging include third-party notices.
+Run `bun run desktop` to build `dist/D3-linux-x64.AppImage`. Add `--windows` to also build `dist/D3-windows-x64.exe`. The first build downloads Electron and packaging tools. For a browser-only host, run `bun run host`, open the private URL printed to the terminal and stop with Ctrl+C. Never share that URL.
 
 ## Use a local model
 
@@ -53,7 +53,7 @@ The default address is loopback only. To try sharing on one desktop, open a gues
 
 ```sh
 tailscale serve http://127.0.0.1:4783
-D3_ORIGIN=https://desktop.example.ts.net ./D3
+D3_ORIGIN=https://desktop.example.ts.net ./D3-linux-x64.AppImage
 ```
 
 From the desktop, use **Settings → Owner devices**. Open the five-minute invitation on your own phone, request pairing, compare the displayed numbers and approve on the desktop. This grants full owner access, including model requests and deletion. Revoke devices in Settings. Use the browser's install or Add to Home Screen command where supported. A separate app profile may need its own pairing.
@@ -64,6 +64,6 @@ The desktop must stay awake and connected. Clients poll while open, report lost 
 
 ## Storage and current limits
 
-Local data lives under `~/.local/share/d3` in SQLite and a separate attachment directory. Protect the desktop account and disk. Set `D3_HOME` to a dedicated private directory for another workspace, `D3_PORT` to change the loopback port or `D3_NO_OPEN=1` to suppress desktop browser launch. Run one host per workspace.
+Local data lives under `~/.local/share/d3` in SQLite and a separate attachment directory. Protect the desktop account and disk. Set `D3_HOME` to a dedicated private directory for another workspace or `D3_PORT` to change the loopback port. Run one host per workspace.
 
 This preview supports one owner with paired devices and scoped guests. Desktop and touch-sized Chromium sessions have been exercised on Linux using synthetic data and a local HTTPS proxy. Physical phones, off-network operation and installation on other operating systems remain unverified. There is no hosted relay or background service for a sleeping desktop.

@@ -27,18 +27,22 @@ jobs:
       - run: bun run desktop --windows
       - name: Check extracted Linux package
         run: |
-          tar -xzf dist/D3-linux-x64.tar.gz -C "$RUNNER_TEMP"
-          D3_HOME="$RUNNER_TEMP/workspace" D3_NO_OPEN=1 "$RUNNER_TEMP/D3/D3" > /dev/null &
-          host=$!
-          trap 'kill "$host"' EXIT
+          app="$PWD/dist/D3-linux-x64.AppImage"
+          (cd "$RUNNER_TEMP" && "$app" --appimage-extract > /dev/null)
+          export D3_HOME="$RUNNER_TEMP/workspace"
+          Xvfb :99 -screen 0 1280x900x24 &
+          display=$!
+          DISPLAY=:99 "$RUNNER_TEMP/squashfs-root/AppRun" --no-sandbox &
+          desktop=$!
+          trap 'kill "$desktop" "$display"' EXIT
           curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:4783/main.js -o "$RUNNER_TEMP/main.js"
           cmp dist/public/main.js "$RUNNER_TEMP/main.js"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop
           path: |
-            dist/D3-linux-x64.tar.gz
-            dist/D3-windows-x64.zip
+            dist/D3-linux-x64.AppImage
+            dist/D3-windows-x64.exe
           compression-level: 0
           retention-days: 7
           overwrite: true
@@ -59,21 +63,23 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: desktop
-      - name: Check extracted Windows package
+      - name: Check portable Windows package
         shell: pwsh
         run: |
-          Expand-Archive D3-windows-x64.zip -DestinationPath $env:RUNNER_TEMP
           $env:D3_HOME = "$env:RUNNER_TEMP\workspace"
-          $env:D3_NO_OPEN = '1'
-          $app = Start-Process "$env:RUNNER_TEMP\D3\D3.exe" -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\host.log"
+          $app = Start-Process ".\D3-windows-x64.exe" -PassThru
           try {
-            curl.exe -fsS --retry 5 --retry-connrefused http://127.0.0.1:4783/main.js -o main.js
+            curl.exe -fsS --retry 8 --retry-connrefused http://127.0.0.1:4783/main.js -o main.js
             if ($LASTEXITCODE -ne 0) { throw 'Could not load D3' }
-            if ((Get-FileHash main.js).Hash -ne (Get-FileHash "$env:RUNNER_TEMP\D3\public\main.js").Hash) {
-              throw 'Unexpected browser bundle'
+            for ($i = 0; $i -lt 30; $i++) {
+              $window = Get-Process -Name D3 -ErrorAction SilentlyContinue | Where-Object MainWindowTitle -Like '*Workspace*'
+              if ($window) { break }
+              Start-Sleep -Seconds 1
             }
+            if (!$window -or !$window.CloseMainWindow()) { throw 'Missing D3 window' }
+            if (!$app.WaitForExit(20000)) { throw 'D3 did not exit' }
           } finally {
-            if (!$app.HasExited) { $app.Kill() }
+            if (!$app.HasExited) { $app.Kill($true) }
           }
 
   release:
@@ -99,7 +105,7 @@ jobs:
             exit 1
           fi
           if gh release view -- "$TAG" > /dev/null; then
-            gh release upload --clobber -- "$TAG" D3-linux-x64.tar.gz D3-windows-x64.zip
+            gh release upload --clobber -- "$TAG" D3-linux-x64.AppImage D3-windows-x64.exe
           else
-            gh release create --verify-tag --title "$TAG" --notes "Extract the entire archive, then run D3.exe on Windows or D3 on Linux." -- "$TAG" D3-linux-x64.tar.gz D3-windows-x64.zip
+            gh release create --verify-tag --title "$TAG" --notes "Run the portable .exe on Windows or make the AppImage executable and run it on Linux." -- "$TAG" D3-linux-x64.AppImage D3-windows-x64.exe
           fi
