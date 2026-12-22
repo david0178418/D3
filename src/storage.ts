@@ -76,11 +76,14 @@ export const storage = function (root: string) {
 			}
 			return { asset: id }
 		})
-		const fd = openSync(files, "r")
-		try {
-			fsyncSync(fd)
-		} finally {
-			closeSync(fd)
+		// Windows supports flushing the attachment file above, but not a directory fd.
+		if (process.platform !== "win32") {
+			const fd = openSync(files, "r")
+			try {
+				fsyncSync(fd)
+			} finally {
+				closeSync(fd)
+			}
 		}
 		db.run("INSERT OR REPLACE INTO workspace VALUES (1,?)", [content])
 		// Remove only files from the previous commit and only empty task folders.

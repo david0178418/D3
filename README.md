@@ -1,12 +1,12 @@
 # D3
 
-Turn a request into a tool you can use again. Compare two images, ask someone to choose one, or keep an editable list for your next trip. D3 runs on a Linux desktop and opens in a browser. Your conversations, files and decisions stay on the host unless you choose to share them.
+Turn a request into a tool you can use again. Compare two images, ask someone to choose one, or keep an editable list for your next trip. D3 runs on a Windows or Linux desktop and opens in a browser. Your conversations, files and decisions stay on the host unless you choose to share them.
 
-This is a development preview for small personal workspaces. No release has been published.
+This is a development preview for small personal workspaces. Each new Git tag pushed to GitHub triggers checks and publishes both x64 packages on [Releases](https://github.com/david0178418/D3/releases) after they pass.
 
 ## Try a task
 
-With the Linux x64 package, extract the entire folder and double-click **D3**. Keep the executable beside `public/`. A desktop with a default browser and `xdg-open` is required. No account, CLI or model is needed for the examples.
+Download `D3-windows-x64.zip` or `D3-linux-x64.tar.gz` and extract the entire folder. Double-click **D3.exe** on Windows or **D3** on Linux. Keep the executable beside `public/`. You need a default browser and, on Linux, glibc and `xdg-open`. No account, CLI or model is needed for the examples.
 
 1. Open **Compare images**. Drag the divider and choose a version. To ask someone else first, use **Share** in the comparison, review the preview and choose **Create link and code**. Send the link and code separately. Their choice and note appear in the task.
 2. Open **Organize a list**. Edit the unassigned item with the pencil, pin the list and settle the conversation. Open the pin and choose **Start with this resource without AI**. The new conversation uses your corrected list. **Share → Edit the list** allows another browser to update it live.
@@ -25,7 +25,7 @@ bun test
 bun run desktop
 ```
 
-Extract `dist/D3-linux-x64.tar.gz` to install. Alternatively run `bun start` in the checkout and open the private URL printed to the terminal. Stop with Ctrl+C. Browser assets and desktop packaging include third-party notices.
+Extract `dist/D3-linux-x64.tar.gz` to install. To also cross-compile `dist/D3-windows-x64.zip`, run `bun run desktop --windows` with Python 3 installed. Alternatively run `bun start` in the checkout and open the private URL printed to the terminal. Stop with Ctrl+C. Browser assets and desktop packaging include third-party notices.
 
 ## Use a local model
 
@@ -37,7 +37,7 @@ Start [Ollama](https://ollama.com/download) on the same computer and install a l
 
 Each request includes the prompt and the selected resource's current text, rows or chart data. Other messages stay out of the request. Review the data and approve once, or remember that scope for the same owner, task and model. Revoke under **Settings → Agent & permissions**. Revocation stops future use of a grant. Use **Stop** to interrupt a running request.
 
-Python runs only when the Linux isolation probe succeeds. It requires system Python 3, user namespaces, Bubblewrap with nested namespaces disabled, libffi 8 and libseccomp 2. A fresh temporary filesystem, syscall restrictions and resource limits restrict each run. Printed text becomes a document. Scratch files disappear. If isolation fails, Settings explains why calculations are disabled. Other tools still work.
+Python calculations are unavailable on Windows. On Linux, Python runs only when the Linux isolation probe succeeds. It requires system Python 3, user namespaces, Bubblewrap with nested namespaces disabled, libffi 8 and libseccomp 2. A fresh temporary filesystem, syscall restrictions and resource limits restrict each run. Printed text becomes a document. Scratch files disappear. If isolation fails, Settings explains why calculations are disabled. Other tools still work.
 
 ## Keep or put away work
 

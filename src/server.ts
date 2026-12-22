@@ -8,7 +8,7 @@ import { digest, storage } from "./storage"
 import { actionSchema, guestActionSchema, type State, type Task, type Workspace } from "./shared"
 import { change, Denied, finish, maintain, respond, secret, sharedView, type Job } from "./domain"
 
-process.umask(0o077)
+if (process.platform !== "win32") process.umask(0o077)
 const env = process.env
 const port = z.coerce
 	.number()
@@ -20,7 +20,7 @@ const local = "http://127.0.0.1:" + port
 const base = env.D3_ORIGIN ?? local
 if (base !== local && (!base.startsWith("https://") || new URL(base).origin !== base))
 	throw Error("D3_ORIGIN must be an HTTPS origin without a trailing slash.")
-const compiled = import.meta.dir.startsWith("/$bunfs/")
+const compiled = Bun.isStandaloneExecutable
 const assets = compiled ? join(dirname(process.execPath), "public") : join(import.meta.dir, "../dist/public")
 const store = storage(env.D3_HOME ?? join(homedir(), ".local/share/d3"))
 const desktopKey = secret()
@@ -242,6 +242,13 @@ process.once("SIGINT", stop)
 process.once("SIGTERM", stop)
 const address = local + "/#desktop=" + desktopKey
 console.log("Private desktop link (keep it secret)\n" + address)
-if (compiled && env.D3_NO_OPEN !== "1" && (await Bun.file("/usr/bin/xdg-open").exists())) {
-	Bun.spawn(["/usr/bin/xdg-open", address], { stdout: "ignore", stderr: "ignore" }).unref()
+if (compiled && env.D3_NO_OPEN !== "1") {
+	const opener = process.platform === "win32"
+		? [join(env.SystemRoot ?? "C:\\Windows", "System32", "rundll32.exe"), "url.dll,FileProtocolHandler"]
+		: ["/usr/bin/xdg-open"]
+	try {
+		Bun.spawn([...opener, address], { stdout: "ignore", stderr: "ignore" }).unref()
+	} catch {
+		console.warn("Open the private link above in your browser.")
+	}
 }

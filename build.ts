@@ -1,5 +1,5 @@
 import { $ } from "bun"
-import { copyFile, mkdir } from "node:fs/promises"
+import { copyFile, mkdir, mkdtemp, rm } from "node:fs/promises"
 import { dependencies } from "./package.json"
 
 const assets = ["index.html", "manifest.webmanifest", "icon-192.png", "icon-512.png"]
@@ -41,4 +41,16 @@ if (process.argv.includes("--desktop")) {
 	const files = [...assets, ...stylesAndFrame, "main.js", "frame.js", "notices.txt"]
 	const paths = files.map((name) => `public/${name}`)
 	await $`tar -czf dist/D3-linux-x64.tar.gz --owner=0 --group=0 --transform=s,^,D3/, README.md -C packaging Read-me.txt third-party/Bun-1.4.1.md third-party/WebKit-LGPL-2.0.txt -C ../dist D3 server.js ${paths}`
+
+	if (process.argv.includes("--windows")) {
+		// Reuse the exact allowlisted package contents, swapping only the executable.
+		const staging = await mkdtemp("dist/windows-")
+		try {
+			await $`tar -xzf dist/D3-linux-x64.tar.gz -C ${staging} --exclude=D3/D3`
+			await $`bun build --compile --target bun-windows-x64-v1.4.1 --no-compile-autoload-dotenv --no-compile-autoload-bunfig dist/server.js --outfile ${staging}/D3/D3.exe`
+			await $`python3 -m zipfile -c ../D3-windows-x64.zip D3`.cwd(staging)
+		} finally {
+			await rm(staging, { recursive: true, force: true })
+		}
+	}
 }
