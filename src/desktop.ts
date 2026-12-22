@@ -5,6 +5,8 @@ import { mkdirSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { createInterface } from "node:readline"
 
+if (process.platform === "win32") app.setAppUserModelId("com.deegeegames.d3")
+
 // Scope the single-instance lock to the workspace so separate D3_HOME hosts still work.
 if (process.env.D3_HOME) {
 	const id = createHash("sha256").update(resolve(process.env.D3_HOME)).digest("hex")

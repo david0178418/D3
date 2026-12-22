@@ -2,6 +2,15 @@ import { $ } from "bun"
 import { copyFile, mkdir, rm } from "node:fs/promises"
 import { dependencies, devDependencies, version, name } from "./package.json"
 
+// Windows stores each numeric version component in a 16-bit word.
+if (process.env.GITHUB_REF_TYPE === "tag") {
+	const tag = process.env.GITHUB_REF_NAME
+	const parts = version.split(".")
+	if (tag !== version || parts.length !== 3 || !parts.every(part => /^(0|[1-9]\d*)$/.test(part) && Number(part) <= 65535)) {
+		throw new Error(`Expected a MAJOR.MINOR.PATCH tag matching package.json (${version}), received ${tag}`)
+	}
+}
+
 const assets = ["index.html", "manifest.webmanifest", "icon-192.png", "icon-512.png"]
 const stylesAndFrame = ["main.css", "frame.css", "frame.html"]
 const output = "dist/public"
@@ -67,7 +76,7 @@ if (process.argv.includes("--desktop") || process.argv.includes("--start")) {
 			linux: { target: "AppImage", category: "Utility", icon: "public/icon-512.png", artifactName: "D3-linux-x64.AppImage" },
 			// Use a separate NSIS temporary directory for each running instance.
 			portable: { unpackDirName: true },
-			win: { target: "portable", icon: "public/icon-512.png", artifactName: "D3-windows-x64.exe", signAndEditExecutable: process.platform === "win32" },
+			win: { target: "portable", icon: "public/icon-512.png", artifactName: "D3-windows-x64.exe" },
 		}
 		await Bun.write("dist/builder.json", JSON.stringify(config))
 		await $`electron-builder --config dist/builder.json ${windows ? "--win" : "--linux"} --x64 --publish never`

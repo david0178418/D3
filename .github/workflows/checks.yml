@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 jobs:
-  verify:
+  packages:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -42,7 +42,7 @@ jobs:
           overwrite: true
 
   windows:
-    needs: verify
+    needs: packages
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
@@ -63,9 +63,17 @@ jobs:
           $env:D3_HOME = "$env:RUNNER_TEMP\workspace"
           node --experimental-strip-types tests/desktop.ts "$PWD\D3-windows-x64.exe"
 
+  verify:
+    if: always()
+    needs: [packages, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require both desktop checks
+        run: test "${{ needs.packages.result }}" = success && test "${{ needs.windows.result }}" = success
+
   release:
     if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
-    needs: windows
+    needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
