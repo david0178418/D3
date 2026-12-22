@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs"
 import { once } from "node:events"
 import { setTimeout as delay } from "node:timers/promises"
 import { chromium, _electron } from "playwright-core"
+import manifest from "../package.json" with { type: "json" }
 
 const [, , executable, ...args] = process.argv
 assert(executable && process.env.D3_HOME)
@@ -50,6 +51,8 @@ const page = await getWindow()
 assert(page)
 const prompt = page.getByPlaceholder("What would you like to work on?")
 await prompt.fill("Unsent draft")
+const agent = await page.evaluate(() => navigator.userAgent)
+assert(agent.split(" ").includes(`${manifest.name}/${manifest.version}`), agent)
 const windowsTarget = `
 	Get-CimInstance Win32_Process -Filter "ParentProcessId = ${running.pid} AND Name = 'D3.exe'" |
 	ForEach-Object { Get-Process -Id $_.ProcessId } |
@@ -60,7 +63,9 @@ if (linux) {
 } else {
 	execFileSync("pwsh", ["-NoProfile", "-Command", `
 		$window = ${windowsTarget.trim()}
-		if (!$window -or !$window.CloseMainWindow()) { exit 1 }
+		$ErrorActionPreference = "Stop"
+		./tests/windows.ps1 -Launcher (Get-Process -Id ${running.pid}).Path -Application $window.Path
+		if (!$window.CloseMainWindow()) { exit 1 }
 	`])
 }
 const expectVisible = async function (expected: boolean) {
