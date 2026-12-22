@@ -1,0 +1,15 @@
+{
+	"id": "/",
+	"start_url": "/",
+	"scope": "/",
+	"name": "D3 Workspace",
+	"short_name": "D3",
+	"description": "Pick up a task, share a list or make a decision.",
+	"display": "standalone",
+	"theme_color": "#105550",
+	"background_color": "#f8f7f2",
+	"icons": [
+		{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
+		{ "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" }
+	]
+}

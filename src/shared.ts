@@ -1,0 +1,281 @@
+import { z } from "zod"
+import type { Life, Policy } from "./lifecycle"
+
+export const imageSchema = z
+	.string()
+	.max(4_500_000)
+	.regex(/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/)
+export const imagesSchema = z.tuple([imageSchema, imageSchema])
+const label = z.string().trim().min(1).max(200)
+export const viewSchema = z.discriminatedUnion("kind", [
+	z.object({ kind: z.literal("compare"), images: imagesSchema }),
+	z.object({
+		kind: z.literal("list"),
+		rows: z.array(z.object({ label, group: z.string().max(200), done: z.boolean() })).max(500),
+	}),
+	z.object({ kind: z.literal("chart"), bars: z.array(z.object({ label, value: z.number() })).max(500) }),
+	z.object({ kind: z.literal("document"), text: z.string().max(100_000) }),
+])
+export const choiceSchema = z.object({
+	index: z.union([z.literal(0), z.literal(1)]),
+	note: z.string().max(1000),
+})
+export type View = z.infer<typeof viewSchema>
+export type Choice = z.infer<typeof choiceSchema>
+
+const id = z.uuid()
+const lifeSchema = z.object({
+	pinned: z.boolean(),
+	snoozeUntil: z.number().optional(),
+	settledAt: z.number().optional(),
+	archiveAt: z.number().optional(),
+	deleteAt: z.number().optional(),
+	deleteDays: z.number().optional(),
+}) satisfies z.ZodType<Life>
+export const policySchema = z.object({
+	archiveDays: z.int().min(0).max(36500),
+	deleteDays: z.int().min(1).max(36500).optional(),
+}) satisfies z.ZodType<Policy>
+const common = { id, title: z.string(), life: lifeSchema, updated: z.number() }
+const version = z.int().positive()
+const message = z.object({
+	role: z.enum(["you", "assistant", "guest"]),
+	text: z.string(),
+	images: imagesSchema.optional(),
+	resource: id.optional(),
+})
+const taskSchema = z.object({
+	...common,
+	kind: z.literal("task"),
+	messages: z.array(message),
+	activity: z.array(z.string()),
+	status: z.enum(["working", "finished", "failed", "interrupted"]),
+	source: id.optional(),
+	grant: z.string().optional(),
+})
+const resourceSchema = z.object({
+	...common,
+	kind: z.literal("resource"),
+	temporary: z.boolean().optional(),
+	history: z.array(viewSchema).min(1),
+	task: id.optional(),
+	fixed: z.boolean(),
+	choice: choiceSchema.optional(),
+	choiceVersion: version.optional(),
+	decisionShare: id.optional(),
+})
+const aliasSchema = z.object({ ...common, kind: z.literal("live"), source: id })
+const itemSchema = z.discriminatedUnion("kind", [taskSchema, resourceSchema, aliasSchema])
+export type Task = z.infer<typeof taskSchema>
+export type Resource = z.infer<typeof resourceSchema>
+export type Item = z.infer<typeof itemSchema>
+export const latest = function (resource: Resource): View {
+	const view = resource.history.at(-1)
+	if (!view) throw Error("Missing version")
+	return view
+}
+
+const shareKind = z.enum(["decision", "read", "edit", "template", "conversation"])
+export type ShareKind = z.infer<typeof shareKind>
+const shareSchema = z.object({
+	id,
+	item: id,
+	mode: shareKind,
+	expires: z.number(),
+	version,
+	codeHash: z.string(),
+	snapshot: z.array(message.pick({ role: true, text: true })).optional(),
+})
+export type Share = z.infer<typeof shareSchema>
+const deviceSchema = z.object({
+	id,
+	hash: z.string(),
+	name: z.string(),
+	state: z.enum(["active", "invited", "requested"]),
+	expires: z.number(),
+	code: z.string(),
+})
+const preset = z.int().min(1).max(525600)
+export const stateSchema = z.object({
+	items: z.array(itemSchema),
+	policy: policySchema,
+	detailed: z.boolean(),
+	presets: z.array(preset).max(8),
+	shares: z.array(shareSchema),
+	devices: z.array(deviceSchema),
+})
+export type State = z.infer<typeof stateSchema>
+
+const prompt = z.string().trim().min(1).max(8000)
+const request = z.discriminatedUnion("via", [
+	z.object({ via: z.literal("sample"), example: z.enum(["compare", "list", "chart"]) }),
+	z.object({ via: z.literal("reuse") }),
+	z.object({
+		via: z.literal("ollama"),
+		temporary: z.boolean().optional(),
+		model: label,
+		permission: z.enum(["once", "remember", "granted"]),
+	}),
+])
+const expected = z.object({ id, version })
+export const actionSchema = z.discriminatedUnion("op", [
+	z.object({
+		op: z.literal("run"),
+		task: id.optional(),
+		source: id.optional(),
+		version: version.optional(),
+		prompt,
+		images: imagesSchema.optional(),
+		request,
+	}),
+	z.object({ op: z.literal("stop"), id }),
+	z.object({ op: z.literal("forget"), id }),
+	z.object({
+		op: z.literal("life"),
+		id,
+		action: z.enum(["pin", "settle", "reopen", "snooze", "delete"]),
+		until: z.number().optional(),
+		revision: z.string().optional(),
+	}),
+	z.object({
+		op: z.literal("options"),
+		detailed: z.boolean().optional(),
+		presets: z.array(preset).max(8).optional(),
+	}),
+	z.object({ op: z.literal("policy"), policy: policySchema, existing: z.boolean(), revision: z.string() }),
+	expected.extend({ op: z.literal("edit"), view: viewSchema }),
+	expected.extend({ op: z.literal("undo") }),
+	expected.extend({ op: z.literal("keep") }),
+	expected.extend({ op: z.literal("choose"), choice: choiceSchema }),
+	expected.extend({ op: z.literal("copy"), live: z.boolean(), title: label }),
+	expected.extend({
+		op: z.literal("share"),
+		mode: shareKind,
+		hours: z.int().min(1).max(720),
+		selected: z.array(z.int().nonnegative()).max(100),
+		revision: z.string(),
+	}),
+	z.object({ op: z.literal("revoke"), id }),
+	z.object({ op: z.literal("invite") }),
+	z.object({ op: z.literal("device"), id, approve: z.boolean() }),
+])
+export type Action = z.infer<typeof actionSchema>
+export const guestActionSchema = z.discriminatedUnion("op", [
+	z.object({ op: z.literal("edit"), version, view: viewSchema }),
+	z.object({ op: z.literal("choose"), version, choice: choiceSchema }),
+])
+export type GuestAction = z.infer<typeof guestActionSchema>
+export const guestSchema = z.object({
+	mode: shareKind,
+	version,
+	expires: z.number(),
+	title: z.string(),
+	view: viewSchema.optional(),
+	snapshot: shareSchema.shape.snapshot,
+	choice: choiceSchema.optional(),
+	stale: z.boolean(),
+})
+export type Guest = z.infer<typeof guestSchema>
+export const workspaceSchema = stateSchema.extend({
+	devices: z.array(deviceSchema.omit({ hash: true })),
+	shares: z.array(shareSchema.omit({ codeHash: true })),
+	revision: z.string(),
+	base: z.string(),
+	desktop: z.boolean(),
+	models: z.array(z.string()),
+	sandbox: z.string(),
+})
+export type Workspace = z.infer<typeof workspaceSchema>
+export const resultSchema = z.object({
+	open: id.optional(),
+	link: z.string().optional(),
+	code: z.string().optional(),
+})
+export type Result = z.infer<typeof resultSchema>
+
+export const resolveResource = function (items: Item[], item?: Item) {
+	const target = item?.kind === "live" ? items.find((other) => other.id === item.source) : item
+	return target?.kind === "resource" ? target : undefined
+}
+export const pending = function (items: Item[], item: Item): boolean {
+	if (item.kind === "task")
+		return items.some((i) => i.kind === "resource" && i.task === item.id && pending(items, i))
+	const resource = resolveResource(items, item)
+	return !!resource && !resource.fixed && latest(resource).kind === "compare" && !resource.choice
+}
+export const covers = function (items: Item[], share: Pick<Share, "item" | "mode">, id: string) {
+	return (
+		share.item === id ||
+		(share.mode === "decision" &&
+			items.some((i) => i.id === share.item && i.kind === "resource" && i.task === id))
+	)
+}
+export const subjects = function (state: Pick<Workspace, "items" | "shares">, now: number) {
+	return state.items.map((item) => ({
+		id: item.id,
+		life: item.life,
+		pending: pending(state.items, item),
+		shared: state.shares.some((s) => covers(state.items, s, item.id) && s.expires > now),
+		requires:
+			item.kind === "live"
+				? [item.source]
+				: item.kind === "task"
+					? [
+							...(item.source ? [item.source] : []),
+							...item.messages.flatMap((m) => (m.resource ? [m.resource] : [])),
+						]
+					: [],
+		running: item.kind === "task" && item.status === "working",
+	}))
+}
+export const samplePrompts = {
+	compare: "Compare these two versions with a sliding divider and let me pick a favorite.",
+	list: "Group my shopping list by aisle. Milk and butter are in Dairy, pears are in Produce. Add coffee too.",
+	chart: "Chart my monthly budget of $950 for rent, $320 for food, $120 for transit and $200 for savings.",
+}
+export const sampleView = function (example: keyof typeof samplePrompts, images?: [string, string]): View {
+	if (example === "compare") {
+		if (!images) throw Error("Add two images.")
+		return { kind: "compare", images }
+	}
+	if (example === "list")
+		return {
+			kind: "list",
+			rows: [
+				{ label: "Milk", group: "Dairy", done: false },
+				{ label: "Butter", group: "Dairy", done: false },
+				{ label: "Pears", group: "Produce", done: false },
+				{ label: "Coffee", group: "", done: false },
+			],
+		}
+	return {
+		kind: "chart",
+		bars: [
+			{ label: "Rent", value: 950 },
+			{ label: "Food", value: 320 },
+			{ label: "Transit", value: 120 },
+			{ label: "Savings", value: 200 },
+		],
+	}
+}
+export const template = function (view: View): View {
+	switch (view.kind) {
+		case "compare":
+			return { kind: "compare", images: [placeholder("#195849"), placeholder("#fec576")] }
+		case "list":
+			return { kind: "list", rows: [] }
+		case "chart":
+			return sampleView("chart")
+		case "document":
+			return { kind: "document", text: "Write your own notes here." }
+	}
+}
+// A tiny, public example pair. The originals are never used in a shared template.
+const placeholder = function (color: string) {
+	return (
+		"data:image/png;base64," +
+		(color === "#195849"
+			? "iVBORw0KGgoAAAANSUhEUgAAAAUAAAADCAIAAADUVFKvAAAAFElEQVQI12OUjPBkQAJMDKgAnQ8AIfwAwM2ziuQAAAAASUVORK5CYII="
+			: "iVBORw0KGgoAAAANSUhEUgAAAAUAAAADCAIAAADUVFKvAAAAFElEQVQI12P8d7SMAQkwMaACdD4AZ4YCP90EV5oAAAAASUVORK5CYII=")
+	)
+}

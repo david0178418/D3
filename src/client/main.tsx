@@ -1,0 +1,382 @@
+import { useEffect, useRef, useState } from "react"
+import { createRoot } from "react-dom/client"
+import {
+	Archive,
+	ChartColumn,
+	ChevronRight,
+	CircleCheck,
+	Clock3,
+	FileText,
+	Home,
+	Images,
+	Layers3,
+	ListChecks,
+	Menu,
+	MessageSquare,
+	Pin,
+	Plus,
+	Search,
+	Settings as Gear,
+	X,
+} from "lucide-react"
+import { z } from "zod"
+import {
+	latest,
+	pending,
+	resolveResource,
+	resultSchema,
+	workspaceSchema,
+	type Action,
+	type Item,
+	type Workspace,
+} from "../shared"
+import { section } from "../lifecycle"
+import { AuthError, call, date, params } from "./api"
+import { Compose, Examples } from "./Compose"
+import { Work } from "./Work"
+import { GuestPage } from "./Sharing"
+import { Settings } from "./Settings"
+
+const tabs = [
+	{ name: "Today", icon: Home },
+	{ name: "Resources", icon: Layers3 },
+	{ name: "Snoozed", icon: Clock3 },
+	{ name: "Settled", icon: CircleCheck },
+	{ name: "Archive", icon: Archive },
+	{ name: "Settings", icon: Gear },
+]
+const Pair = function ({ invitation }: { invitation?: string }) {
+	const [error, setError] = useState("")
+	const [name, setName] = useState("My phone")
+	const [number, setNumber] = useState(sessionStorage.getItem("number"))
+	const request = async function () {
+		try {
+			const { token, code } = z
+				.object({ token: z.string(), code: z.string() })
+				.parse(await call("/pair", { invitation, name }))
+			localStorage.setItem("desktop", token)
+			sessionStorage.setItem("number", code)
+			setNumber(code)
+			params.delete("pair")
+			history.replaceState(null, "", "/")
+		} catch (e) {
+			setError(String(e))
+		}
+	}
+	return (
+		<div className="guest stack">
+			<h1>D3</h1>
+			{number ? (
+				<>
+					<h2>Approve {number} on your desktop</h2>
+					<p>If five minutes have passed, ask for a new invitation.</p>
+					<button
+						onClick={() => {
+							void call("/cancel-pair", {}).catch(() => {})
+							localStorage.removeItem("desktop")
+							sessionStorage.removeItem("number")
+							location.replace("/")
+						}}
+					>
+						Cancel
+					</button>
+				</>
+			) : invitation ? (
+				<>
+					<h2>Pair this browser</h2>
+					<p>Use only your own phone. This gives full owner access.</p>
+					<input value={name} onChange={(e) => setName(e.target.value)} maxLength={60} />
+					<button className="primary" onClick={request}>
+						Request approval
+					</button>
+				</>
+			) : (
+				<p>Open the private link printed by the desktop host, or pair this device from Settings.</p>
+			)}
+			{error}
+		</div>
+	)
+}
+
+const iconFor = function (items: Item[], item: Item) {
+	if (item.kind === "task") return MessageSquare
+	const r = resolveResource(items, item)
+	if (!r) return Layers3
+	return { compare: Images, chart: ChartColumn, list: ListChecks, document: FileText }[latest(r).kind]
+}
+const searchable = function (item: Item, items: Item[]) {
+	const r = resolveResource(items, item)
+	const data =
+		item.kind === "task" ? item.messages.map((m) => m.text) : r?.history.filter((v) => v.kind !== "compare")
+	return [item.title, JSON.stringify(data), r?.choice?.note].join(" ").toLowerCase()
+}
+
+const App = function () {
+	const [w, setW] = useState<Workspace>()
+	const [locked, setLocked] = useState(false)
+	const [tab, setTab] = useState("Today")
+	const [selected, setSelected] = useState(sessionStorage.getItem("item") ?? "")
+	const [search, setSearch] = useState("")
+	const [menu, setMenu] = useState(false)
+	const [offline, setOffline] = useState(false)
+	const [busy, setBusy] = useState(false)
+	const [error, setError] = useState("")
+	const [now, setNow] = useState(Date.now())
+	const revision = useRef("")
+	const seq = useRef(0)
+	const sending = useRef(false)
+	const invitation = params.get("pair") ?? undefined
+	const load = async function () {
+		const id = ++seq.current
+		try {
+			const data = await call("/workspace", { revision: revision.current })
+			if (id !== seq.current) return
+			if (data) {
+				const workspace = workspaceSchema.parse(data)
+				setW(workspace)
+				revision.current = workspace.revision
+				setLocked(false)
+				sessionStorage.removeItem("number")
+			}
+			setOffline(false)
+			setNow(Date.now())
+		} catch (e) {
+			if (id !== seq.current) return
+			if (e instanceof AuthError) {
+				setLocked(true)
+				setW(undefined)
+				revision.current = ""
+			} else setOffline(true)
+		}
+	}
+	useEffect(() => {
+		let stopped = false
+		let timer: number
+		const repeat = async function () {
+			await load()
+			if (!stopped) timer = window.setTimeout(repeat, 1100)
+		}
+		void repeat()
+		return () => {
+			stopped = true
+			clearTimeout(timer)
+		}
+	}, [])
+	const open = function (id: string, page = "Today") {
+		sessionStorage.setItem("item", id)
+		setTab(page)
+		setSelected(id)
+		setSearch("")
+		setMenu(false)
+		setError("")
+		window.scrollTo(0, 0)
+	}
+	const send = async function (action: Action) {
+		if (sending.current || offline) return
+		sending.current = true
+		setError("")
+		setBusy(true)
+		try {
+			const result = resultSchema.parse(await call("/action", action))
+			await load()
+			if (result.open && result.open !== selected) open(result.open)
+			return result
+		} catch (e) {
+			setError(
+				e instanceof TypeError
+					? "Connection lost. Check for changes before retrying."
+					: e instanceof Error
+						? e.message
+						: "Could not save.",
+			)
+			await load()
+		} finally {
+			sending.current = false
+			setBusy(false)
+		}
+	}
+	if (locked) return <Pair invitation={invitation} />
+	if (!w)
+		return (
+			<div className="guest">
+				<h2>{offline ? "Desktop unreachable. Reconnecting…" : "Opening your workspace…"}</h2>
+			</div>
+		)
+	const items = w.items
+		.filter((i) => i.kind !== "resource" || !i.temporary)
+		.sort((a, b) => Number(pending(w.items, b)) - Number(pending(w.items, a)) || b.updated - a.updated)
+	const item = items.find((i) => i.id === selected)
+	const active = items.filter((i) => section(i.life, now) === "active")
+	const pins = active.filter((i) => i.life.pinned)
+	const visible = items.filter((i) => {
+		if (search) return searchable(i, items).includes(search.toLowerCase())
+		const where = section(i.life, now)
+		if (tab === "Today") return where === "active" && !i.life.pinned
+		if (tab === "Resources") return where === "active" && i.kind !== "task"
+		return where === tab.toLowerCase()
+	})
+	const rows = function (list: Item[]) {
+		return (
+			<div className="rows">
+				{list.map((i) => {
+					const Icon = iconFor(items, i)
+					const status = section(i.life, now)
+					const waiting = pending(w.items, i)
+					const info =
+						i.kind === "task" ? i.status : i.kind === "live" ? "Live view" : i.fixed ? "Snapshot" : "Resource"
+					return (
+						<button key={i.id} onClick={() => open(i.id)}>
+							<span className={"tile " + i.kind}>
+								<Icon />
+							</span>
+							<span className="grow">
+								<b>{i.title}</b>
+								<small>
+									{status === "active" ? (i.kind === "task" ? "Task" : info) : status} ·{" "}
+									{date(status === "snoozed" ? i.life.snoozeUntil : i.updated)}
+								</small>
+							</span>
+							{i.life.pinned && <Pin />}
+							{waiting ? <span className="tag">Choose</span> : i.kind === "task" && <small>{info}</small>}
+							<ChevronRight />
+						</button>
+					)
+				})}
+			</div>
+		)
+	}
+	const props = { w, send, busy: busy || offline, open }
+	const dashboard = tab === "Today" && !search
+	return (
+		<div className="app">
+			<header>
+				<button onClick={() => setMenu(true)}>
+					<Menu /> D3
+				</button>
+				<button onClick={() => open("", "New task")}>
+					<Plus /> New task
+				</button>
+			</header>
+			{menu && <div className="shade" onClick={() => setMenu(false)} />}
+			<aside className={menu ? "shown" : ""}>
+				<div className="brand">
+					<img src="/icon-192.png" />
+					<b>Workspace</b>
+					<button onClick={() => setMenu(false)}>
+						<X />
+					</button>
+				</div>
+				<button className="primary" onClick={() => open("", "New task")}>
+					<Plus /> New task
+				</button>
+				<label className="search">
+					<Search />
+					<input
+						placeholder="Search all work"
+						value={search}
+						onChange={(e) => {
+							setSelected("")
+							setSearch(e.target.value)
+							setTab("Today")
+						}}
+						onKeyDown={(e) => {
+							if (e.key === "Enter") setMenu(false)
+						}}
+					/>
+				</label>
+				{search && <button onClick={() => setMenu(false)}>Show {visible.length} results</button>}
+				<nav>
+					{tabs.map(({ icon: Icon, name }) => (
+						<button
+							className={!item && !search && tab === name ? "active" : ""}
+							key={name}
+							onClick={() => open("", name)}
+						>
+							<Icon />
+							{name}
+						</button>
+					))}
+				</nav>
+				{pins.length > 0 && (
+					<nav>
+						<small className="eyebrow">Pinned</small>
+						{pins.map((i) => (
+							<button key={i.id} onClick={() => open(i.id)}>
+								<Pin />
+								<span>{i.title}</span>
+							</button>
+						))}
+					</nav>
+				)}
+				<div className="connection">
+					<i className={offline ? "off" : ""} />
+					{offline ? "Disconnected · retrying" : busy ? "Saving…" : "Desktop connected"}
+				</div>
+			</aside>
+			<main>
+				{offline && (
+					<div className="warning">Desktop unreachable. Changes are paused until reconnection.</div>
+				)}
+				{error && (
+					<button className="toast" onClick={() => setError("")}>
+						{error}
+						<X />
+					</button>
+				)}
+				{item ? (
+					<Work key={item.id} item={item} {...props} />
+				) : tab === "Settings" ? (
+					<Settings {...props} />
+				) : (
+					<div className="stack page">
+						<div>
+							<small className="eyebrow">
+								{search
+									? "All conversations and resources"
+									: new Date(now).toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" })}
+							</small>
+							<h1>{search ? "Search results" : dashboard ? "Your workspace" : tab}</h1>
+						</div>
+						{(dashboard || tab === "New task") && <Compose {...props} />}
+						{dashboard && pins.length > 0 && (
+							<section>
+								<h2>Pinned</h2>
+								{rows(pins)}
+							</section>
+						)}
+						{tab !== "New task" && visible.length > 0 && (
+							<section>
+								{dashboard && <h2>Current work</h2>}
+								{rows(visible)}
+							</section>
+						)}
+						{(dashboard || tab === "New task") && (
+							<>
+								{!items.length && (
+									<p className="welcome">
+										Start with an example. Make a choice or edit an item, then pin what you want to keep.
+										Settle the conversation when you’re done.
+									</p>
+								)}
+								<Examples send={send} busy={busy || offline} />
+							</>
+						)}
+						{!visible.length && !dashboard && tab !== "New task" && (
+							<p className="muted">
+								{search
+									? "No matches. Search includes snoozed and archived work."
+									: tab === "Settled"
+										? "Settled work moves straight to Archive unless you set a delay."
+										: "Nothing here yet."}
+							</p>
+						)}
+					</div>
+				)}
+			</main>
+		</div>
+	)
+}
+const root = document.getElementById("root")
+if (!root) throw Error("Workspace unavailable")
+const guest = params.get("guest")
+createRoot(root).render(guest ? <GuestPage id={guest} /> : <App />)

@@ -1,5 +1,69 @@
 # D3
 
-D3 is a personal workspace for turning a conversation into something you can use again. Ask for a comparison, make a decision, or keep a list that someone else can update from their phone.
+Turn a request into a tool you can use again. Compare two images, ask someone to choose one, or keep an editable list for your next trip. D3 runs on a Linux desktop and opens in a browser. Your conversations, files and decisions stay on the host unless you choose to share them.
 
-The project is at the initial setup stage. There is no runnable application yet. To inspect the starter files, run `git clone https://github.com/david0178418/D3.git` and open the resulting directory.
+This is a development preview for small personal workspaces. No release has been published.
+
+## Try a task
+
+With the Linux x64 package, extract the entire folder and double-click **D3**. Keep the executable beside `public/`. A desktop with a default browser and `xdg-open` is required. No account, CLI or model is needed for the examples.
+
+1. Open **Compare images**. Drag the divider and choose a version. To ask someone else first, use **Share** in the comparison, review the preview and choose **Create link and code**. Send the link and code separately. Their choice and note appear in the task.
+2. Open **Organize a list**. Edit the unassigned item with the pencil, pin the list and settle the conversation. Open the pin and choose **Start with this resource without AI**. The new conversation uses your corrected list. **Share → Edit the list** allows another browser to update it live.
+3. Try **Chart a budget**. For your own requests, connect a local model as described below. Examples are built in and labeled separately.
+
+Closing a tab leaves the host running. Reopen <http://127.0.0.1:4783> in the same browser profile. Use **Settings → Stop desktop host** before relaunching. A restart issues a fresh private desktop link. Never send that link to someone else.
+
+## Build from source
+
+Use Linux x86-64 with glibc, [Bun](https://bun.com) 1.4.1 and GNU tar. From a checkout of this revision, run
+
+```sh
+bun install --frozen-lockfile
+bun run check
+bun test
+bun run desktop
+```
+
+Extract `dist/D3-linux-x64.tar.gz` to install. Alternatively run `bun start` in the checkout and open the private URL printed to the terminal. Stop with Ctrl+C. Browser assets and desktop packaging include third-party notices.
+
+## Use a local model
+
+Start [Ollama](https://ollama.com/download) on the same computer and install a local GGUF model that supports structured output. D3 discovers it automatically. Tested with Ollama 0.23.1 and `qwen3-coder:30b`, a large model that needs roughly 19 GB of memory on the tested setup. Other models may vary. The integration requires local-only model selection with the `:local` suffix. It uses the [local Ollama API](https://docs.ollama.com/api/authentication) on 127.0.0.1:11434. There is no API key, subscription or metered model charge. Use a trusted local service. You can disable Ollama cloud features with `OLLAMA_NO_CLOUD=1` on the service.
+
+- Attach two PNG, JPEG or WebP files up to 3.3 MB each and ask for a synchronized comparison. The model knows a pair is available. Only D3 and authorized viewers see the pixels. Shared images include the original file metadata.
+- Try “Group my list by aisle. Milk and butter are in Dairy, pears are in Produce. Add coffee too.” Review the assignments. D3 checks proposed groups against short excerpts and saved corrections. Ambiguous notes can still lead to errors.
+- Ask for a bar chart, text document or calculation. The model selects a tool and supplies data. D3 validates it and renders it in a restricted frame. Adjustments work without further model calls.
+
+Each request includes the prompt and the selected resource's current text, rows or chart data. Other messages stay out of the request. Review the data and approve once, or remember that scope for the same owner, task and model. Revoke under **Settings → Agent & permissions**. Revocation stops future use of a grant. Use **Stop** to interrupt a running request.
+
+Python runs only when the Linux isolation probe succeeds. It requires system Python 3, user namespaces, Bubblewrap with nested namespaces disabled, libffi 8 and libseccomp 2. A fresh temporary filesystem, syscall restrictions and resource limits restrict each run. Printed text becomes a document. Scratch files disappear. If isolation fails, Settings explains why calculations are disabled. Other tools still work.
+
+## Keep or put away work
+
+- Tasks and resources have independent pin, snooze, settle and reopen controls. Search includes hidden and archived work. A snooze only changes visibility.
+- New tools are saved as resources by default. Choose **Keep the next reply in this task only** to keep a temporary tool with the conversation. **Keep as resource** gives it an independent lifetime. A live view follows the original. A snapshot keeps one fixed version.
+- List edits are versioned. Preview replacements and undo before applying. A stale update is rejected. New generated results leave the input intact.
+- Settling archives immediately and indefinitely by default. In Settings, an archive delay and permanent deletion are separate options. Preview dates before applying them. To cancel existing timers too, choose **Restore defaults**, preview and apply to all settled work. Pins, pending decisions, active shares, running tasks and dependencies protect work. Removing protection starts a fresh deletion period.
+- Enable detailed activity or add snooze presets separately in Settings. **Export data** downloads a private JSON archive including images, messages and saved versions. There is no import flow yet.
+
+## Connect a phone or guest
+
+The default address is loopback only. To try sharing on one desktop, open a guest link in a separate browser profile. For other devices, use a stable HTTPS origin on an authenticated private network, such as [Tailscale Serve](https://tailscale.com/kb/1312/serve). Keep the host and Ollama off the public internet. The proxy must preserve the incoming Host header and forward to 127.0.0.1:4783. For example, with HTTPS already configured on your private network, run the following in separate terminals, substituting your private hostname.
+
+```sh
+tailscale serve http://127.0.0.1:4783
+D3_ORIGIN=https://desktop.example.ts.net ./D3
+```
+
+From the desktop, use **Settings → Owner devices**. Open the five-minute invitation on your own phone, request pairing, compare the displayed numbers and approve on the desktop. This grants full owner access, including model requests and deletion. Revoke devices in Settings. Use the browser's install or Add to Home Screen command where supported. A separate app profile may need its own pairing.
+
+Guests need the private network, a browser, the link and a separate access code. Anyone with both has the stated access until expiry or revocation. Use one invitation per recipient. D3 verifies possession of both secrets. It does not check the recipient’s identity. Review the exact content before sharing. Decisions apply once to the displayed version. Live lists allow viewing or individual edits. Tool copies contain example or empty data. Conversation snapshots include only selected message text. **Settings → Shared links** revokes access. Downloaded copies remain with their recipients.
+
+The desktop must stay awake and connected. Clients poll while open, report lost connections and refresh on reconnect. Check the current version after an interrupted edit. The owner client loads the complete workspace on changes, so many large images or long histories can slow synchronization.
+
+## Storage and current limits
+
+Local data lives under `~/.local/share/d3` in SQLite and a separate attachment directory. Protect the desktop account and disk. Set `D3_HOME` to a dedicated private directory for another workspace, `D3_PORT` to change the loopback port or `D3_NO_OPEN=1` to suppress desktop browser launch. Run one host per workspace.
+
+This preview supports one owner with paired devices and scoped guests. Desktop and touch-sized Chromium sessions have been exercised on Linux using synthetic data and a local HTTPS proxy. Physical phones, off-network operation and installation on other operating systems remain unverified. There is no hosted relay or background service for a sleeping desktop.

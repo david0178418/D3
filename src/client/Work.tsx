@@ -1,0 +1,406 @@
+import { useState } from "react"
+import {
+	ArrowUpRight,
+	Clock3,
+	Copy,
+	Pin,
+	Share2,
+	Trash2,
+	Check,
+	History,
+	ChevronRight,
+	Undo2,
+} from "lucide-react"
+import { covers, latest, resolveResource, subjects, type Item, type Resource, type View } from "../shared"
+import { section } from "../lifecycle"
+import { type Panel, date } from "./api"
+import { Compose, Modal, readImages } from "./Compose"
+import { Sharing } from "./Sharing"
+import { Tool } from "./Tool"
+
+type Props = Panel & { busy: boolean; open: (id: string) => void }
+const Viewer = function ({
+	r,
+	w,
+	send,
+	busy,
+	open,
+	inline = false,
+}: { r: Resource; inline?: boolean } & Props) {
+	const [preview, setPreview] = useState<{ view: View; base: number }>()
+	const [error, setError] = useState("")
+	const view = latest(r)
+	const version = r.history.length
+	const previous = r.history.at(-2)
+	const [copy, setCopy] = useState(false)
+	const [name, setName] = useState(r.title + " copy")
+	const [share, setShare] = useState(false)
+	const [history, setHistory] = useState(false)
+	const editable = !r.fixed && !r.choice
+	return (
+		<div className="card stack">
+			<div className="row between">
+				{r.temporary ? (
+					<h3>{r.title}</h3>
+				) : (
+					<button className="plain" onClick={() => open(r.id)}>
+						<h3>{r.title}</h3>
+						{inline && <ArrowUpRight />}
+					</button>
+				)}
+				<small>
+					{r.temporary ? "Task only" : r.fixed ? "Snapshot" : "Live"} · v{version}
+				</small>
+			</div>
+			<Tool
+				key={r.id}
+				view={view}
+				version={version}
+				choice={r.choice}
+				busy={busy}
+				onChoose={editable ? (choice) => send({ op: "choose", id: r.id, version, choice }) : undefined}
+				onEdit={editable ? (view) => send({ op: "edit", id: r.id, version, view }) : undefined}
+			/>
+			<div className="row controls">
+				{r.temporary ? (
+					<button className="primary" onClick={() => send({ op: "keep", id: r.id, version })}>
+						Keep as resource
+					</button>
+				) : (
+					<>
+						{inline && (
+							<button onClick={() => send({ op: "life", action: "pin", id: r.id })}>
+								<Pin />
+								{r.life.pinned ? "Unpin" : "Pin"}
+							</button>
+						)}
+						<button onClick={() => setShare(true)}>
+							<Share2 /> Share
+						</button>
+						<button onClick={() => setCopy(true)}>
+							<Copy /> Keep view
+						</button>
+					</>
+				)}
+				{previous && (
+					<button onClick={() => setHistory(true)}>
+						<History /> Versions
+					</button>
+				)}
+				{editable && previous && (
+					<button onClick={() => setPreview({ view: previous, base: version })}>
+						<Undo2 /> Undo
+					</button>
+				)}
+				{editable && view.kind === "compare" && (
+					<label className="button">
+						Replace pair
+						<input
+							hidden
+							type="file"
+							multiple
+							accept="image/jpeg,image/webp,image/png"
+							onChange={async (e) => {
+								try {
+									setError("")
+									setPreview({
+										view: { kind: "compare", images: await readImages(e.target.files) },
+										base: version,
+									})
+								} catch (e) {
+									setError(String(e))
+								}
+							}}
+						/>
+					</label>
+				)}
+			</div>
+			{error && <p className="danger">{error}</p>}
+			{w.shares.some((s) => s.item === r.id && s.mode === "decision" && s.version !== version) && (
+				<p className="danger">
+					An older decision link shows a different pair. It cannot submit. Revoke it and share the current
+					version.
+				</p>
+			)}
+			{preview && (
+				<Modal title={"Preview replacement for v" + preview.base} close={() => setPreview(undefined)}>
+					<Tool view={preview.view} />
+					{preview.base !== version && (
+						<p className="danger">This resource changed. Close and review the latest version.</p>
+					)}
+					<p>
+						All live views will update. Earlier versions stay in history. Older decision links will stop
+						accepting responses.
+					</p>
+					<button
+						className="primary"
+						disabled={preview.base !== version}
+						onClick={async () => {
+							if (await send({ op: "edit", id: r.id, version: preview.base, view: preview.view }))
+								setPreview(undefined)
+						}}
+					>
+						Apply as version {version + 1}
+					</button>
+				</Modal>
+			)}
+			{history && (
+				<Modal title="Version history" close={() => setHistory(false)}>
+					{r.history.map((v, i) => (
+						<details key={i}>
+							<summary>Version {i + 1}</summary>
+							<Tool view={v} />
+						</details>
+					))}
+				</Modal>
+			)}
+			{copy && (
+				<Modal title="Keep a separate view" close={() => setCopy(false)}>
+					<input value={name} onChange={(e) => setName(e.target.value)} />
+					<p>
+						A live view follows the original and keeps its data safe. A fixed snapshot preserves only this
+						version.
+					</p>
+					<div className="row">
+						{[true, false].map((live) => (
+							<button
+								key={String(live)}
+								className="primary"
+								disabled={!name.trim()}
+								onClick={() => send({ op: "copy", id: r.id, version, live, title: name })}
+							>
+								{live ? "Keep live view" : "Save snapshot"}
+							</button>
+						))}
+					</div>
+				</Modal>
+			)}
+			{share && (
+				<Modal title="Share this resource" close={() => setShare(false)}>
+					<Sharing workspace={w} item={r} send={send} />
+				</Modal>
+			)}
+		</div>
+	)
+}
+
+export const Work = function ({ item, ...props }: Props & { item: Item }) {
+	const { w, busy, open, send } = props
+	const [deletion, setDeletion] = useState("")
+	const [dialog, setDialog] = useState<"snooze" | "delete" | "share">()
+	const [until, setUntil] = useState("")
+	const close = function () {
+		setDialog(undefined)
+	}
+	const now = Date.now()
+	const status = section(item.life, now)
+	const life = async function (action: "settle" | "snooze" | "pin" | "reopen" | "delete", until?: number) {
+		if (
+			await send({
+				op: "life",
+				action,
+				id: item.id,
+				until,
+				revision: action === "delete" ? deletion : undefined,
+			})
+		) {
+			close()
+			if (["delete", "settle", "snooze"].includes(action)) open("")
+		}
+	}
+	const resource = resolveResource(w.items, item)
+	const find = function (id?: string) {
+		return resolveResource(
+			w.items,
+			w.items.find((i) => i.id === id),
+		)
+	}
+	const dependencies = subjects(w, now).filter((s) => s.requires.includes(item.id))
+	const shares = w.shares.filter((s) => covers(w.items, s, item.id))
+	const running = item.kind === "task" && item.status === "working"
+	const source =
+		item.kind === "task" ? find(item.messages.findLast((m) => m.resource)?.resource ?? item.source) : resource
+	return (
+		<div className="stack">
+			<small className="eyebrow">
+				{item.kind === "task"
+					? "Conversation"
+					: item.kind === "live"
+						? "Live view"
+						: resource?.fixed
+							? "Snapshot"
+							: "Resource"}{" "}
+				· {status}
+			</small>
+			<h1>{item.title}</h1>
+			<div className="row controls">
+				<button onClick={() => life("pin")}>
+					<Pin />
+					{item.life.pinned ? "Unpin" : "Pin"} {item.kind === "task" ? "task" : "item"}
+				</button>
+				{status === "active" && (
+					<button onClick={() => setDialog("snooze")}>
+						<Clock3 /> Snooze
+					</button>
+				)}
+				{status !== "active" && <button onClick={() => life("reopen")}>Reopen</button>}
+				{!item.life.settledAt && (
+					<button disabled={running} onClick={() => life("settle")}>
+						<Check /> Settle
+					</button>
+				)}
+				{item.kind === "task" && (
+					<button onClick={() => setDialog("share")}>
+						<Share2 /> Share messages
+					</button>
+				)}
+				<button
+					disabled={running}
+					onClick={() => {
+						setDeletion(w.revision)
+						setDialog("delete")
+					}}
+				>
+					<Trash2 />
+				</button>
+			</div>
+			{status === "snoozed" && <p>Returns {date(item.life.snoozeUntil)}</p>}
+			{item.life.settledAt && (
+				<p>
+					Archive {date(item.life.archiveAt)} · Automatic deletion {date(item.life.deleteAt)}
+				</p>
+			)}
+			{resource && (
+				<>
+					<Viewer {...props} r={resource} />
+					{resource.task && w.items.some((i) => i.id === resource.task) && (
+						<button onClick={() => open(resource.task ?? "")}>
+							Original conversation <ChevronRight />
+						</button>
+					)}
+					<h2>Start a task with this resource</h2>
+					<Compose {...props} source={resource} />
+				</>
+			)}
+			{item.kind === "task" && (
+				<>
+					{item.source && (
+						<button onClick={() => open(item.source ?? "")}>
+							Using {find(item.source)?.title} <ChevronRight />
+						</button>
+					)}
+					{item.messages.map((m, i) => {
+						const r = find(m.resource)
+						return (
+							<div key={i} className="stack">
+								<div className={"message " + m.role}>
+									<small>{m.role === "assistant" ? "D3" : m.role === "you" ? "You" : "Guest"}</small>
+									<p>{m.text}</p>
+									{m.images && (
+										<details>
+											<summary>Two original images</summary>
+											{m.images.map((src, n) => (
+												<img style={{ width: "50%" }} key={n} src={src} />
+											))}
+										</details>
+									)}
+								</div>
+								{r && <Viewer {...props} r={r} inline />}
+							</div>
+						)
+					})}
+					{running && (
+						<div className="row">
+							<span className="spin" />
+							{item.activity.at(-1)}
+							<button onClick={() => send({ op: "stop", id: item.id })}>Stop</button>
+						</div>
+					)}
+					{(item.status === "failed" || item.status === "interrupted") && (
+						<div className="danger">
+							{item.status} · {item.activity.at(-1)}
+						</div>
+					)}
+					<details key={String(w.detailed)} open={w.detailed}>
+						<summary>Activity · {item.status}</summary>
+						<ol>
+							{item.activity.map((line, i) => (
+								<li key={i}>{line}</li>
+							))}
+						</ol>
+						<label>
+							<input
+								type="checkbox"
+								checked={w.detailed}
+								onChange={(e) => send({ op: "options", detailed: e.target.checked })}
+							/>{" "}
+							Always show details for all tasks
+						</label>
+					</details>
+					{!running && !item.life.settledAt && <Compose {...props} task={item} source={source} />}
+					{dialog === "share" && (
+						<Modal title="Share a snapshot" close={close}>
+							<Sharing workspace={w} item={item} send={send} />
+						</Modal>
+					)}
+				</>
+			)}
+			{dialog === "snooze" && (
+				<Modal title="Return to current work" close={close}>
+					<div className="row">
+						{[60, 1440, 10080, ...w.presets].map((minutes, i) => (
+							<button key={i} onClick={() => life("snooze", Date.now() + minutes * 60000)}>
+								{["In an hour", "Tomorrow", "In a week"][i] ?? minutes + " min"}
+							</button>
+						))}
+					</div>
+					<input type="datetime-local" value={until} onChange={(e) => setUntil(e.target.value)} />
+					<button
+						className="primary"
+						disabled={!(Date.parse(until) > now)}
+						onClick={() => life("snooze", Date.parse(until))}
+					>
+						Snooze
+					</button>
+					<small>Add your own return times in Settings.</small>
+				</Modal>
+			)}
+			{dialog === "delete" && (
+				<Modal title="Permanently delete?" close={close}>
+					<b>{item.title}</b>
+					<p>
+						This removes its history and ends {shares.length} shared links.{" "}
+						{item.kind === "task"
+							? "Saved resources remain available. Task-only replies will be removed."
+							: ""}
+					</p>
+					{shares.map((s) => (
+						<p key={s.id}>
+							{s.mode} · {date(s.expires)}
+						</p>
+					))}
+					{item.kind === "task" &&
+						item.messages.map(
+							(m, i) =>
+								m.resource && (
+									<p key={i}>
+										{find(m.resource)?.temporary ? "Remove" : "Keep"} {find(m.resource)?.title}
+									</p>
+								),
+						)}
+					{dependencies.map((s) => (
+						<p key={s.id}>Protected by {w.items.find((i) => i.id === s.id)?.title}</p>
+					))}
+					{w.revision !== deletion && <p>Work changed. Close this preview and review the latest details.</p>}
+					<button
+						className="danger"
+						disabled={!!dependencies.length || w.revision !== deletion}
+						onClick={() => life("delete")}
+					>
+						Delete permanently
+					</button>
+				</Modal>
+			)}
+		</div>
+	)
+}
