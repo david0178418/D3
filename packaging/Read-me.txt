@@ -1,6 +1,6 @@
-D3 for Linux x64
+D3 for Windows and Linux x64
 
-Keep the extracted folder together. Double-click D3 to open your workspace
+Keep the extracted folder together. Double-click D3.exe or D3 to open your workspace
 in your default browser. You can try the examples without an account.
 Closing a browser tab leaves D3 running for other connected devices.
 Use the desktop shutdown control when you want to stop the host.
