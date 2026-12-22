@@ -1,0 +1,33 @@
+# Secrets and local configuration
+.env
+.env.*
+*.pem
+*.key
+*.p12
+secrets/
+.local/
+.DS_Store
+
+# Local work and generated content
+.d3/
+data/
+workspaces/
+uploads/
+generated/
+views/
+*.sqlite*
+*.db
+*.db-*
+*.log
+
+# Dependencies, builds and validation
+node_modules/
+dist/
+build/
+out/
+coverage/
+playwright-report/
+test-results/
+artifacts/
+validation/
+*.tsbuildinfo
