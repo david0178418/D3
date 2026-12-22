@@ -1,0 +1,14 @@
+{
+	"compilerOptions": {
+		"strict": true,
+		"noUncheckedIndexedAccess": true,
+		"target": "ES2023",
+		"module": "preserve",
+		"moduleResolution": "bundler",
+		"jsx": "react-jsx",
+		"types": ["bun"],
+		"skipLibCheck": true,
+		"noEmit": true
+	},
+	"include": ["src", "tests", "build.ts"]
+}

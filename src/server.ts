@@ -1,0 +1,247 @@
+import { randomInt } from "node:crypto"
+import { join, dirname } from "node:path"
+import { homedir } from "node:os"
+import { z } from "zod"
+import { generate, localModels } from "./agent"
+import { sandboxStatus } from "./sandbox"
+import { digest, storage } from "./storage"
+import { actionSchema, guestActionSchema, type State, type Task, type Workspace } from "./shared"
+import { change, Denied, finish, maintain, respond, secret, sharedView, type Job } from "./domain"
+
+process.umask(0o077)
+const env = process.env
+const port = z.coerce
+	.number()
+	.int()
+	.min(1024)
+	.max(65535)
+	.parse(env.D3_PORT ?? 4783)
+const local = "http://127.0.0.1:" + port
+const base = env.D3_ORIGIN ?? local
+if (base !== local && (!base.startsWith("https://") || new URL(base).origin !== base))
+	throw Error("D3_ORIGIN must be an HTTPS origin without a trailing slash.")
+const compiled = import.meta.dir.startsWith("/$bunfs/")
+const assets = compiled ? join(dirname(process.execPath), "public") : join(import.meta.dir, "../dist/public")
+const store = storage(env.D3_HOME ?? join(homedir(), ".local/share/d3"))
+const desktopKey = secret()
+const jobs = new Map<string, AbortController>()
+let revision = crypto.randomUUID()
+let state = store.state
+const commit = function <T>(fn: (draft: State) => T) {
+	const copy = structuredClone(state)
+	const result = fn(copy)
+	maintain(copy, Date.now())
+	store.save(copy)
+	state = copy
+	revision = crypto.randomUUID()
+	return result
+}
+commit((draft) => {
+	for (const item of draft.items)
+		if (item.kind === "task" && item.status === "working") {
+			item.status = "interrupted"
+			item.activity.push("The desktop stopped during this action. Send another request to try again.")
+		}
+})
+let models = await localModels()
+const sandbox = await sandboxStatus()
+const maintenance = setInterval(async () => {
+	const now = Date.now()
+	try {
+		if (
+			state.shares.some((s) => s.expires <= now) ||
+			state.devices.some((d) => d.state !== "active" && d.expires <= now) ||
+			state.items.some((i) => i.life.deleteAt !== undefined && i.life.deleteAt <= now)
+		)
+			commit(() => {})
+		const list = await localModels()
+		if (list.join() !== models.join()) {
+			models = list
+			revision = crypto.randomUUID()
+		}
+	} catch {
+		console.warn("Could not refresh the workspace. Check free space and permissions.")
+	}
+}, 15000)
+
+const launch = async function (job: Job) {
+	const ctl = new AbortController()
+	jobs.set(job.id, ctl)
+	const update = function (fn: (task: Task, draft: State) => void) {
+		if (ctl.signal.aborted) return
+		commit((draft) => {
+			const t = draft.items.find((i) => i.id === job.id)
+			if (t?.kind === "task" && t.status === "working") fn(t, draft)
+		})
+	}
+	try {
+		const output = await generate({
+			...job,
+			signal: ctl.signal,
+			activity: (event) => update((t) => t.activity.push(event)),
+		})
+		update((t, draft) => finish(draft, t, output, Date.now(), job.temporary))
+	} catch (err) {
+		update((t) => {
+			t.status = "failed"
+			t.activity.push(err instanceof Error ? err.message : "The request failed.")
+		})
+	} finally {
+		if (jobs.get(job.id) === ctl) jobs.delete(job.id)
+	}
+}
+
+const csp =
+	"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; form-action 'none'; base-uri 'none'; "
+const headers = function (frame = false) {
+	return {
+		"Cache-Control": "no-store",
+		"Referrer-Policy": "no-referrer",
+		"X-Content-Type-Options": "nosniff",
+		"Content-Security-Policy":
+			csp +
+			(frame
+				? "sandbox allow-scripts; frame-ancestors 'self'"
+				: "manifest-src 'self'; frame-src 'self'; connect-src 'self'; frame-ancestors 'none'"),
+	}
+}
+const json = function (data: unknown, status = 200) {
+	return Response.json(data, { status, headers: headers() })
+}
+const guestInput = z.object({
+	revision: z.string().max(100).optional(),
+	id: z.uuid(),
+	code: z.string().max(64),
+	action: guestActionSchema.optional(),
+})
+const pairing = z.object({ invitation: z.string().max(100), name: z.string().trim().min(1).max(60) })
+const api = function (path: string, body: unknown, key: string, isLocal: boolean) {
+	const now = Date.now()
+	if (path === "/guest") {
+		const { id, code, action, revision: seen } = guestInput.parse(body)
+		const find = function (s: State) {
+			const grant = s.shares.find((g) => g.id === id && g.expires > now && digest(code) === g.codeHash)
+			if (!grant) throw new Denied("Wrong code, expired link or access revoked.")
+			return grant
+		}
+		find(state)
+		if (action) commit((draft) => respond(draft, find(draft), action, now))
+		const view = sharedView(state, find(state))
+		const version = digest(JSON.stringify([id, view.version, view.stale, view.choice]))
+		if (!action && seen === version) return new Response(null, { status: 204, headers: headers() })
+		const result = json(view)
+		result.headers.set("x-d3-revision", version)
+		return result
+	}
+	if (path === "/pair") {
+		const { invitation, name } = pairing.parse(body)
+		if (!state.devices.some((d) => d.state === "invited" && d.hash === digest(invitation) && d.expires > now))
+			throw new Denied("This invitation has expired or already been used.")
+		const token = secret()
+		const code = String(randomInt(100000, 1000000))
+		commit((draft) => {
+			const d = draft.devices.find(
+				(d) => d.state === "invited" && d.hash === digest(invitation) && d.expires > now,
+			)
+			if (!d) throw new Denied("This invitation has expired or already been used.")
+			Object.assign(d, { name, state: "requested", hash: digest(token), code })
+		})
+		return json({ token, code })
+	}
+	if (path === "/cancel-pair") {
+		if (state.devices.some((d) => d.hash === digest(key))) {
+			commit((draft) => {
+				draft.devices = draft.devices.filter((d) => d.hash !== digest(key))
+			})
+		}
+		return json({})
+	}
+	const desktop = isLocal && key === desktopKey
+	const device = state.devices.find((d) => d.state === "active" && d.hash === digest(key))
+	if (!desktop && !device) return json({ error: "Open the desktop link or pair this browser with D3." }, 401)
+	if (path === "/workspace") {
+		if (z.object({ revision: z.string() }).safeParse(body).data?.revision === revision)
+			return new Response(null, { status: 204, headers: headers() })
+		const workspace: Workspace = {
+			...state,
+			base,
+			revision,
+			desktop,
+			models,
+			sandbox,
+			shares: state.shares.map(({ codeHash, ...s }) => s),
+			devices: desktop ? state.devices.map(({ hash, ...d }) => d) : [],
+		}
+		return json(workspace)
+	}
+	if (path === "/shutdown" && desktop) {
+		setTimeout(stop, 100)
+		return json({})
+	}
+	if (path !== "/action") throw new Denied("Unknown command.")
+	const action = actionSchema.parse(body)
+	const { job, ...result } = commit((draft) => change(draft, action, now, desktop, base, revision))
+	if (action.op === "stop") jobs.get(action.id)?.abort()
+	if (job)
+		void launch(job).catch(() =>
+			console.warn("Could not persist a task update. Restart D3 and check storage."),
+		)
+	return json(result)
+}
+
+const files = new Set([
+	"index.html",
+	"main.js",
+	"main.css",
+	"frame.html",
+	"frame.css",
+	"frame.js",
+	"manifest.webmanifest",
+	"icon-192.png",
+	"icon-512.png",
+	"notices.txt",
+])
+const server = Bun.serve({
+	hostname: "127.0.0.1",
+	port,
+	maxRequestBodySize: 10_000_000,
+	async fetch(req) {
+		const host = req.headers.get("host")
+		const origin = req.headers.get("origin")
+		const path = new URL(req.url).pathname
+		const isLocal = host === new URL(local).host
+		if (!isLocal && host !== new URL(base).host) return json({ error: "Unknown host." }, 403)
+		const name = path === "/" ? "index.html" : path.slice(1)
+		if (req.method === "GET" && files.has(name))
+			return new Response(Bun.file(join(assets, name)), { headers: headers(name === "frame.html") })
+		if (
+			req.method !== "POST" ||
+			origin !== (isLocal ? local : base) ||
+			req.headers.get("content-type") !== "application/json"
+		)
+			return json({ error: "Request blocked." }, 403)
+		try {
+			const body: unknown = await req.json()
+			return api(path, body, req.headers.get("authorization")?.replace(/^Bearer /, "") ?? "", isLocal)
+		} catch (err) {
+			if (err instanceof Denied) return json({ error: err.message }, 409)
+			if (err instanceof z.ZodError || err instanceof SyntaxError)
+				return json({ error: "Check the input, length and file size." }, 400)
+			return json({ error: "The host could not save that change. Check desktop storage." }, 500)
+		}
+	},
+})
+function stop() {
+	clearInterval(maintenance)
+	for (const job of jobs.values()) job.abort()
+	server.stop(true)
+	store.close()
+	process.exit(0)
+}
+process.once("SIGINT", stop)
+process.once("SIGTERM", stop)
+const address = local + "/#desktop=" + desktopKey
+console.log("Private desktop link (keep it secret)\n" + address)
+if (compiled && env.D3_NO_OPEN !== "1" && (await Bun.file("/usr/bin/xdg-open").exists())) {
+	Bun.spawn(["/usr/bin/xdg-open", address], { stdout: "ignore", stderr: "ignore" }).unref()
+}

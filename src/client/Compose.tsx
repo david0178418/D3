@@ -1,0 +1,310 @@
+import { useState, type ReactNode } from "react"
+import { ArrowUp, Bot, ImagePlus, ShieldCheck, X } from "lucide-react"
+import { imageSchema, latest, samplePrompts, type Resource, type Task } from "../shared"
+import { type Panel } from "./api"
+import { sampleImages } from "./samples"
+
+export const Modal = function ({
+	title,
+	children,
+	close,
+}: {
+	title: string
+	children: ReactNode
+	close: () => void
+}) {
+	return (
+		<div
+			className="overlay"
+			onClick={(e) => {
+				if (e.target === e.currentTarget) close()
+			}}
+		>
+			<section className="modal stack">
+				<div className="row between">
+					<h2>{title}</h2>
+					<button onClick={close}>
+						<X />
+					</button>
+				</div>
+				{children}
+			</section>
+		</div>
+	)
+}
+export const readImages = async function (files: FileList | null): Promise<[string, string]> {
+	if (!files || files.length !== 2) throw Error("Choose exactly two images.")
+	const read = async function (file: File) {
+		if (file.size > 3300000) throw Error("Keep each image under 3.3 MB.")
+		const reader = new FileReader()
+		const url = await new Promise<string>((resolve, reject) => {
+			reader.onload = () => resolve(String(reader.result))
+			reader.onerror = () => reject(Error("Cannot read that file."))
+			reader.readAsDataURL(file)
+		})
+		const parsed = imageSchema.safeParse(url)
+		if (!parsed.success) throw Error("Use a PNG, JPEG or WebP image.")
+		const img = new Image()
+		img.src = url
+		await img.decode()
+		return parsed.data
+	}
+	const [one, two] = Array.from(files)
+	if (!one || !two) throw Error("Choose exactly two images.")
+	return [await read(one), await read(two)]
+}
+
+export const Compose = function ({
+	w,
+	send,
+	source,
+	task,
+	busy,
+}: { source?: Resource; task?: Task; busy: boolean } & Panel) {
+	const [prompt, setPrompt] = useState("")
+	const [model, setModel] = useState("")
+	const [images, setImages] = useState<[string, string]>()
+	const [error, setError] = useState("")
+	const [approve, setApprove] = useState<string>()
+	const [temporary, setTemporary] = useState(false)
+	const [remember, setRemember] = useState(false)
+	const selected = model || w.models[0]
+	const allowed = !!selected && task?.grant === selected
+	const input = source ? latest(source) : undefined
+	const scope = JSON.stringify([selected, source?.id, source?.history.length, prompt])
+	const ask = async function () {
+		if (!selected || !prompt.trim()) return
+		if (!allowed && approve !== scope) {
+			setApprove(scope)
+			return
+		}
+		const result = await send({
+			op: "run",
+			task: task?.id,
+			prompt,
+			images,
+			source: source?.id,
+			version: source?.history.length,
+			request: {
+				via: "ollama",
+				temporary,
+				model: selected,
+				permission: allowed ? "granted" : remember ? "remember" : "once",
+			},
+		})
+		if (result) {
+			setApprove(undefined)
+			setImages(undefined)
+			setPrompt("")
+			setRemember(false)
+			setTemporary(false)
+		}
+	}
+	return (
+		<div className="stack">
+			<div className="composer">
+				{source && (
+					<div className="context">
+						Using {source.title} · v{source.history.length}
+					</div>
+				)}
+				<textarea
+					rows={3}
+					maxLength={8000}
+					value={prompt}
+					placeholder={task ? "Continue this task…" : "What would you like to work on?"}
+					onChange={(e) => setPrompt(e.target.value)}
+					onKeyDown={(e) => {
+						if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) void ask()
+					}}
+				/>
+				{images && (
+					<div className="row">
+						<img src={images[0]} /> A <img src={images[1]} /> B{" "}
+						<button onClick={() => setImages([images[1], images[0]])}>Swap</button>
+						<button onClick={() => setImages(undefined)}>
+							<X />
+						</button>
+					</div>
+				)}
+				{error && <p className="danger">{error}</p>}
+				<div className="row">
+					<label className="button">
+						<ImagePlus /> Two images
+						<input
+							type="file"
+							hidden
+							multiple
+							accept="image/jpeg,image/png,image/webp"
+							onChange={async (e) => {
+								const input = e.target
+								try {
+									setError("")
+									setImages(await readImages(input.files))
+								} catch (e) {
+									setError(String(e))
+								} finally {
+									input.value = ""
+								}
+							}}
+						/>
+					</label>
+					<div className="row model">
+						<Bot />
+						{selected ? (
+							<select value={selected} onChange={(e) => setModel(e.target.value)}>
+								{w.models.map((name) => (
+									<option key={name}>{name}</option>
+								))}
+							</select>
+						) : (
+							"Ollama offline"
+						)}
+					</div>
+					<button className="primary submit" disabled={busy || !prompt.trim() || !selected} onClick={ask}>
+						<ArrowUp /> Send
+					</button>
+				</div>
+			</div>
+			{selected && (
+				<label className="muted">
+					<input type="checkbox" checked={temporary} onChange={(e) => setTemporary(e.target.checked)} /> Keep
+					the next reply in this task only
+				</label>
+			)}
+			{!selected && (
+				<small>
+					Try the examples without a model. For custom requests, start Ollama with a local model on your
+					desktop.
+				</small>
+			)}
+			{allowed && (
+				<small>
+					Allowed for this task · request and selected text to local Ollama{" "}
+					<button onClick={() => task && send({ op: "forget", id: task.id })}>Revoke</button>
+				</small>
+			)}
+			{source && !task && (
+				<button
+					onClick={() =>
+						send({
+							op: "run",
+							source: source.id,
+							version: source.history.length,
+							prompt: images ? "Use this comparison with a new pair." : "Open this resource in a new task.",
+							images,
+							request: { via: "reuse" },
+						})
+					}
+				>
+					{input?.kind === "compare" && images
+						? "Compare new pair without AI"
+						: "Start with this resource without AI"}
+				</button>
+			)}
+			{approve && selected && (
+				<Modal
+					title="Allow this request?"
+					close={() => {
+						setRemember(false)
+						setApprove(undefined)
+					}}
+				>
+					<p>
+						Send the request below
+						{source && input?.kind !== "compare"
+							? " and the displayed contents of " + source.title + " v" + source.history.length
+							: ""}{" "}
+						to <b>{selected}</b> in Ollama on this computer (127.0.0.1:11434).
+					</p>
+					<div className="quote">{prompt}</div>
+					{input && input.kind !== "compare" && (
+						<details>
+							<summary>Review included data</summary>
+							<p style={{ whiteSpace: "pre-wrap" }}>
+								{input.kind === "document"
+									? input.text
+									: input.kind === "list"
+										? input.rows
+												.map((row) => (row.done ? "✓ " : "○ ") + row.label + " · " + row.group)
+												.join("\n")
+										: input.bars.map((bar) => bar.label + " · " + bar.value).join("\n")}
+							</p>
+						</details>
+					)}
+					<p>
+						No image pixels, other messages or permissions are sent. Local inference has no API charge. The
+						model can request a calculation. {w.sandbox}
+					</p>
+					<label>
+						<input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} /> Also
+						allow future requests and selected content in this task for this model, until revoked in Settings
+					</label>
+					{approve !== scope && (
+						<p className="danger">
+							The model or selected content changed. Close this prompt and review it before sending.
+						</p>
+					)}
+					<button className="primary" disabled={busy || approve !== scope} onClick={ask}>
+						<ShieldCheck /> {remember ? "Allow for this task" : "Allow once"}
+					</button>
+				</Modal>
+			)}
+		</div>
+	)
+}
+
+export const Examples = function ({ send, busy }: Pick<Panel, "send"> & { busy: boolean }) {
+	const [images] = useState(sampleImages)
+	const run = function (example: keyof typeof samplePrompts) {
+		return send({
+			op: "run",
+			prompt: samplePrompts[example],
+			request: { via: "sample", example },
+			images: example === "compare" ? images : undefined,
+		})
+	}
+	return (
+		<div className="stack">
+			<div className="row between">
+				<h2>Try an example</h2>
+				<small>No model needed</small>
+			</div>
+			<div className="examples">
+				<button disabled={busy} onClick={() => run("compare")}>
+					<div className="art">
+						<img src={images[1]} />
+						<img src={images[0]} />
+						<i />
+					</div>
+					<b>Compare images</b>
+					<small>Slide, choose and share</small>
+				</button>
+				<button disabled={busy} onClick={() => run("list")}>
+					<div className="art paper">
+						<div>
+							✓　
+							<span /> <br />
+							○　
+							<span />
+							<br />
+							○　
+							<span />
+						</div>
+					</div>
+					<b>Organize a list</b>
+					<small>Correct a group and keep it</small>
+				</button>
+				<button disabled={busy} onClick={() => run("chart")}>
+					<div className="art bars">
+						{[48, 72, 38, 92, 61].map((v) => (
+							<i key={v} style={{ height: v + "%" }} />
+						))}
+					</div>
+					<b>Chart a budget</b>
+					<small>Review monthly spending</small>
+				</button>
+			</div>
+		</div>
+	)
+}

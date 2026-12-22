@@ -1,0 +1,523 @@
+import { useEffect, useState } from "react"
+import { z } from "zod"
+import {
+	guestSchema,
+	latest,
+	pending,
+	template,
+	type Action,
+	type Guest,
+	type GuestAction,
+	type Resource,
+	type Result,
+	type ShareKind,
+	type Task,
+	type View,
+	type Workspace,
+} from "../shared"
+import { Tool } from "./Tool"
+
+const titles = {
+	decision: "Request a decision",
+	read: "View only",
+	edit: "Edit the list",
+	template: "Copy the tool",
+	conversation: "Selected messages",
+} satisfies Record<ShareKind, string>
+
+const rights = {
+	decision:
+		"Choose one version and send an optional note. Everyone with this link will see the final choice and note.",
+	read: "View this resource, including any future changes.",
+	edit: "Add, check off or correct items. Edits update the original list for everyone.",
+	template: "Save an independent copy with example or empty data. It remains usable after the link closes.",
+	conversation: "Read these selected messages. Files, activity and future messages stay private.",
+} satisfies Record<ShareKind, string>
+
+const Message = function ({ role, text }: { role: string; text: string }) {
+	const author = role === "you" ? "Owner" : role === "assistant" ? "D3" : "Guest"
+	return (
+		<div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+			<strong>{author}</strong> · {text}
+		</div>
+	)
+}
+
+const Content = function ({
+	guest,
+	busy,
+	act,
+}: {
+	guest: Pick<Guest, "mode" | "title" | "snapshot" | "view" | "version" | "choice" | "stale">
+	busy?: boolean
+	act?: (action: GuestAction) => void
+}) {
+	const { mode, title, snapshot, view, version, choice, stale } = guest
+	return (
+		<div className="stack card">
+			<h2>{title}</h2>
+			{mode === "decision" && <small>Version {version} · the decision returns to the original task</small>}
+			{stale ? (
+				<b>This decision has closed or the original changed. Ask the owner for a new link.</b>
+			) : (
+				<p className="muted">{rights[mode]}</p>
+			)}
+			{snapshot?.map((m, i) => (
+				<Message key={i} {...m} />
+			))}
+			{view && (
+				<Tool
+					view={view}
+					version={version}
+					choice={choice}
+					busy={busy}
+					onEdit={act && mode === "edit" && !stale ? (view) => act({ op: "edit", version, view }) : undefined}
+					onChoose={
+						act && mode === "decision" && !stale && !choice
+							? (choice) => act({ op: "choose", version, choice })
+							: undefined
+					}
+				/>
+			)}
+		</div>
+	)
+}
+
+const CopyField = function ({ label, value }: { label: string; value: string }) {
+	const [status, setStatus] = useState("Copy")
+	const copy = async function () {
+		try {
+			await navigator.clipboard.writeText(value)
+			setStatus("Copied")
+		} catch {
+			setStatus("Select and copy manually")
+		}
+	}
+	return (
+		<label>
+			{label}
+			<div className="row">
+				<input
+					style={{ flex: 1, minWidth: 100 }}
+					readOnly
+					value={value}
+					onClick={(e) => e.currentTarget.select()}
+				/>
+				<button onClick={copy}>{status}</button>
+			</div>
+		</label>
+	)
+}
+
+type SharingProps = {
+	workspace: Workspace
+	item: Task | Resource
+	send: (action: Action) => Promise<Result | undefined>
+}
+
+const versionOf = function (item: Task | Resource) {
+	return item.kind === "task" ? item.messages.length : item.history.length
+}
+
+export const Sharing = function ({ workspace, item, send }: SharingProps) {
+	const [review, setReview] = useState(item)
+	const [hours, setHours] = useState(24)
+	const [selected, setSelected] = useState<number[]>([])
+	const [created, setCreated] = useState<Result>()
+	const [busy, setBusy] = useState(false)
+	const modes: ShareKind[] = []
+	if (review.kind === "task") modes.push("conversation")
+	else {
+		if (pending(workspace.items, review) && workspace.items.some((i) => i.id === review.task))
+			modes.push("decision")
+		modes.push("read")
+		if (!review.fixed && latest(review).kind === "list") modes.push("edit")
+		modes.push("template")
+	}
+	const [mode, setMode] = useState<ShareKind>(modes[0] ?? "read")
+	const version = versionOf(review)
+	const stale =
+		item.id !== review.id ||
+		version !== versionOf(item) ||
+		!modes.includes(mode) ||
+		(item.kind === "resource" && review.kind === "resource" && item.choice?.index !== review.choice?.index)
+	const view = review.kind === "resource" ? latest(review) : undefined
+	const snapshot = review.kind === "task" ? review.messages.filter((_, i) => selected.includes(i)) : undefined
+	const title =
+		mode === "conversation"
+			? "Selected messages"
+			: mode === "template"
+				? "Reusable " + view?.kind
+				: review.title
+	const links = workspace.shares.filter((share) => share.item === item.id)
+	const create = async function () {
+		setBusy(true)
+		try {
+			const result = await send({
+				op: "share",
+				mode,
+				id: item.id,
+				version,
+				selected,
+				hours,
+				revision: workspace.revision,
+			})
+			if (result?.link && result.code) setCreated(result)
+		} finally {
+			setBusy(false)
+		}
+	}
+	return (
+		<div className="stack">
+			{created?.link && created.code ? (
+				<>
+					<p>
+						Send the link and code separately. Anyone with both can open this invitation until it expires.
+						This is the only time the code is shown.
+					</p>
+					<CopyField label="Link" value={created.link} />
+					<CopyField label="Access code" value={created.code} />
+					<button onClick={() => setCreated(undefined)}>Create another invitation</button>
+				</>
+			) : (
+				<>
+					<div className="row">
+						<label>
+							Guest access
+							<select
+								value={mode}
+								onChange={(e) => {
+									const next = modes.find((m) => m === e.target.value)
+									if (next) setMode(next)
+								}}
+							>
+								{modes.map((m) => (
+									<option key={m} value={m}>
+										{titles[m]}
+									</option>
+								))}
+							</select>
+						</label>
+						<label>
+							Expires in
+							<select value={hours} onChange={(e) => setHours(Number(e.target.value))}>
+								<option value={1}>1 hour</option>
+								<option value={24}>1 day</option>
+								<option value={168}>7 days</option>
+								<option value={720}>30 days</option>
+							</select>
+						</label>
+					</div>
+					{review.kind === "task" &&
+						review.messages.map((message, index) => (
+							<label key={index} className="row">
+								<input
+									type="checkbox"
+									checked={selected.includes(index)}
+									disabled={selected.length >= 100 && !selected.includes(index)}
+									onChange={(e) =>
+										setSelected(e.target.checked ? [...selected, index] : selected.filter((i) => i !== index))
+									}
+								/>
+								<Message {...message} />
+							</label>
+						))}
+					{stale ? (
+						<div className="stack">
+							<b>This item changed. Review it again before sharing.</b>
+							<button
+								onClick={() => {
+									setReview(item)
+									setSelected([])
+									setMode(item.kind === "task" ? "conversation" : "read")
+								}}
+							>
+								Refresh preview
+							</button>
+						</div>
+					) : (
+						<>
+							<strong>Guest preview</strong>
+							<Content
+								guest={{
+									mode,
+									title,
+									version,
+									stale: false,
+									snapshot,
+									view: view && mode === "template" ? template(view) : view,
+								}}
+							/>
+							<p>
+								Anyone with the link and separate code has this access. The desktop must stay awake and
+								reachable.
+							</p>
+							<button className="primary" disabled={busy || snapshot?.length === 0} onClick={create}>
+								Create link and code
+							</button>
+						</>
+					)}
+				</>
+			)}
+			{workspace.base.startsWith("http://") ? (
+				<p className="muted">
+					This local link works on the desktop only. Use a private HTTPS address to share with a phone.
+				</p>
+			) : (
+				<p className="muted">Guests need access to {workspace.base}.</p>
+			)}
+			{links.length > 0 && <h3>Active invitations</h3>}
+			{links.map((link) => (
+				<div className="row" key={link.id}>
+					<span>
+						{titles[link.mode]} · {link.id.slice(-6)} · expires {new Date(link.expires).toLocaleString()}
+					</span>
+					<button
+						className="danger"
+						onClick={async () => {
+							if ((await send({ op: "revoke", id: link.id })) && created?.link?.endsWith(link.id))
+								setCreated(undefined)
+						}}
+					>
+						Revoke
+					</button>
+				</div>
+			))}
+		</div>
+	)
+}
+
+// Bundle the public renderer and a newly constructed example. Do not serialize
+// the current page, guest session, remote resource or its history.
+const download = async function (view: View) {
+	const read = async function (name: string) {
+		const response = await fetch("/" + name, { credentials: "omit", redirect: "error" })
+		if (!response.ok) throw Error("Missing file")
+		return new Uint8Array(await response.arrayBuffer())
+	}
+	const [script, css, notices] = await Promise.all([read("frame.js"), read("frame.css"), read("notices.txt")])
+	const encode = function (bytes: Uint8Array) {
+		const pieces = []
+		for (let i = 0; i < bytes.length; i += 8192)
+			pieces.push(String.fromCharCode(...bytes.subarray(i, i + 8192)))
+		return btoa(pieces.join(""))
+	}
+	const example = JSON.stringify(template(view)).replaceAll("<", "\\u003c")
+	const text = new TextDecoder().decode(notices).replaceAll("&", "&amp;").replaceAll("<", "&lt;")
+	const html = `<!doctype html><html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src data:; style-src data:; base-uri 'none'; form-action 'none'">
+<title>D3 · offline copy</title><link rel="stylesheet" href="data:text/css;base64,${encode(css)}">
+<body class="offline"><main></main>
+<details><summary>Third-party notices</summary><pre>${text}</pre></details>
+<script id="example" type="application/json">${example}</script>
+<script src="data:text/javascript;base64,${encode(script)}"></script></body></html>`
+	const link = document.createElement("a")
+	link.href = URL.createObjectURL(new Blob([html], { type: "text/html" }))
+	link.download = "D3-" + view.kind + ".html"
+	link.click()
+	setTimeout(() => URL.revokeObjectURL(link.href), 5000)
+}
+
+const storageKey = function (id: string) {
+	return "d3-guest-" + id
+}
+
+const remember = function (id: string, value: string) {
+	try {
+		if (value) sessionStorage.setItem(storageKey(id), value)
+		else sessionStorage.removeItem(storageKey(id))
+	} catch {
+		// The guest can still use the invitation with browser storage disabled.
+	}
+}
+
+const Invitation = function ({ id }: { id: string }) {
+	const [code, setCode] = useState(() => {
+		try {
+			return sessionStorage.getItem(storageKey(id)) ?? ""
+		} catch {
+			return ""
+		}
+	})
+	const [settled, setSettled] = useState(() => {
+		try {
+			return localStorage.getItem(storageKey(id)) === "settled"
+		} catch {
+			return false
+		}
+	})
+	const [draft, setDraft] = useState("")
+	const [guest, setGuest] = useState<Guest>()
+	const [error, setError] = useState("")
+	const [offline, setOffline] = useState(false)
+	const [action, setAction] = useState<GuestAction>()
+	const [saving, setSaving] = useState(false)
+
+	// Cancel obsolete reads when an edit starts. Only reads are retried. On a
+	// dropped response, the next read shows what the host actually committed.
+	useEffect(() => {
+		if (!code || settled) return
+		const controller = new AbortController()
+		let timer: number | undefined
+		let revision: string | undefined
+		const update = async function () {
+			try {
+				const response = await fetch("/guest", {
+					method: "POST",
+					credentials: "omit",
+					redirect: "error",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({ id, code, action, revision }),
+					signal: AbortSignal.any([controller.signal, AbortSignal.timeout(60000)]),
+				})
+				if (response.status >= 500) throw Error("Host unavailable")
+				if (response.status === 204 && !action) {
+					if (!controller.signal.aborted) setOffline(false)
+					return
+				}
+				const body: unknown = await response.json()
+				if (controller.signal.aborted) return
+				if (!response.ok) {
+					const failure = z.object({ error: z.string() }).safeParse(body)
+					setError(failure.data?.error ?? "This invitation could not be opened.")
+					if (!action) {
+						remember(id, "")
+						setGuest(undefined)
+						setCode("")
+					}
+					return
+				}
+				const result = guestSchema.parse(body)
+				revision = response.headers.get("x-d3-revision") ?? undefined
+				setGuest(result)
+				setOffline(false)
+				remember(id, code)
+			} catch {
+				if (controller.signal.aborted) return
+				setOffline(true)
+				if (action)
+					setError("The desktop didn't confirm your change. Check the latest version after reconnecting.")
+			} finally {
+				if (!controller.signal.aborted) {
+					if (action) setAction(undefined)
+					else timer = window.setTimeout(update, 1200)
+				}
+			}
+		}
+		void update()
+		return () => {
+			controller.abort()
+			window.clearTimeout(timer)
+		}
+	}, [id, code, action, settled])
+
+	const putAway = function (next: boolean) {
+		setSettled(next)
+		setGuest(undefined)
+		setError("")
+		setOffline(false)
+		try {
+			if (next) localStorage.setItem(storageKey(id), "settled")
+			else localStorage.removeItem(storageKey(id))
+		} catch {
+			// In private browsing this choice may last only until refresh.
+		}
+	}
+	const save = async function () {
+		if (guest?.mode !== "template" || !guest.view) return
+		setSaving(true)
+		try {
+			await download(guest.view)
+		} catch {
+			setError("Could not save a copy. Check your connection and try again.")
+		} finally {
+			setSaving(false)
+		}
+	}
+	const submit = function () {
+		setError("")
+		setCode(draft.trim())
+		setDraft("")
+	}
+
+	return (
+		<div className="guest stack">
+			<h1>D3 · Shared with you</h1>
+			{error && (
+				<div className="card stack">
+					{error}
+					<button onClick={() => setError("")}>Dismiss</button>
+				</div>
+			)}
+			{settled ? (
+				<>
+					<p>Settled on this browser. The original is unchanged.</p>
+					<button className="primary" onClick={() => putAway(false)}>
+						Reopen
+					</button>
+				</>
+			) : !code ? (
+				<>
+					<label>
+						Enter the access code sent separately
+						<input
+							autoComplete="off"
+							autoCapitalize="off"
+							maxLength={64}
+							value={draft}
+							placeholder="Access code"
+							onChange={(e) => setDraft(e.target.value)}
+							onKeyDown={(e) => {
+								if (e.key === "Enter" && draft.trim()) submit()
+							}}
+						/>
+					</label>
+					<button className="primary" onClick={submit} disabled={!draft.trim()}>
+						Open invitation
+					</button>
+				</>
+			) : (
+				<>
+					{offline ? (
+						<b>Desktop disconnected. Reconnecting…</b>
+					) : action ? (
+						<b>Waiting for the desktop to save…</b>
+					) : guest ? (
+						<p className="muted">Connected · expires {new Date(guest.expires).toLocaleString()}</p>
+					) : (
+						<p>Connecting…</p>
+					)}
+					{guest && (
+						<>
+							<Content
+								guest={guest}
+								busy={offline || !!action}
+								act={(next) => {
+									if (offline || action) return
+									setError("")
+									setAction(next)
+								}}
+							/>
+							{guest.mode === "template" && (
+								<>
+									<button className="primary" disabled={saving || offline} onClick={save}>
+										Save a copy
+									</button>
+									<p>Download an HTML file and open it in a browser to use the tool offline.</p>
+								</>
+							)}
+							<button disabled={!!action} onClick={() => putAway(true)}>
+								Settle on this browser
+							</button>
+						</>
+					)}
+				</>
+			)}
+		</div>
+	)
+}
+
+export const GuestPage = function ({ id }: { id: string }) {
+	return <Invitation key={id} id={id} />
+}

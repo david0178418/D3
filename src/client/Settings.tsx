@@ -1,0 +1,279 @@
+import { useState } from "react"
+import { Check, Download, Smartphone } from "lucide-react"
+import { policySchema, subjects, type Result } from "../shared"
+import { refresh } from "../lifecycle"
+import { call, date, download, type Panel } from "./api"
+
+export const Settings = function ({ w, send }: Panel) {
+	const [minutes, setMinutes] = useState("90")
+	const [invite, setInvite] = useState<Result>()
+	const [archive, setArchive] = useState(String(w.policy.archiveDays))
+	const [expire, setExpire] = useState(!!w.policy.deleteDays)
+	const [days, setDays] = useState(String(w.policy.deleteDays ?? 90))
+	const [existing, setExisting] = useState(false)
+	const [preview, setPreview] = useState("")
+	const [saved, setSaved] = useState("")
+	const policy = policySchema.safeParse({
+		archiveDays: archive === "" ? -1 : Number(archive),
+		deleteDays: expire ? Number(days) : undefined,
+	})
+	const valid = preview === w.revision + JSON.stringify(policy.data) + existing
+	const now = Date.now()
+	const schedule = refresh(subjects(w, now), now, valid && existing ? policy.data : undefined)
+	return (
+		<div className="stack">
+			<h1>Settings</h1>
+			<section className="card stack">
+				<h2>Personal controls</h2>
+				<label>
+					<input
+						type="checkbox"
+						checked={w.detailed}
+						onChange={(e) => send({ op: "options", detailed: e.target.checked })}
+					/>{" "}
+					Always show detailed activity for my tasks
+				</label>
+				<h3>Snooze presets</h3>
+				<p className="muted">Adds shortcuts to the return menu. Snoozing never starts a model run.</p>
+				<div className="row">
+					{w.presets.map((n) => (
+						<button
+							key={n}
+							onClick={() => send({ op: "options", presets: w.presets.filter((m) => m !== n) })}
+						>
+							{n} min ×
+						</button>
+					))}
+				</div>
+				<div className="row">
+					<input
+						className="small"
+						type="number"
+						min="1"
+						value={minutes}
+						onChange={(e) => setMinutes(e.target.value)}
+					/>{" "}
+					minutes
+					<button
+						disabled={w.presets.length >= 8}
+						onClick={() => send({ op: "options", presets: [...w.presets, Number(minutes)] })}
+					>
+						Add preset
+					</button>
+					<button onClick={() => send({ op: "options", presets: [] })}>Clear presets</button>
+				</div>
+			</section>
+			<section className="card stack">
+				<h2>Archive & deletion</h2>
+				<p>
+					Settling hides work immediately. By default, D3 archives it right away and keeps it indefinitely.
+				</p>
+				<label>
+					Days before archiving{" "}
+					<input
+						type="number"
+						min="0"
+						className="small"
+						value={archive}
+						onChange={(e) => setArchive(e.target.value)}
+					/>
+				</label>
+				<label>
+					<input type="checkbox" checked={expire} onChange={(e) => setExpire(e.target.checked)} /> Permanently
+					delete eligible work after archiving
+				</label>
+				{expire && (
+					<label>
+						Days to keep in archive{" "}
+						<input
+							type="number"
+							min="1"
+							className="small"
+							value={days}
+							onChange={(e) => setDays(e.target.value)}
+						/>
+					</label>
+				)}
+				<label>
+					<input type="checkbox" checked={existing} onChange={(e) => setExisting(e.target.checked)} /> Replace
+					timers on previously settled work too
+				</label>
+				{!existing && (
+					<p className="muted">
+						Existing schedules continue unchanged. Select the box above to cancel old deletion timers when
+						disabling deletion.
+					</p>
+				)}
+				{policy.success ? (
+					<p>
+						If settled now, archive {date(now + policy.data.archiveDays * 86400000)}.{" "}
+						{expire
+							? "Delete if eligible " + date(now + (policy.data.archiveDays + Number(days)) * 86400000) + "."
+							: "Keep indefinitely."}
+					</p>
+				) : (
+					<p className="danger">Use whole days. Deletion requires at least one day.</p>
+				)}
+				<h3>{valid && existing ? "Proposed schedules" : "Current schedules"}</h3>
+				{!w.items.some((i) => i.life.settledAt) && <p className="muted">No settled work.</p>}
+				{w.items
+					.filter((i) => i.life.settledAt)
+					.map((i) => {
+						const review = schedule[i.id]
+						return (
+							review && (
+								<div key={i.id}>
+									<b>{i.title}</b>
+									<p>
+										Archive {date(review.life.archiveAt)} · Delete {date(review.life.deleteAt)}
+									</p>
+									<small>{review.reasons.join(" · ")}</small>
+								</div>
+							)
+						)
+					})}
+				<div className="row">
+					<button
+						onClick={() => {
+							setArchive("0")
+							setExpire(false)
+							setExisting(true)
+							setPreview("")
+						}}
+					>
+						Restore defaults
+					</button>
+					{policy.success &&
+						(valid ? (
+							<button
+								className={expire ? "danger" : "primary"}
+								onClick={async () => {
+									if (await send({ op: "policy", policy: policy.data, existing, revision: w.revision })) {
+										setSaved("Policy saved.")
+										setPreview("")
+									}
+								}}
+							>
+								Apply {existing ? "to all settled work" : "to future settlements"}
+							</button>
+						) : (
+							<button
+								className="primary"
+								onClick={() => {
+									setPreview(w.revision + JSON.stringify(policy.data) + existing)
+									setSaved("")
+								}}
+							>
+								Preview policy
+							</button>
+						))}
+					{saved}
+				</div>
+			</section>
+			<section className="card stack">
+				<h2>Agent & permissions</h2>
+				<p>
+					Ollama on this computer · {w.models.join(", ") || "No local model found"}. Local inference uses your
+					hardware with no API charges.
+				</p>
+				<p>{w.sandbox}</p>
+				<h3>Remembered requests</h3>
+				<p className="muted">
+					Only for this owner, task and model. Includes the request and any selected text or rows. No image
+					pixels.
+				</p>
+				{w.items.map(
+					(i) =>
+						i.kind === "task" &&
+						i.grant && (
+							<div key={i.id} className="row">
+								{i.title} · {i.grant}
+								<button onClick={() => send({ op: "forget", id: i.id })}>Revoke</button>
+							</div>
+						),
+				)}
+				<h3>Shared links</h3>
+				{!w.shares.length && <p className="muted">No active links.</p>}
+				{w.shares.map((s) => (
+					<div key={s.id} className="row">
+						{w.items.find((i) => i.id === s.item)?.title} · {s.mode} until {date(s.expires)}
+						<button onClick={() => send({ op: "revoke", id: s.id })}>Revoke</button>
+					</div>
+				))}
+			</section>
+			{w.desktop && (
+				<section className="card stack">
+					<h2>Owner devices</h2>
+					<p>
+						Pair only your own device. Approval grants full access to work, permissions, deletion and agent
+						requests. Compare the number shown on both devices before approving.
+					</p>
+					<p className="muted">
+						The host must stay awake.{" "}
+						{w.base === location.origin
+							? "This address only works on this computer. Configure private HTTPS to use a phone."
+							: w.base}
+					</p>
+					<button onClick={async () => setInvite(await send({ op: "invite" }))}>
+						<Smartphone /> Create 5-minute invitation
+					</button>
+					{invite?.link && (
+						<div>
+							<p>Open privately on your phone</p>
+							<input readOnly onFocus={(e) => e.target.select()} value={invite.link} />
+						</div>
+					)}
+					{w.devices.map((d) => (
+						<div key={d.id} className="row">
+							{d.name} · {d.state} {d.code}
+							{d.state === "requested" && (
+								<button className="primary" onClick={() => send({ op: "device", id: d.id, approve: true })}>
+									<Check /> Approve device
+								</button>
+							)}
+							<button onClick={() => send({ op: "device", id: d.id, approve: false })}>Revoke</button>
+						</div>
+					))}
+				</section>
+			)}
+			<section className="card stack">
+				<h2>Workspace data</h2>
+				<p>
+					Export includes all messages, activity, saved versions, images and settings. Keep the file private.
+				</p>
+				<div className="row">
+					<button
+						onClick={() =>
+							download(
+								"D3-export.json",
+								JSON.stringify(
+									{ items: w.items, policy: w.policy, presets: w.presets, detailed: w.detailed },
+									null,
+									2,
+								),
+							)
+						}
+					>
+						<Download /> Export data
+					</button>
+					{w.desktop && (
+						<button
+							className="danger"
+							onClick={async () => {
+								if (confirm("Stop D3 for all devices? Running tasks will be interrupted.")) {
+									await call("/shutdown", {})
+									location.reload()
+								}
+							}}
+						>
+							Stop desktop host
+						</button>
+					)}
+				</div>
+				<a href="/notices.txt" target="_blank">
+					Third-party notices
+				</a>
+			</section>
+		</div>
+	)
+}
