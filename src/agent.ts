@@ -109,12 +109,15 @@ const response = z.strictObject({
 })
 // Ollama compiles length limits into a grammar that can exceed runner
 // capacity. Keep those bounds in the host-side validator.
-const format = z.toJSONSchema(response, {
-	override({ jsonSchema }) {
-		delete jsonSchema.maxLength
-		delete jsonSchema.maxItems
-	},
-})
+export const outputFormat = function (schema: z.ZodType) {
+	return z.toJSONSchema(schema, {
+		override({ jsonSchema }) {
+			delete jsonSchema.maxLength
+			delete jsonSchema.maxItems
+		},
+	})
+}
+const format = outputFormat(response)
 const system = `Build one useful interactive reply. Give it a short title, a concise reply and a view.
 - For two images, choose "compare" to show a synchronized draggable divider and the buttons Choose A and Choose B. You cannot see pixels. Never invent a visual description.
 - Use "list" for editable checklists. Preserve existing rows, groups and completion unless asked to change them. For each new group assignment, quote a short exact phrase from the request or notes containing both item and group. Without evidence, leave quote and group empty. Never guess an aisle. New rows start with done=false.
@@ -182,14 +185,13 @@ const groupedList = function (view: z.infer<typeof proposedList>, prompt: string
 	return { view: { kind: "list" as const, rows }, reply }
 }
 
-export const generate = async function ({
-	prompt,
-	images,
-	source,
-	model,
-	signal,
-	activity,
-}: Input): Promise<{ title: string; view: View; reply: string }> {
+export const askLocal = async function (
+	{ model, signal, activity }: Pick<Input, "model" | "signal" | "activity">,
+	kind: "view" | "program",
+	system: string,
+	content: string,
+	format: object,
+): Promise<unknown> {
 	signal.throwIfAborted()
 	activity("Checking the installed model")
 	if (!(await localModels()).includes(model)) throw new Error(providerError)
@@ -200,18 +202,16 @@ export const generate = async function ({
 	const info = await ollama("show", AbortSignal.any([signal, AbortSignal.timeout(5000)]), { model: name })
 	if (!local.safeParse(info).success) throw new Error(providerError)
 
-	const pair = images ?? (source?.kind === "compare" ? source.images : undefined)
-	const content = JSON.stringify({
-		request: prompt,
-		twoImagesAvailable: Boolean(pair),
-		source: source?.kind === "compare" ? undefined : source,
-	})
-	activity(`Asking ${model} on this desktop to design a view`)
-	const result = await ollama("chat", AbortSignal.any([signal, AbortSignal.timeout(240_000)]), {
+	activity(`Asking ${model} on this desktop to design a ${kind}`)
+	const deadline = AbortSignal.timeout(kind === "view" ? 240_000 : 600_000)
+	const result = await ollama("chat", AbortSignal.any([signal, deadline]), {
 		model: name,
 		stream: false,
 		format,
-		options: { temperature: 0, num_predict: 4096 },
+		options:
+			kind === "view"
+				? { temperature: 0, num_predict: 4096 }
+				: { temperature: 0, num_ctx: 16384, num_predict: 6144 },
 		messages: [
 			{ role: "system", content: system },
 			{ role: "user", content },
@@ -226,12 +226,28 @@ export const generate = async function ({
 		.safeParse(result)
 	if (!envelope.success) throw new Error(providerError)
 	activity("Checking the generated controls")
-	let candidate: unknown
 	try {
-		candidate = JSON.parse(envelope.data.message.content)
+		return JSON.parse(envelope.data.message.content)
 	} catch {
 		throw new Error("The model returned an incomplete answer. Try a shorter request.")
 	}
+}
+
+export const generate = async function ({
+	prompt,
+	images,
+	source,
+	model,
+	signal,
+	activity,
+}: Input): Promise<{ title: string; view: View; reply: string }> {
+	const pair = images ?? (source?.kind === "compare" ? source.images : undefined)
+	const content = JSON.stringify({
+		request: prompt,
+		twoImagesAvailable: Boolean(pair),
+		source: source?.kind === "compare" ? undefined : source,
+	})
+	const candidate = await askLocal({ model, signal, activity }, "view", system, content, format)
 	const answer = response.safeParse(candidate)
 	if (!answer.success)
 		throw new Error("The model returned an invalid view. Try a shorter request or another model.")

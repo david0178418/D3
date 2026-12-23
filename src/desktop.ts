@@ -54,12 +54,22 @@ const start = function () {
 		ready = true
 		const partition = session.fromPartition("desktop")
 		partition.setPermissionRequestHandler((_contents, _permission, respond) => respond(false))
+		partition.setPermissionCheckHandler(() => false)
+		const origin = new URL(address).origin
+		partition.webRequest.onBeforeRequest((request, respond) => {
+			const url = new URL(request.url)
+			respond({ cancel: url.protocol !== "data:" && url.origin !== origin })
+		})
 		const window = new BrowserWindow({
 			width: 1280, height: 850, autoHideMenuBar: true,
 			icon: join(root, "public/icon-512.png"),
 			webPreferences: { session: partition, sandbox: true, contextIsolation: true, nodeIntegration: false },
 		})
-		window.webContents.on("will-navigate", (event) => event.preventDefault())
+		const frames = new Set([origin + "/frame.html", origin + "/isolated.html"])
+		window.webContents.on("will-frame-navigate", (event) => {
+			if (event.isMainFrame || !frames.has(event.url) || event.initiator !== window.webContents.mainFrame)
+				event.preventDefault()
+		})
 		window.webContents.setWindowOpenHandler(({ url }) =>
 			url === new URL("/notices.txt", address).href ? { action: "allow" } : { action: "deny" },
 		)

@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
 import {
 	Archive,
+	AppWindow,
+	Database,
 	ChartColumn,
 	ChevronRight,
 	CircleCheck,
@@ -30,6 +32,7 @@ import {
 	type Item,
 	type Workspace,
 } from "../shared"
+import { records } from "../bindings"
 import { section } from "../lifecycle"
 import { AuthError, call, date, params } from "./api"
 import { Compose, Examples } from "./Compose"
@@ -100,11 +103,14 @@ const Pair = function ({ invitation }: { invitation?: string }) {
 
 const iconFor = function (items: Item[], item: Item) {
 	if (item.kind === "task") return MessageSquare
+	if (item.kind === "application") return AppWindow
+	if (item.kind === "data") return Database
 	const r = resolveResource(items, item)
 	if (!r) return Layers3
 	return { compare: Images, chart: ChartColumn, list: ListChecks, document: FileText }[latest(r).kind]
 }
 const searchable = function (item: Item, items: Item[]) {
+	if (item.kind === "data") return (item.title + " " + JSON.stringify(records(item))).toLowerCase()
 	const r = resolveResource(items, item)
 	const data =
 		item.kind === "task" ? item.messages.map((m) => m.text) : r?.history.filter((v) => v.kind !== "compare")
@@ -223,7 +229,17 @@ const App = function () {
 					const status = section(i.life, now)
 					const waiting = pending(w.items, i)
 					const info =
-						i.kind === "task" ? i.status : i.kind === "live" ? "Live view" : i.fixed ? "Snapshot" : "Resource"
+						i.kind === "task"
+							? i.status
+							: i.kind === "live"
+								? "Live view"
+								: i.kind === "application"
+									? "Application"
+									: i.kind === "data"
+										? "Data"
+										: i.fixed
+											? "Snapshot"
+											: "Resource"
 					return (
 						<button key={i.id} onClick={() => open(i.id)}>
 							<span className={"tile " + i.kind}>
@@ -237,7 +253,11 @@ const App = function () {
 								</small>
 							</span>
 							{i.life.pinned && <Pin />}
-							{waiting ? <span className="tag">Choose</span> : i.kind === "task" && <small>{info}</small>}
+							{waiting ? (
+								<span className="tag">{i.kind === "task" && i.proposal ? "Review" : "Choose"}</span>
+							) : (
+								i.kind === "task" && <small>{info}</small>
+							)}
 							<ChevronRight />
 						</button>
 					)
@@ -245,7 +265,7 @@ const App = function () {
 			</div>
 		)
 	}
-	const props = { w, send, busy: busy || offline, open }
+	const props = { w, send, busy: busy || offline, open, reload: load }
 	const dashboard = tab === "Today" && !search
 	return (
 		<div className="app">

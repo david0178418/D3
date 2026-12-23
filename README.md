@@ -45,14 +45,50 @@ Start [Ollama](https://ollama.com/download) on the same computer and install a l
 - Try “Group my list by aisle. Milk and butter are in Dairy, pears are in Produce. Add coffee too.” Review the assignments. D3 checks proposed groups against short excerpts and saved corrections. Ambiguous notes can still lead to errors.
 - Ask for a bar chart, text document or calculation. The model selects a tool and supplies data. D3 validates it and renders it in a restricted frame. Adjustments work without further model calls.
 
-Each request includes the prompt and the selected resource's current text, rows or chart data. Other messages stay out of the request. Review the data and approve once, or remember that scope for the same owner, task and model. Revoke under **Settings → Agent & permissions**. Revocation stops future use of a grant. Use **Stop** to interrupt a running request.
+In **Ask**, each request includes the prompt and the selected resource's current text, rows or chart data. Other messages stay out of the request. Review the data and approve once, or remember that scope for the same owner, task and model. Revoke under **Settings → Agent & permissions**. Revocation stops future use of a grant. Use **Stop** to interrupt a running request.
 
 Python calculations are unavailable on Windows. On Linux, Python runs only when the Linux isolation probe succeeds. It requires system Python 3, user namespaces, Bubblewrap with nested namespaces disabled, libffi 8 and libseccomp 2. A fresh temporary filesystem, syscall restrictions and resource limits restrict each run. Printed text becomes a document. Scratch files disappear. If isolation fails, Settings explains why calculations are disabled. Other tools still work.
+
+## Build a local application
+
+Choose **Build app** in the composer. Try “Make an editable to-do list. Start with Call Sam and Water plants. Add a new task from a text box and button. Give each task a checkbox that toggles completion and a Delete button.” Use **Review request** to inspect the prompt, model and inputs. **Allow once** starts local generation. **Stop** cancels a running request. Generation can take several minutes on CPU.
+
+D3 creates two entries in **Resources**. The application contains the interface and its code history. Its data resource holds the typed records and their own history. You can open either independently, even with Ollama stopped. Open the application, make an edit, then use **View records** to check the saved values. To change the interface, use **Revise app**. Review the proposed version with saving disabled and inspect its code before applying it. **Code versions** can restore an earlier presentation with the current data and current permissions. Revisions keep the same field names and types. To change the data design, build a new application.
+
+Generated programs can make mistakes. D3 checks structure, syntax, field types and permissions. Try a new program with sample data before giving it write access to important records. A failed view can be closed, reopened or revised. Use D3 desktop or a recent Chromium browser with the `Connection-Allowlist` policy available. Preserve that response header through any proxy. If the isolation check fails, D3 disables generated views and keeps built-in tools available.
+
+### Use saved resources together
+
+1. Create a household list and a budget chart from the examples. In **Build app**, ask for a dashboard with a budget total and editable shopping checklist.
+2. Open **Add saved resources**. Choose resources yourself or ask the local model to suggest matches. The optional search sends the prompt and the checked catalog entries only, including titles, types and field descriptions. Selecting a suggestion requires a separate review before the model receives records or the application gets live access.
+3. Choose **Read and edit** for the list and **Read only** for the budget. Expand the inputs in **Review request**. The model sees the displayed current values. For comparisons, it sees the field description without the image pixels. A live image grant lets the program itself read the pair. **Model only** gives generation context without a live binding. The model can incorporate provided content into the output.
+4. After generation, change a shopping item. Open the original list to see the same edit. To include another generated application, select it and separately grant its data and any other needed inputs. D3 displays it in its own panel and checks permissions through every enclosing view. An omitted input stays unavailable.
+5. **Connected resources → Disconnect** removes the live binding. The original remains available and code restoration does not restore the grant. Already delivered data can remain in code, messages or saved records. Deletion previews identify dependent work. Disconnect dependencies or remove dependent work before deleting the source.
+
+These applications run for the owner and paired owner devices. Existing guest links remain limited to their original built-in tools and snapshots. An edit grant lets generated code change the original while open, including data visible in existing live shares.
+
+### Application API
+
+The host loads an HTML body fragment, CSS and vanilla JavaScript in an isolated frame. Bind event handlers in JavaScript after the markup has loaded. Network access, external navigation, popups, host credentials, cross-view messaging and replacing the document with `document.open` or `document.write` are unavailable.
+
+The lowercase `d3` API uses `"self"` for the application's own records and aliases such as `"source1"` for approved live data. Names are shown under **Connected resources**. A row has a stable `id`, a numeric `version` and a `values` object. Storage paths, access codes and transport details stay outside the API.
+
+| Call | Result |
+| --- | --- |
+| `d3.read(name)` | Returns a copy of the current array of rows. |
+| `d3.subscribe(name, rows => render(rows))` | Delivers the current rows immediately and after changes. Returns a function to unsubscribe. Closing or replacing the view ends its subscriptions. |
+| `await d3.insert(name, values)` | Creates a record with all required fields. |
+| `await d3.update(name, row.id, row.version, patch)` | Changes only the supplied fields on that record. |
+| `await d3.remove(name, row.id, row.version)` | Deletes a record at the specified version. |
+
+Writes return promises. Catch errors and show them to the user. On conflict, show the updated row and let the user decide whether to reapply the edit. The host tracks a write identity across a dropped response. Retrying a committed request has one effect. A new call from application code represents a new operation. Keep draft controls outside lists redrawn by subscriptions.
+
+Each application can bind up to 12 inputs. Fresh datasets have 1–32 required string, number or boolean fields and support up to 500 current records. A generated write is refused when the resource history and projected records together exceed 16 million serialized characters. Built-in lists expose `label`, `group` and `done`. Charts expose `label` and `value`. Documents have one `text` record. Comparisons expose two read-only `image` records. Snapshots are read-only. Updates to built-in resources retain their existing history and validation rules.
 
 ## Keep or put away work
 
 - Tasks and resources have independent pin, snooze, settle and reopen controls. Search includes hidden and archived work. A snooze only changes visibility.
-- New tools are saved as resources by default. Choose **Keep the next reply in this task only** to keep a temporary tool with the conversation. **Keep as resource** gives it an independent lifetime. A live view follows the original. A snapshot keeps one fixed version.
+- In **Ask**, new tools are saved as resources by default. Choose **Keep the next reply in this task only** to keep a temporary tool with the conversation. **Keep as resource** gives it an independent lifetime. A live view follows the original. A snapshot keeps one fixed version.
 - List edits are versioned. Preview replacements and undo before applying. A stale update is rejected. New generated results leave the input intact.
 - Settling archives immediately and indefinitely by default. In Settings, an archive delay and permanent deletion are separate options. Preview dates before applying them. To cancel existing timers too, choose **Restore defaults**, preview and apply to all settled work. Pins, pending decisions, active shares, running tasks and dependencies protect work. Removing protection starts a fresh deletion period.
 - Enable detailed activity or add snooze presets separately in Settings. **Export data** downloads a private JSON archive including images, messages and saved versions. There is no import flow yet.

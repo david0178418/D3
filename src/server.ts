@@ -2,6 +2,12 @@ import { randomInt } from "node:crypto"
 import { join, dirname } from "node:path"
 import { homedir } from "node:os"
 import { z } from "zod"
+import { isolationHeaders } from "./isolation"
+import { appRequestSchema } from "./applications"
+import { readInputs, writeRecord } from "./records"
+import { catalog } from "./bindings"
+import { discover, generateApp } from "./generation"
+import { finishBuild } from "./app-domain"
 import { generate, localModels } from "./agent"
 import { sandboxStatus } from "./sandbox"
 import { digest, storage } from "./storage"
@@ -76,12 +82,16 @@ const launch = async function (job: Job) {
 		})
 	}
 	try {
-		const output = await generate({
-			...job,
-			signal: ctl.signal,
-			activity: (event) => update((t) => t.activity.push(event)),
-		})
-		update((t, draft) => finish(draft, t, output, Date.now(), job.temporary))
+		const activity = function (event: string) {
+			update((t) => t.activity.push(event))
+		}
+		if ("references" in job) {
+			const output = await generateApp({ ...job, signal: ctl.signal, activity })
+			update((t, draft) => finishBuild(draft, t, job, output, Date.now()))
+		} else {
+			const output = await generate({ ...job, signal: ctl.signal, activity })
+			update((t, draft) => finish(draft, t, output, Date.now(), job.temporary))
+		}
 	} catch (err) {
 		update((t) => {
 			t.status = "failed"
@@ -99,6 +109,7 @@ const headers = function (frame = false) {
 		"Cache-Control": "no-store",
 		"Referrer-Policy": "no-referrer",
 		"X-Content-Type-Options": "nosniff",
+		"Cross-Origin-Opener-Policy": "same-origin",
 		"Content-Security-Policy":
 			csp +
 			(frame
@@ -116,7 +127,13 @@ const guestInput = z.object({
 	action: guestActionSchema.optional(),
 })
 const pairing = z.object({ invitation: z.string().max(100), name: z.string().trim().min(1).max(60) })
-const api = function (path: string, body: unknown, key: string, isLocal: boolean) {
+const search = z.strictObject({
+	model: z.string().min(1).max(200),
+	prompt: z.string().trim().min(1).max(8000),
+	revision: z.string(),
+	ids: z.array(z.uuid()).min(1).max(50),
+})
+const api = async function (path: string, body: unknown, key: string, isLocal: boolean, signal: AbortSignal) {
 	const now = Date.now()
 	if (path === "/guest") {
 		const { id, code, action, revision: seen } = guestInput.parse(body)
@@ -159,7 +176,23 @@ const api = function (path: string, body: unknown, key: string, isLocal: boolean
 	}
 	const desktop = isLocal && key === desktopKey
 	const device = state.devices.find((d) => d.state === "active" && d.hash === digest(key))
-	if (!desktop && !device) return json({ error: "Open D3 or pair this browser from Settings on the desktop." }, 401)
+	if (!desktop && !device)
+		return json({ error: "Open D3 or pair this browser from Settings on the desktop." }, 401)
+	if (path === "/discover") {
+		const request = search.parse(body)
+		if (request.revision !== revision) throw new Denied("The workspace changed. Review the catalog again.")
+		const entries = catalog(state.items, request.ids)
+		const matches = await discover(request.model, request.prompt, entries, signal).catch((err) => {
+			throw new Denied(err instanceof Error ? err.message : "Could not search these resources.")
+		})
+		if (request.revision !== revision) throw new Denied("The workspace changed. Review the catalog again.")
+		return json(request.ids.filter((_, i) => matches.has(i + 1)))
+	}
+	if (path === "/application") {
+		const request = appRequestSchema.parse(body)
+		if (request.write) commit((draft) => writeRecord(draft.items, request, now))
+		return json(readInputs(state.items, request.path))
+	}
 	if (path === "/workspace") {
 		if (z.object({ revision: z.string() }).safeParse(body).data?.revision === revision)
 			return new Response(null, { status: 204, headers: headers() })
@@ -196,6 +229,7 @@ const files = new Set([
 	"main.js",
 	"main.css",
 	"frame.html",
+	"isolated.html",
 	"frame.css",
 	"frame.js",
 	"manifest.webmanifest",
@@ -207,7 +241,7 @@ const server = Bun.serve({
 	hostname: "127.0.0.1",
 	port,
 	maxRequestBodySize: 10_000_000,
-	async fetch(req) {
+	async fetch(req, service) {
 		const host = req.headers.get("host")
 		const origin = req.headers.get("origin")
 		const path = new URL(req.url).pathname
@@ -215,7 +249,9 @@ const server = Bun.serve({
 		if (!isLocal && host !== new URL(base).host) return json({ error: "Unknown host." }, 403)
 		const name = path === "/" ? "index.html" : path.slice(1)
 		if (req.method === "GET" && files.has(name))
-			return new Response(Bun.file(join(assets, name)), { headers: headers(name === "frame.html") })
+			return new Response(Bun.file(join(assets, name)), {
+				headers: name === "isolated.html" ? isolationHeaders : headers(name === "frame.html"),
+			})
 		if (
 			req.method !== "POST" ||
 			origin !== (isLocal ? local : base) ||
@@ -224,7 +260,14 @@ const server = Bun.serve({
 			return json({ error: "Request blocked." }, 403)
 		try {
 			const body: unknown = await req.json()
-			return api(path, body, req.headers.get("authorization")?.replace(/^Bearer /, "") ?? "", isLocal)
+			if (path === "/discover") service.timeout(req, 0)
+			return await api(
+				path,
+				body,
+				req.headers.get("authorization")?.replace(/^Bearer /, "") ?? "",
+				isLocal,
+				req.signal,
+			)
 		} catch (err) {
 			if (err instanceof Denied) return json({ error: err.message }, 409)
 			if (err instanceof z.ZodError || err instanceof SyntaxError)

@@ -1,4 +1,7 @@
 import { randomBytes } from "node:crypto"
+import { beginBuild, manageApp, type BuildJob } from "./app-domain"
+import { Denied, sourceRows } from "./bindings"
+import { indexView } from "./records"
 import { digest } from "./storage"
 import { refresh, reopen, settle, type Policy } from "./lifecycle"
 import {
@@ -20,7 +23,7 @@ import {
 	type View,
 } from "./shared"
 
-export class Denied extends Error {}
+export { Denied }
 export const secret = function () {
 	return randomBytes(32).toString("base64url")
 }
@@ -36,6 +39,9 @@ const current = function (item: Item, version?: number) {
 }
 
 export const maintain = function (state: State, now: number, policy?: Policy) {
+	for (const item of state.items) {
+		if (item.kind === "task" && item.status !== "working") delete item.buildingWith
+	}
 	state.shares = state.shares.filter((s) => s.expires > now)
 	state.devices = state.devices.filter((d) => d.state === "active" || d.expires > now)
 	const count = state.items.length
@@ -80,14 +86,16 @@ export const finish = function (
 }
 
 type Run = Extract<Action, { op: "run" }>
-export type Job = {
-	id: string
-	model: string
-	prompt: string
-	temporary?: boolean
-	images?: [string, string]
-	source?: View
-}
+export type Job =
+	| BuildJob
+	| {
+			id: string
+			model: string
+			prompt: string
+			temporary?: boolean
+			images?: [string, string]
+			source?: View
+	  }
 const begin = function (state: State, a: Run, now: number): { open: string; job?: Job } {
 	const { request, images, prompt } = a
 	const task: Item = a.task
@@ -100,7 +108,7 @@ const begin = function (state: State, a: Run, now: number): { open: string; job?
 				status: "finished",
 				source: a.source,
 			}
-	if (task.kind !== "task" || task.status === "working" || task.life.settledAt !== undefined)
+	if (task.kind !== "task" || task.status === "working" || task.proposal || task.life.settledAt !== undefined)
 		throw new Denied("Open an idle, active task first.")
 	if (!a.task) state.items.push(task)
 	const source = a.source ? current(requireItem(state, a.source), a.version) : undefined
@@ -206,7 +214,9 @@ const mutate = function (state: State, item: Resource, a: GuestAction, now: numb
 				throw new Denied("Change one item at a time.")
 		}
 		if (item.choice) throw new Denied("Start a fresh comparison to keep the recorded decision.")
+		const rows = item.rowHistory ? sourceRows(item) : undefined
 		item.history.push(a.view)
+		if (rows) indexView(item, rows)
 	}
 	item.updated = now
 }
@@ -285,6 +295,13 @@ export const change = function (
 			throw new Denied("Keep the reply as a resource first.")
 	}
 	switch (a.op) {
+		case "build":
+			return beginBuild(state, a, now)
+		case "restore":
+		case "unbind":
+		case "review":
+			manageApp(state, a, now)
+			break
 		case "keep":
 			current(requireItem(state, a.id), a.version).temporary = false
 			break
