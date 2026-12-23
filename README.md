@@ -147,3 +147,9 @@ Independent records and patches to different fields can save together. If the sa
 Local data lives under `~/.local/share/d3` in SQLite and a separate attachment directory. Protect the desktop account and disk. Set `D3_HOME` to a dedicated private directory for another workspace or `D3_PORT` to change the loopback port. Run one host per workspace.
 
 This preview supports one owner with paired devices and scoped guests. Desktop and touch-sized Chromium sessions have been exercised on Linux using synthetic data and a local HTTPS proxy. Physical phones, off-network operation and installation on other operating systems remain unverified. There is no hosted relay or background service for a sleeping desktop.
+
+## License
+
+D3's source code and documentation are available under the [MIT License](LICENSE).
+The D3 name, trademarks, logos, application icons, branding and trade dress are
+reserved separately. See [D3 branding](TRADEMARKS.md).

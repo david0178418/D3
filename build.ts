@@ -28,7 +28,8 @@ const notices = await Promise.all(
 		return `${name}\n\n${text}`
 	}),
 )
-await Bun.write(`${output}/notices.txt`, notices.join("\n\n"))
+const project = await Promise.all(["LICENSE", "TRADEMARKS.md"].map((file) => Bun.file(file).text()))
+await Bun.write(`${output}/notices.txt`, [...project, ...notices].join("\n\n"))
 
 await Bun.build({
 	entrypoints: ["src/client/main.tsx", "src/client/frame.tsx"],
