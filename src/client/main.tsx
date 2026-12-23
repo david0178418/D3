@@ -27,6 +27,7 @@ import {
 	pending,
 	resolveResource,
 	resultSchema,
+	runningTurn,
 	workspaceSchema,
 	type Action,
 	type Item,
@@ -117,11 +118,23 @@ const searchable = function (item: Item, items: Item[]) {
 	return [item.title, JSON.stringify(data), r?.choice?.note].join(" ").toLowerCase()
 }
 
+const matchingChat = function (item: Item, query: string) {
+	if (!query || item.kind !== "task") return
+	return item.sideChats?.find((chat) =>
+		chat.turns.some(
+			({ prompt, result }) =>
+				prompt.toLowerCase().includes(query) ||
+				(result && "reply" in result && result.reply.toLowerCase().includes(query)),
+		),
+	)
+}
+
 const App = function () {
 	const [w, setW] = useState<Workspace>()
 	const [locked, setLocked] = useState(false)
 	const [tab, setTab] = useState("Today")
 	const [selected, setSelected] = useState(sessionStorage.getItem("item") ?? "")
+	const [initialChat, setInitialChat] = useState<string>()
 	const [search, setSearch] = useState("")
 	const [menu, setMenu] = useState(false)
 	const [offline, setOffline] = useState(false)
@@ -168,8 +181,9 @@ const App = function () {
 			clearTimeout(timer)
 		}
 	}, [])
-	const open = function (id: string, page = "Today") {
+	const open = function (id: string, page = "Today", chat?: string) {
 		sessionStorage.setItem("item", id)
+		setInitialChat(chat)
 		setTab(page)
 		setSelected(id)
 		setSearch("")
@@ -214,8 +228,15 @@ const App = function () {
 	const item = items.find((i) => i.id === selected)
 	const active = items.filter((i) => section(i.life, now) === "active")
 	const pins = active.filter((i) => i.life.pinned)
+	const query = search.toLowerCase()
+	const chatMatches = new Map<string, string>()
 	const visible = items.filter((i) => {
-		if (search) return searchable(i, items).includes(search.toLowerCase())
+		if (search) {
+			if (searchable(i, items).includes(query)) return true
+			const match = matchingChat(i, query)
+			if (match) chatMatches.set(i.id, match.id)
+			return !!match
+		}
 		const where = section(i.life, now)
 		if (tab === "Today") return where === "active" && !i.life.pinned
 		if (tab === "Resources") return where === "active" && i.kind !== "task"
@@ -226,11 +247,14 @@ const App = function () {
 			<div className="rows">
 				{list.map((i) => {
 					const Icon = iconFor(items, i)
+					const match = chatMatches.get(i.id)
 					const status = section(i.life, now)
 					const waiting = pending(w.items, i)
 					const info =
 						i.kind === "task"
-							? i.status
+							? i.sideChats?.some(runningTurn)
+								? "Side chat working"
+								: i.status
 							: i.kind === "live"
 								? "Live view"
 								: i.kind === "application"
@@ -241,14 +265,14 @@ const App = function () {
 											? "Snapshot"
 											: "Resource"
 					return (
-						<button key={i.id} onClick={() => open(i.id)}>
+						<button key={i.id} onClick={() => open(i.id, "Today", match)}>
 							<span className={"tile " + i.kind}>
 								<Icon />
 							</span>
 							<span className="grow">
 								<b>{i.title}</b>
 								<small>
-									{status === "active" ? (i.kind === "task" ? "Task" : info) : status} ·{" "}
+									{match ? "Side chat" : status === "active" ? (i.kind === "task" ? "Task" : info) : status} ·{" "}
 									{date(status === "snoozed" ? i.life.snoozeUntil : i.updated)}
 								</small>
 							</span>
@@ -346,7 +370,7 @@ const App = function () {
 					</button>
 				)}
 				{item ? (
-					<Work key={item.id} item={item} {...props} />
+					<Work key={item.id} item={item} initialChat={initialChat} {...props} />
 				) : tab === "Settings" ? (
 					<Settings {...props} />
 				) : (

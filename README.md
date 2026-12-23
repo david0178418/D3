@@ -49,6 +49,16 @@ In **Ask**, each request includes the prompt and the selected resource's current
 
 Python calculations are unavailable on Windows. On Linux, Python runs only when the Linux isolation probe succeeds. It requires system Python 3, user namespaces, Bubblewrap with nested namespaces disabled, libffi 8 and libseccomp 2. A fresh temporary filesystem, syscall restrictions and resource limits restrict each run. Printed text becomes a document. Scratch files disappear. If isolation fails, Settings explains why calculations are disabled. Other tools still work.
 
+## Ask a side question
+
+A task is a conversation. Open **Side chat** in its header to ask a question while the main conversation stays open. You can also select part of a D3 reply and choose **Ask in side chat**, or enter `/side` or `/btw` followed by a question in the task composer. On small screens, close the panel to return to your task.
+
+1. Choose **Review** to see what will go to the local model. A new chat starts with the main conversation’s recent text and the list, chart or document in use at that point. Image pixels, app code, connected datasets, activity and other side chats stay out. **Allow once** applies to this question only.
+2. Follow-ups use that same point in the main conversation and the recent exchanges in this side chat. Each history and resource excerpt is limited to 10,000 characters. The preview indicates omissions. Choose **New** to start from the latest state.
+3. Replies are text only. **Add to main draft** appends an answer for you to edit before sending. Each conversation has its own **Stop** control. Ollama may queue requests on a busy computer.
+
+Close the panel to leave a chat running. Return through **Side chat** or search for a question or answer. Chats are saved with their task on the desktop and available to paired owner devices. They are included in private exports and excluded from guest links. Stop or finish running chats before settling or deleting the task. **Settle** puts the whole conversation away. **Reopen** lets you continue. Deleting the task also deletes its side chats.
+
 ## Build a local application
 
 Choose **Build app** in the composer. Try “Make an editable to-do list. Start with Call Sam and Water plants. Add a new task from a text box and button. Give each task a checkbox that toggles completion and a Delete button.” Use **Review request** to inspect the prompt, model and inputs. **Allow once** starts local generation. **Stop** cancels a running request. Generation can take several minutes on CPU.

@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useRef, useState } from "react"
 import {
 	ArrowUpRight,
 	Clock3,
@@ -10,12 +10,23 @@ import {
 	History,
 	ChevronRight,
 	Undo2,
+	MessagesSquare,
 } from "lucide-react"
-import { covers, latest, resolveResource, subjects, type Item, type Resource, type View } from "../shared"
+import {
+	covers,
+	latest,
+	resolveResource,
+	runningTurn,
+	subjects,
+	type Item,
+	type Resource,
+	type View,
+} from "../shared"
 import { section } from "../lifecycle"
 import { type Panel, date } from "./api"
 import { Compose, Modal, readImages } from "./Compose"
 import { Sharing } from "./Sharing"
+import { SidePanel, useSideChats } from "./SideChats"
 import { ApplicationViewer, DataViewer, ReviewRevision } from "./Applications"
 import { Tool } from "./Tool"
 
@@ -185,8 +196,20 @@ const Viewer = function ({
 	)
 }
 
-export const Work = function ({ item, ...props }: Props & { item: Item }) {
+export const Work = function ({ item, initialChat, ...props }: Props & { item: Item; initialChat?: string }) {
 	const { w, busy, open, send } = props
+	const task = item.kind === "task" ? item : undefined
+	const side = useSideChats(task, initialChat)
+	const [draft, setDraft] = useState("")
+	const editor = useRef<HTMLTextAreaElement>(null)
+	const add = function (text: string) {
+		const next = draft ? draft + "\n\n" + text : text
+		if (next.length > 8000) return false
+		setDraft(next)
+		side.setOpen(false)
+		editor.current?.focus()
+		return true
+	}
 	const [deletion, setDeletion] = useState("")
 	const [dialog, setDialog] = useState<"snooze" | "delete" | "share" | "application">()
 	const [until, setUntil] = useState("")
@@ -219,6 +242,14 @@ export const Work = function ({ item, ...props }: Props & { item: Item }) {
 	const dependencies = subjects(w, now).filter((s) => s.requires.includes(item.id))
 	const shares = w.shares.filter((s) => covers(w.items, s, item.id))
 	const running = item.kind === "task" && item.status === "working"
+	const sideRunning = task?.sideChats?.some(runningTurn)
+	const sideCount = task?.sideChats?.length ?? 0
+	const sideButton = task && (!task.life.settledAt || sideCount > 0) && (
+		<button className={side.open ? "side-active" : ""} onClick={() => side.setOpen(!side.open)}>
+			{sideRunning ? <span className="spin" /> : <MessagesSquare />}
+			Side chat{sideCount > 0 ? " · " + sideCount : ""}
+		</button>
+	)
 	const last = item.kind === "task" ? item.messages.findLast((m) => m.resource) : undefined
 	const source = item.kind === "task" ? find(last?.resource ?? item.source) : resource
 	const lastItem = w.items.find(
@@ -229,22 +260,25 @@ export const Work = function ({ item, ...props }: Props & { item: Item }) {
 	const shareApp = function () {
 		setDialog("application")
 	}
-	return (
+	const content = (
 		<div className="stack">
-			<small className="eyebrow">
-				{item.kind === "task"
-					? "Conversation"
-					: item.kind === "live"
-						? "Live view"
-						: item.kind === "application"
-							? "Application"
-							: item.kind === "data"
-								? "Data"
-								: resource?.fixed
-									? "Snapshot"
-									: "Resource"}{" "}
-				· {status}
-			</small>
+			<div className="row between controls">
+				<small className="eyebrow">
+					{item.kind === "task"
+						? "Conversation"
+						: item.kind === "live"
+							? "Live view"
+							: item.kind === "application"
+								? "Application"
+								: item.kind === "data"
+									? "Data"
+									: resource?.fixed
+										? "Snapshot"
+										: "Resource"}{" "}
+					· {status}
+				</small>
+				{sideButton}
+			</div>
 			<h1>{item.title}</h1>
 			<div className="row controls">
 				<button onClick={() => life("pin")}>
@@ -258,7 +292,7 @@ export const Work = function ({ item, ...props }: Props & { item: Item }) {
 				)}
 				{status !== "active" && <button onClick={() => life("reopen")}>Reopen</button>}
 				{!item.life.settledAt && (
-					<button disabled={running} onClick={() => life("settle")}>
+					<button disabled={running || sideRunning} onClick={() => life("settle")}>
 						<Check /> Settle
 					</button>
 				)}
@@ -268,7 +302,7 @@ export const Work = function ({ item, ...props }: Props & { item: Item }) {
 					</button>
 				)}
 				<button
-					disabled={running}
+					disabled={running || sideRunning}
 					onClick={() => {
 						setDeletion(w.revision)
 						setDialog("delete")
@@ -326,7 +360,27 @@ export const Work = function ({ item, ...props }: Props & { item: Item }) {
 						return (
 							<div key={i} className="stack">
 								<div className={"message " + m.role}>
-									<small>{m.role === "assistant" ? "D3" : m.role === "you" ? "You" : "Guest"}</small>
+									<small>
+										{m.role === "assistant" ? "D3" : m.role === "you" ? "You" : "Guest"}
+										{m.role === "assistant" && !item.life.settledAt && (
+											<button
+												className="plain side-quote"
+												onMouseDown={(e) => e.preventDefault()}
+												onClick={(e) => {
+													const selection = window.getSelection()
+													const message = e.currentTarget.closest(".message")?.querySelector("p")
+													const selected =
+														selection &&
+														message?.contains(selection.anchorNode) &&
+														message.contains(selection.focusNode) &&
+														selection.toString().trim()
+													side.start("“" + (selected || m.text) + "”\n\n")
+												}}
+											>
+												<MessagesSquare /> Ask in side chat
+											</button>
+										)}
+									</small>
 									<p>{m.text}</p>
 									{m.images && (
 										<details>
@@ -378,9 +432,21 @@ export const Work = function ({ item, ...props }: Props & { item: Item }) {
 							Always show details for all tasks
 						</label>
 					</details>
+					{sideRunning && (
+						<small>Finish or stop the running side chat before settling or deleting this task.</small>
+					)}
+					{draft && (running || item.proposal) && (
+						<small>Your unsent draft will be available when this task is ready.</small>
+					)}
 					{item.proposal && <ReviewRevision {...props} task={item} />}
 					{!running && !item.life.settledAt && !item.proposal && (
-						<Compose {...props} task={item} source={source} app={app} />
+						<Compose
+							{...props}
+							task={item}
+							source={source}
+							app={app}
+							draft={{ text: draft, change: setDraft, editor, side: side.start }}
+						/>
 					)}
 					{dialog === "share" && (
 						<Modal title="Share a snapshot" close={close}>
@@ -422,6 +488,7 @@ export const Work = function ({ item, ...props }: Props & { item: Item }) {
 						{item.kind === "task"
 							? "Saved resources remain available. Task-only replies will be removed."
 							: ""}
+						{sideCount > 0 && ` This also deletes all side chats (${sideCount}).`}
 					</p>
 					{shares.map((s) => (
 						<p key={s.id}>
@@ -450,6 +517,17 @@ export const Work = function ({ item, ...props }: Props & { item: Item }) {
 						Delete permanently
 					</button>
 				</Modal>
+			)}
+		</div>
+	)
+	return (
+		<div className={side.open ? "with-side" : undefined}>
+			{content}
+			{task && side.open && (
+				<>
+					<div className="side-shade" onClick={() => side.setOpen(false)} />
+					<SidePanel key={side.chat?.id ?? ""} {...props} task={task} side={side} add={add} />
+				</>
 			)}
 		</div>
 	)

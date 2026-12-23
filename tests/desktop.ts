@@ -98,6 +98,20 @@ stopOnFailure(second)
 assert.equal((await once(second, "exit"))[0], 0)
 await expectVisible(true)
 assert.equal(await prompt.inputValue(), "Unsent draft")
+
+// The next keystrokes after a shortcut must not go to the main task, which
+// could have a remembered model grant. No model is required for this check.
+await page.getByRole("button", { name: /Chart a budget/ }).click()
+const mainDraft = page.getByPlaceholder("Continue this task…")
+await mainDraft.fill("/side")
+await mainDraft.press("Control+Enter")
+const sideDraft = page.getByPlaceholder("Ask a side question…")
+await sideDraft.waitFor()
+await page.keyboard.type("Private question")
+assert.equal(await sideDraft.inputValue(), "Private question")
+assert.equal(await mainDraft.inputValue(), "")
+await page.getByTitle("Close side chat").click()
+
 await page.getByRole("button", { name: "Settings" }).click()
 assert(await page.getByRole("button", { name: "Create 5-minute invitation" }).isDisabled())
 const quit = page.getByRole("button", { name: "Quit D3" })

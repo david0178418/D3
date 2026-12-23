@@ -48,6 +48,7 @@ export const beginBuild = function (state: State, action: Build, now: number) {
 	if (!action.task) state.items.push(task)
 	task.messages.push({ role: "you", text: prompt })
 	task.activity.push("Approved once · application request to " + model + " on this desktop")
+	task.model = model
 	task.buildingWith = [...references.map((r) => r.id), ...(app ? [app.id] : [])]
 	task.status = "working"
 	task.updated = now
