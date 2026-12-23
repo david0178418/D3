@@ -188,7 +188,7 @@ const Viewer = function ({
 export const Work = function ({ item, ...props }: Props & { item: Item }) {
 	const { w, busy, open, send } = props
 	const [deletion, setDeletion] = useState("")
-	const [dialog, setDialog] = useState<"snooze" | "delete" | "share">()
+	const [dialog, setDialog] = useState<"snooze" | "delete" | "share" | "application">()
 	const [until, setUntil] = useState("")
 	const close = function () {
 		setDialog(undefined)
@@ -225,6 +225,10 @@ export const Work = function ({ item, ...props }: Props & { item: Item }) {
 		(i) => i.id === (last?.resource ?? (item.kind === "task" ? item.source : undefined)),
 	)
 	const app = lastItem?.kind === "application" ? lastItem : undefined
+	const sharedApp = item.kind === "application" ? item : app
+	const shareApp = function () {
+		setDialog("application")
+	}
 	return (
 		<div className="stack">
 			<small className="eyebrow">
@@ -281,7 +285,7 @@ export const Work = function ({ item, ...props }: Props & { item: Item }) {
 			)}
 			{item.kind === "application" && (
 				<>
-					<ApplicationViewer {...props} app={item} />
+					<ApplicationViewer {...props} onShare={shareApp} app={item} />
 					{item.task && w.items.some((i) => i.id === item.task) && (
 						<button onClick={() => open(item.task ?? "")}>
 							Original conversation <ChevronRight />
@@ -335,7 +339,7 @@ export const Work = function ({ item, ...props }: Props & { item: Item }) {
 								</div>
 								{linked?.kind === "application" &&
 									(m === last ? (
-										<ApplicationViewer {...props} app={linked} />
+										<ApplicationViewer {...props} onShare={shareApp} app={linked} />
 									) : (
 										<button className="plain" onClick={() => open(linked.id)}>
 											{linked.title}
@@ -384,6 +388,11 @@ export const Work = function ({ item, ...props }: Props & { item: Item }) {
 						</Modal>
 					)}
 				</>
+			)}
+			{dialog === "application" && sharedApp && (
+				<Modal title="Share this application" close={close}>
+					<Sharing key={sharedApp.id} workspace={w} item={sharedApp} send={send} />
+				</Modal>
 			)}
 			{dialog === "snooze" && (
 				<Modal title="Return to current work" close={close}>

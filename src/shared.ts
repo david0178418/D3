@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { fieldsSchema, matches, programSchema, referenceSchema, rowSchema } from "./applications"
+import { pathSchema, fieldsSchema, matches, programSchema, referenceSchema, rowSchema } from "./applications"
 import type { Life, Policy } from "./lifecycle"
 
 export const imageSchema = z
@@ -123,9 +123,25 @@ export const latest = function (resource: Resource): View {
 	return view
 }
 
-const shareKind = z.enum(["decision", "read", "edit", "template", "conversation"])
+const permission = z.strictObject({ id, access: z.enum(["read", "edit", "view"]) })
+export type Permission = z.infer<typeof permission>
+const applicationAccess = {
+	recipient: label.optional(),
+	permissions: z.array(permission).max(13).optional(),
+}
+const guestFrame = z.object({
+	path: pathSchema,
+	title: z.string(),
+	program: programSchema,
+	missing: z.array(z.string()),
+	editable: z.array(z.string()),
+})
+export type GuestFrame = z.infer<typeof guestFrame>
+const shareKind = z.enum(["application", "decision", "read", "edit", "template", "conversation"])
 export type ShareKind = z.infer<typeof shareKind>
 const shareSchema = z.object({
+	...applicationAccess,
+	views: z.array(z.object({ id, version })).optional(),
 	id,
 	item: id,
 	mode: shareKind,
@@ -210,6 +226,7 @@ export const actionSchema = z.discriminatedUnion("op", [
 	expected.extend({ op: z.literal("copy"), live: z.boolean(), title: label }),
 	expected.extend({
 		op: z.literal("share"),
+		...applicationAccess,
 		mode: shareKind,
 		hours: z.int().min(1).max(720),
 		selected: z.array(z.int().nonnegative()).max(100),
@@ -226,6 +243,7 @@ export const guestActionSchema = z.discriminatedUnion("op", [
 ])
 export type GuestAction = z.infer<typeof guestActionSchema>
 export const guestSchema = z.object({
+	frames: z.array(guestFrame).optional(),
 	mode: shareKind,
 	version,
 	expires: z.number(),
@@ -266,9 +284,14 @@ export const pending = function (items: Item[], item: Item): boolean {
 	const resource = resolveResource(items, item)
 	return !!resource && !resource.fixed && latest(resource).kind === "compare" && !resource.choice
 }
-export const covers = function (items: Item[], share: Pick<Share, "item" | "mode">, id: string) {
+export const covers = function (
+	items: Item[],
+	share: Pick<Share, "item" | "mode" | "permissions">,
+	id: string,
+) {
 	return (
 		share.item === id ||
+		!!share.permissions?.some((p) => p.id === id) ||
 		(share.mode === "decision" &&
 			items.some((i) => i.id === share.item && i.kind === "resource" && i.task === id))
 	)

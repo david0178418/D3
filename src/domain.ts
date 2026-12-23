@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto"
 import { beginBuild, manageApp, type BuildJob } from "./app-domain"
 import { Denied, sourceRows } from "./bindings"
+import { currentGrant, guestFrames, reviewGrant } from "./grants"
 import { indexView } from "./records"
 import { digest } from "./storage"
 import { refresh, reopen, settle, type Policy } from "./lifecycle"
@@ -42,7 +43,9 @@ export const maintain = function (state: State, now: number, policy?: Policy) {
 	for (const item of state.items) {
 		if (item.kind === "task" && item.status !== "working") delete item.buildingWith
 	}
-	state.shares = state.shares.filter((s) => s.expires > now)
+	state.shares = state.shares.filter(
+		(s) => s.expires > now && (s.mode !== "application" || currentGrant(state.items, s)),
+	)
 	state.devices = state.devices.filter((d) => d.state === "active" || d.expires > now)
 	const count = state.items.length
 	const review = refresh(subjects(state, now), now, policy)
@@ -221,10 +224,21 @@ const mutate = function (state: State, item: Resource, a: GuestAction, now: numb
 	item.updated = now
 }
 
+export const guestGrant = function (state: State, id: string, code: string, now: number) {
+	const share = state.shares.find((s) => s.id === id && s.expires > now && s.codeHash === digest(code))
+	if (!share || !currentGrant(state.items, share))
+		throw new Denied("Wrong code, expired link or access revoked.")
+	return share
+}
+
 export const sharedView = function (state: State, share: Share): Guest {
 	const item = requireItem(state, share.item)
 	const { mode, expires, version, snapshot } = share
 	const base = { mode, expires, version, stale: false }
+	if (mode === "application") {
+		if (item.kind !== "application") throw new Denied("Application unavailable.")
+		return { ...base, title: item.title, frames: guestFrames(state.items, item, share) }
+	}
 	if (mode === "conversation") return { ...base, title: "Selected messages", snapshot }
 	if (item.kind !== "resource") throw new Denied("Resource unavailable.")
 	if (mode === "template")
@@ -259,7 +273,13 @@ const createShare = function (state: State, a: Extract<Action, { op: "share" }>,
 		expires: now + a.hours * 3600000,
 		codeHash: digest(code),
 	}
-	if (mode === "conversation") {
+	if (mode === "application") {
+		if (item.kind !== "application" || version !== item.history.length || !a.recipient || !a.permissions)
+			throw new Denied("Review the current application, recipient and permissions.")
+		share.recipient = a.recipient
+		share.permissions = a.permissions
+		share.views = reviewGrant(state.items, item, a.permissions).views
+	} else if (mode === "conversation") {
 		if (item.kind !== "task" || !a.selected.length || item.messages.length !== version)
 			throw new Denied(conflict)
 		share.snapshot = item.messages

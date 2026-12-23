@@ -8,12 +8,18 @@ if (params.has("desktop")) {
 	history.replaceState(null, "", "/")
 }
 export class AuthError extends Error {}
+export class RequestDenied extends Error {}
+export class RecordConflict extends RequestDenied {}
 export const call = async function (path: string, body: unknown, signal?: AbortSignal) {
 	const res = await fetch(path, {
 		method: "POST",
+		credentials: "omit",
+		redirect: "error",
 		headers: {
 			"Content-Type": "application/json",
-			Authorization: "Bearer " + (localStorage.getItem("desktop") ?? ""),
+			...(!path.startsWith("/guest/")
+				? { Authorization: "Bearer " + (localStorage.getItem("desktop") ?? "") }
+				: {}),
 		},
 		body: JSON.stringify(body),
 		keepalive: path === "/cancel-pair",
@@ -22,7 +28,13 @@ export const call = async function (path: string, body: unknown, signal?: AbortS
 	if (res.status === 204) return
 	if (res.status === 401) throw new AuthError()
 	const answer: unknown = await res.json()
-	if (!res.ok) throw Error(z.object({ error: z.string() }).parse(answer).error)
+	if (!res.ok) {
+		const { error: message, conflict } = z
+			.object({ error: z.string(), conflict: z.boolean().optional() })
+			.parse(answer)
+		if (conflict) throw new RecordConflict(message)
+		throw res.status >= 500 ? Error(message) : new RequestDenied(message)
+	}
 	return answer
 }
 export type Panel = { w: Workspace; send: (action: Action) => Promise<Result | undefined> }

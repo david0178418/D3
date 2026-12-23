@@ -1,136 +1,13 @@
-import { useEffect, useRef, useState } from "react"
-import { ArrowUpRight, Database, History, Unplug } from "lucide-react"
-import { flushSync } from "react-dom"
-import { z } from "zod"
-import {
-	rowSchema,
-	type AppInput,
-	type Mutation,
-	type Program,
-	type Reference,
-	type ViewPath,
-} from "../applications"
+import { useState } from "react"
+import { ArrowUpRight, Database, History, Unplug, Share2 } from "lucide-react"
+import type { Program, Reference } from "../applications"
+import { Runtime } from "./Runtime"
 import { currentProgram, records } from "../bindings"
 import type { Application, DataResource, Item, Task } from "../shared"
-import { call, type Panel } from "./api"
+import type { Panel } from "./api"
 import { Modal } from "./Compose"
-import { Isolated } from "./Isolated"
 
 type Props = Panel & { open: (id: string) => void; reload: () => Promise<void> }
-const inputsSchema = z.array(
-	z.strictObject({
-		name: z.string(),
-		writable: z.boolean(),
-		error: z.string().optional(),
-		// Read-only image records may exceed the editable string limit.
-		rows: z.array(
-			rowSchema.extend({ values: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])) }),
-		),
-	}),
-)
-
-const readOnly = function (inputs: AppInput[]) {
-	return inputs.map((input) => ({ ...input, writable: false }))
-}
-
-type FrameProps = {
-	path: ViewPath
-	program: Program
-	revision: string
-	preview?: boolean
-	onClosed?: (closed: boolean) => void
-	reload?: () => Promise<void>
-}
-const Runtime = function ({ path, program, revision, preview, onClosed, reload }: FrameProps) {
-	const [inputs, setInputs] = useState<AppInput[]>()
-	const [error, setError] = useState("")
-	const [closed, setClosed] = useState(false)
-	const sequence = useRef(0)
-	const rendered = useRef(0)
-	const alive = useRef(true)
-	const [attempt, refresh] = useState(0)
-	useEffect(() => {
-		alive.current = true
-		return () => {
-			alive.current = false
-		}
-	}, [])
-	// The containing component remounts on code or grant changes. Workspace
-	// revision is an invalidation signal only. Read through the scoped host API.
-	const [mountedPath] = useState(path)
-	useEffect(() => {
-		if (closed) return
-		const id = ++sequence.current
-		void call("/application", { path: mountedPath })
-			.then((response) => {
-				if (id !== sequence.current) return
-				const data = inputsSchema.parse(response)
-				rendered.current = id
-				setInputs(preview ? readOnly(data) : data)
-				setError("")
-			})
-			.catch((e) => {
-				if (id === sequence.current) setError(e instanceof Error ? e.message : "Could not refresh this view.")
-			})
-		return () => {
-			sequence.current++
-		}
-	}, [mountedPath, revision, closed, preview, attempt])
-
-	const mutate = async function (mutation: Mutation) {
-		if (preview) throw Error("Changes are disabled in previews.")
-		const id = ++sequence.current
-		const request = { path: mountedPath, write: { operation: crypto.randomUUID(), mutation } }
-		try {
-			const response = await call("/application", request).catch((e) => {
-				// A dropped reply can follow a committed write. Reuse the identity.
-				if (!alive.current || !(e instanceof TypeError || e instanceof DOMException)) throw e
-				return call("/application", request)
-			})
-			// Post committed inputs through the frame's layout effect before
-			// resolving its write promise. An immediate read sees the new version.
-			if (alive.current && id > rendered.current) {
-				const next = inputsSchema.parse(response)
-				rendered.current = id
-				flushSync(() => setInputs(next))
-			}
-			// Refresh the owner's data and approval preview after a local commit.
-			// The periodic refresh remains the fallback for other clients.
-			if (alive.current) void reload?.()
-		} catch (e) {
-			refresh((n) => n + 1)
-			throw e
-		}
-	}
-	const changeClosed = function (value: boolean) {
-		alive.current = !value
-		if (!value) setInputs(undefined)
-		setClosed(value)
-		onClosed?.(value)
-	}
-	if (error)
-		return (
-			<div className="row">
-				<p className="danger">{error}</p>
-				<button onClick={() => refresh((n) => n + 1)}>Retry</button>
-			</div>
-		)
-	if (!inputs) return <small>Opening application…</small>
-	return (
-		<>
-			{inputs.map(
-				(i) =>
-					i.error && (
-						<p className="danger" key={i.name}>
-							{i.name} · {i.error}
-						</p>
-					),
-			)}
-			<Isolated program={program} inputs={inputs} mutate={mutate} onClosed={changeClosed} />
-		</>
-	)
-}
-
 const pathOf = function (apps: Application[]) {
 	return apps.map((app) => ({ id: app.id, version: app.history.length }))
 }
@@ -156,13 +33,7 @@ const LiveView = function ({ apps, w, reload }: Pick<Props, "w" | "reload"> & { 
 					{name} unavailable · Access was removed.
 				</p>
 			))}
-			<Runtime
-				path={pathOf(apps)}
-				program={currentProgram(app)}
-				revision={w.revision}
-				reload={reload}
-				onClosed={setClosed}
-			/>
+			<Runtime path={pathOf(apps)} program={currentProgram(app)} reload={reload} onClosed={setClosed} />
 			{!closed &&
 				app.bindings
 					.filter((b) => b.access === "view")
@@ -183,7 +54,7 @@ const LiveView = function ({ apps, w, reload }: Pick<Props, "w" | "reload"> & { 
 	)
 }
 
-const Code = function ({ program }: { program: Program }) {
+export const Code = function ({ program }: { program: Program }) {
 	return (
 		<details>
 			<summary>Review code</summary>
@@ -202,7 +73,14 @@ const findTitle = function (items: Item[], id: string) {
 }
 const levels = { read: "Read only", edit: "Read and edit", view: "Embedded view", model: "Model only" }
 
-export const ApplicationViewer = function ({ app, w, send, open, reload }: Props & { app: Application }) {
+export const ApplicationViewer = function ({
+	app,
+	w,
+	send,
+	open,
+	reload,
+	onShare,
+}: Props & { app: Application; onShare: () => void }) {
 	const [history, setHistory] = useState<number>()
 	const [remove, setRemove] = useState<Reference>()
 	const version = app.history.length
@@ -220,6 +98,9 @@ export const ApplicationViewer = function ({ app, w, send, open, reload }: Props
 			<div className="row controls">
 				<button onClick={() => open(app.data)}>
 					<Database /> View records
+				</button>
+				<button onClick={onShare}>
+					<Share2 /> Share
 				</button>
 				<button onClick={() => setHistory(version)}>
 					<History /> Code versions
@@ -274,14 +155,11 @@ export const ApplicationViewer = function ({ app, w, send, open, reload }: Props
 							</button>
 						))}
 					</div>
-					<small>Preview with current records · saving disabled</small>
-					<Runtime
-						key={scopeKey([app]) + history}
-						path={pathOf([app])}
-						program={past}
-						revision={w.revision}
-						preview
-					/>
+					<small>
+						Preview with current records · saving disabled. Restoring ends invitations for the current code
+						version.
+					</small>
+					<Runtime key={scopeKey([app]) + history} path={pathOf([app])} program={past} preview />
 					<Code program={past} />
 					{history !== version && (
 						<button
@@ -317,13 +195,11 @@ export const ReviewRevision = function ({ task, w, send }: Panel & { task: Task 
 						key={scopeKey([app]) + proposal.id}
 						path={pathOf([app])}
 						program={proposal.program}
-						revision={w.revision}
 						preview
 					/>
 					<Code program={proposal.program} />
 					<p>
-						Applying updates the live interface for all views. Your records and existing permissions stay in
-						place.
+						Applying changes the interface and ends invitations for this code version. Records stay in place.
 					</p>
 				</>
 			) : (
