@@ -57,6 +57,33 @@ const write = function (mutation: Mutation, ...apps: Application[]) {
 	return { path: pathOf(...apps), write: { mutation, operation: crypto.randomUUID() } }
 }
 
+test("only revising inside the original conversation includes its recent messages", () => {
+	const state = empty()
+	const { app, task } = build(state)
+	const request: Parameters<typeof beginBuild>[1] = {
+		op: "build",
+		model: "local",
+		prompt: "Use those colors",
+		revision: "here",
+		app: app.id,
+		references: [],
+	}
+	const separate = beginBuild(state, { ...request, historyThrough: 0 }, 3)
+	expect(separate.job.history).toBeUndefined()
+	const recent: typeof task.messages = [
+		{ role: "you", text: "Blue " + "a".repeat(7000) },
+		{ role: "assistant", text: "Saved the first color." },
+		{ role: "you", text: "Green " + "b".repeat(7000) },
+	]
+	task.messages.push({ role: "you", text: "Earlier " + "c".repeat(7000) }, ...recent)
+	const revise = function (historyThrough: number) {
+		return beginBuild(state, { ...request, task: task.id, historyThrough }, 4)
+	}
+	expect(() => revise(2)).toThrow("conversation changed")
+	const { job } = revise(task.messages.length)
+	expect(job.history).toEqual({ omitted: 3, messages: recent })
+})
+
 test("a lost reply across restart cannot duplicate or misdirect an edit, including with an asset field", () => {
 	const dir = mkdtempSync(join(tmpdir(), "d3-records-"))
 	try {

@@ -71,6 +71,7 @@ const taskSchema = z.object({
 	status: z.enum(["working", "finished", "failed", "interrupted"]),
 	source: id.optional(),
 	grant: z.string().optional(),
+	grantIncludesHistory: z.literal(true).optional(),
 	buildingWith: z.array(id).optional(),
 	proposal: z
 		.object({
@@ -199,11 +200,13 @@ export const stateSchema = z.object({
 })
 export type State = z.infer<typeof stateSchema>
 
+const historyThrough = z.int().nonnegative().optional()
 const request = z.discriminatedUnion("via", [
 	z.object({ via: z.literal("sample"), example: z.enum(["compare", "list", "chart"]) }),
 	z.object({ via: z.literal("reuse") }),
 	z.object({
 		via: z.literal("ollama"),
+		historyThrough,
 		temporary: z.boolean().optional(),
 		model: label,
 		permission: z.enum(["once", "remember", "granted"]),
@@ -223,6 +226,7 @@ export const actionSchema = z.discriminatedUnion("op", [
 	existingChat.extend({ op: z.literal("deleteSide"), task: id }),
 	z.strictObject({
 		op: z.literal("build"),
+		historyThrough,
 		prompt,
 		model: label,
 		task: id.optional(),

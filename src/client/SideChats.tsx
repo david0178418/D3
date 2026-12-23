@@ -4,6 +4,7 @@ import { runningTurn, type Action, type Task } from "../shared"
 import { sideContext, sideInput } from "../side-chat"
 import type { Panel } from "./api"
 import { Modal } from "./Compose"
+import { HistoryPreview } from "./HistoryPreview"
 
 type Ask = Extract<Action, { op: "askSide" }>
 type Review = { request: Ask; input: ReturnType<typeof sideInput> }
@@ -30,21 +31,6 @@ export const useSideChats = function (task?: Task, initialChat?: string) {
 	return { open, setOpen, chat, select, start, focusRequest, prompt: drafts[key] ?? "", write }
 }
 
-const Messages = function ({ lines }: { lines: Review["input"]["parent"] }) {
-	return (
-		<div className="stack side-preview">
-			{lines.omitted > 0 && <small>Omitting {lines.omitted} earlier messages</small>}
-			{lines.messages.map((m, index) => (
-				<p key={index}>
-					<b>{m.role === "assistant" ? "D3" : m.role === "you" ? "You" : "Guest"}</b>
-					{"\n"}
-					{m.text}
-				</p>
-			))}
-		</div>
-	)
-}
-
 const Preview = function ({ review }: { review: Review }) {
 	const { parent, resource, history, question } = review.input
 	return (
@@ -54,29 +40,17 @@ const Preview = function ({ review }: { review: Review }) {
 				Only text is included. The reply can’t run tools or change the task.
 			</p>
 			<div className="quote">{question}</div>
-			<details>
-				<summary>
-					Main conversation · {parent.messages.length} messages{parent.omitted > 0 && " · recent only"}
-				</summary>
-				<Messages lines={parent} />
-			</details>
+			<HistoryPreview history={parent} label="Main conversation" />
 			{resource && (
 				<details>
 					<summary>
 						{resource.title} · v{resource.version}
 						{resource.truncated && " · excerpt only"}
 					</summary>
-					<div className="side-preview">{resource.text}</div>
+					<div className="message-preview">{resource.text}</div>
 				</details>
 			)}
-			{history.messages.length > 0 && (
-				<details>
-					<summary>
-						Side chat · {history.messages.length} messages{history.omitted > 0 && " · recent only"}
-					</summary>
-					<Messages lines={history} />
-				</details>
-			)}
+			<HistoryPreview history={history} label="Side chat" />
 		</>
 	)
 }

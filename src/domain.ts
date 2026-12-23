@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto"
 import { beginBuild, manageApp, type BuildJob } from "./app-domain"
 import { Denied, sourceRows } from "./bindings"
+import { reviewedHistory, type History } from "./conversation"
 import { currentGrant, guestFrames, reviewGrant } from "./grants"
 import { indexView } from "./records"
 import { askSide, manageSide, type SideJob } from "./side-chat"
@@ -97,6 +98,7 @@ export type Job =
 			id: string
 			model: string
 			prompt: string
+			history?: History
 			temporary?: boolean
 			images?: [string, string]
 			source?: View
@@ -115,25 +117,40 @@ const begin = function (state: State, a: Run, now: number): { open: string; job?
 			}
 	if (task.kind !== "task" || task.status === "working" || task.proposal || task.life.settledAt !== undefined)
 		throw new Denied("Open an idle, active task first.")
-	if (!a.task) state.items.push(task)
 	const source = a.source ? current(requireItem(state, a.source), a.version) : undefined
 	if (source?.temporary && source.task !== task.id) throw new Denied("Keep the reply as a resource first.")
 	if (source && task.source !== source.id && !task.messages.some((m) => m.resource === source.id))
 		throw new Denied("Start a new task for this resource.")
+	const history = request.via === "ollama" ? reviewedHistory(task, request.historyThrough) : undefined
+	if (request.via === "ollama" && request.permission === "granted") {
+		if (task.grant !== request.model) throw new Denied("Approve this model first.")
+		if (request.historyThrough !== undefined && !task.grantIncludesHistory)
+			throw new Denied("Review and approve conversation history first.")
+	}
+	if (!a.task) state.items.push(task)
 	task.messages.push({ role: "you", text: prompt, images })
 	task.updated = now
 	const input = source ? latest(source) : undefined
 	const open = task.id
 	if (request.via === "ollama") {
-		if (request.permission === "granted" && task.grant !== request.model)
-			throw new Denied("Approve this model first.")
-		if (request.permission === "remember") task.grant = request.model
+		if (request.permission === "remember") {
+			task.grant = request.model
+			task.grantIncludesHistory = request.historyThrough !== undefined ? true : undefined
+		}
 		task.model = request.model
 		task.status = "working"
 		task.activity.push("Approved · request to " + request.model + " on this desktop")
 		return {
 			open,
-			job: { id: open, prompt, temporary: request.temporary, model: request.model, images, source: input },
+			job: {
+				id: open,
+				prompt,
+				history,
+				temporary: request.temporary,
+				model: request.model,
+				images,
+				source: input,
+			},
 		}
 	}
 	if (request.via === "reuse") {
@@ -343,8 +360,10 @@ export const change = function (
 		case "forget": {
 			const task = requireItem(state, a.id)
 			if (task.kind !== "task") throw new Denied("Choose a task.")
-			if (a.op === "forget") delete task.grant
-			else if (task.status === "working") {
+			if (a.op === "forget") {
+				delete task.grant
+				delete task.grantIncludesHistory
+			} else if (task.status === "working") {
 				task.status = "interrupted"
 				task.activity.push("Stopped by you")
 			}

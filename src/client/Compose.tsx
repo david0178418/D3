@@ -2,6 +2,7 @@ import { useState, type ReactNode, type Ref } from "react"
 import { ArrowUp, Bot, ImagePlus, MessagesSquare, PanelsTopLeft, ShieldCheck, X } from "lucide-react"
 import type { Reference } from "../applications"
 import { canBind } from "../bindings"
+import { reviewedHistory } from "../conversation"
 import {
 	imageSchema,
 	latest,
@@ -13,6 +14,7 @@ import {
 	type Task,
 } from "../shared"
 import { AppInputs, AppReview, type Build } from "./AppCompose"
+import { HistoryPreview } from "./HistoryPreview"
 import { type Panel } from "./api"
 import { sampleImages } from "./samples"
 
@@ -93,18 +95,30 @@ export const Compose = function ({ w, send, source, app, data, task, busy, draft
 	const prompt = draft?.text ?? localPrompt
 	const setPrompt = draft?.change ?? setLocalPrompt
 	const command = draft && prompt.trim().match(/^\/(?:side|btw)(?:\s+(.*))?$/is)
-	const [model, setModel] = useState("")
+	const [model, setModel] = useState(task?.model ?? task?.grant ?? "")
 	const [images, setImages] = useState<[string, string]>()
 	const [error, setError] = useState("")
 	const [approve, setApprove] = useState<string>()
 	const [temporary, setTemporary] = useState(false)
 	const [remember, setRemember] = useState(false)
-	const selected = model || w.models[0]
-	const allowed = !appMode && !!selected && task?.grant === selected
+	const selected = w.models.includes(model) ? model : w.models[0]
+	const remembered = !appMode && !!selected && task?.grant === selected
+	const allowed = remembered && task?.grantIncludesHistory
+	const historyThrough = task?.messages.length ?? 0
+	const history = task && reviewedHistory(task, historyThrough)
 	const input = source ? latest(source) : undefined
-	const scope = JSON.stringify([selected, source?.id, source?.history.length, prompt])
+	const scope = JSON.stringify([
+		task?.id,
+		historyThrough,
+		selected,
+		source?.id,
+		source?.history.length,
+		!!images,
+		prompt,
+	])
 	const request: Build = {
 		op: "build",
+		historyThrough,
 		prompt,
 		model: selected ?? "",
 		task: task?.id,
@@ -120,18 +134,9 @@ export const Compose = function ({ w, send, source, app, data, task, busy, draft
 			setPrompt("")
 		}
 	}
-	const ask = async function () {
-		if (!busy && draft && command) {
-			draft.side(command[1] ?? "")
-			setPrompt("")
-			return
-		}
-		if (busy || !selected || !prompt.trim()) return
-		if (appMode) return setReview(requestScope)
-		if (!allowed && approve !== scope) {
-			setApprove(scope)
-			return
-		}
+	const run = async function (permission: "once" | "remember" | "granted") {
+		if (busy || appMode || !selected || !prompt.trim()) return
+		if (permission === "granted" ? !allowed : approve !== scope) return
 		const result = await send({
 			op: "run",
 			task: task?.id,
@@ -141,9 +146,10 @@ export const Compose = function ({ w, send, source, app, data, task, busy, draft
 			version: source?.history.length,
 			request: {
 				via: "ollama",
+				historyThrough,
 				temporary,
 				model: selected,
-				permission: allowed ? "granted" : remember ? "remember" : "once",
+				permission,
 			},
 		})
 		if (result) {
@@ -153,6 +159,18 @@ export const Compose = function ({ w, send, source, app, data, task, busy, draft
 			setRemember(false)
 			setTemporary(false)
 		}
+	}
+	const ask = function () {
+		if (busy || review || approve || !prompt.trim()) return
+		if (draft && command) {
+			draft.side(command[1] ?? "")
+			setPrompt("")
+			return
+		}
+		if (!selected) return
+		if (appMode) return setReview(requestScope)
+		if (allowed) return run("granted")
+		setApprove(scope)
 	}
 	return (
 		<div className="stack">
@@ -177,8 +195,10 @@ export const Compose = function ({ w, send, source, app, data, task, busy, draft
 						Using {source.title} · v{source.history.length}
 					</div>
 				)}
+				{allowed && <HistoryPreview history={history} />}
 				<textarea
 					ref={draft?.editor}
+					readOnly={!!approve || !!review}
 					rows={3}
 					maxLength={8000}
 					value={prompt}
@@ -277,7 +297,7 @@ export const Compose = function ({ w, send, source, app, data, task, busy, draft
 			)}
 			{allowed && (
 				<small>
-					Allowed for this task · request and selected text to local Ollama{" "}
+					Allowed for this task · request, recent messages and selected content to local Ollama{" "}
 					<button onClick={() => task && send({ op: "forget", id: task.id })}>Revoke</button>
 				</small>
 			)}
@@ -302,13 +322,20 @@ export const Compose = function ({ w, send, source, app, data, task, busy, draft
 			{review && (
 				<Modal title={revising ? "Review app revision" : "Review new app"} close={() => setReview(undefined)}>
 					{appMode && review === requestScope ? (
-						<AppReview w={w} app={revising} request={request} approve={approveApp} busy={busy} />
+						<AppReview
+							w={w}
+							app={revising}
+							request={request}
+							history={history}
+							approve={approveApp}
+							busy={busy}
+						/>
 					) : (
 						<p className="danger">The request or workspace changed. Close and review again.</p>
 					)}
 				</Modal>
 			)}
-			{!appMode && approve && selected && (
+			{approve && (
 				<Modal
 					title="Allow this request?"
 					close={() => {
@@ -316,36 +343,39 @@ export const Compose = function ({ w, send, source, app, data, task, busy, draft
 						setApprove(undefined)
 					}}
 				>
-					<p>
-						Send the request below
-						{source && input?.kind !== "compare"
-							? " and the displayed contents of " + source.title + " v" + source.history.length
-							: ""}{" "}
-						to <b>{selected}</b> in Ollama on this computer (127.0.0.1:11434).
-					</p>
-					<div className="quote">{prompt}</div>
-					{input && input.kind !== "compare" && (
-						<details>
-							<summary>Review included data</summary>
-							<p style={{ whiteSpace: "pre-wrap" }}>{resourceText(input)}</p>
-						</details>
+					{appMode || !selected || approve !== scope ? (
+						<p className="danger">The request or conversation changed. Close and review again.</p>
+					) : (
+						<>
+							{remembered && !allowed && <p>Your previous approval didn’t include conversation history.</p>}
+							<p>
+								Send this request{history && " with recent messages"} to <b>{selected}</b> in Ollama on this
+								computer (127.0.0.1:11434).
+							</p>
+							<div className="quote">{prompt}</div>
+							<HistoryPreview history={history} />
+							{source && input && input.kind !== "compare" && (
+								<details>
+									<summary>
+										Included data · {source.title} v{source.history.length}
+									</summary>
+									<p style={{ whiteSpace: "pre-wrap" }}>{resourceText(input)}</p>
+								</details>
+							)}
+							<p>
+								Image pixels, side chats and other tasks stay out. Local inference has no API charge. The
+								model can request a calculation. {w.sandbox}
+							</p>
+							<label>
+								<input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />{" "}
+								Allow future Ask requests in this task for this model, including recent messages, guest
+								replies and selected content. Revoke in Settings.
+							</label>
+							<button className="primary" disabled={busy} onClick={() => run(remember ? "remember" : "once")}>
+								<ShieldCheck /> {remember ? "Allow for this task" : "Allow once"}
+							</button>
+						</>
 					)}
-					<p>
-						No image pixels, other messages or permissions are sent. Local inference has no API charge. The
-						model can request a calculation. {w.sandbox}
-					</p>
-					<label>
-						<input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} /> Also
-						allow future requests and selected content in this task for this model, until revoked in Settings
-					</label>
-					{approve !== scope && (
-						<p className="danger">
-							The model or selected content changed. Close this prompt and review it before sending.
-						</p>
-					)}
-					<button className="primary" disabled={busy || approve !== scope} onClick={ask}>
-						<ShieldCheck /> {remember ? "Allow for this task" : "Allow once"}
-					</button>
 				</Modal>
 			)}
 		</div>

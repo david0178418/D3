@@ -168,6 +168,70 @@ const askSide = function (
 	return job
 }
 
+test("follow-ups use only the reviewed conversation text and reject a guest reply added during review", () => {
+	const { state, task, resource } = sample("compare")
+	finishSide(state, askSide(state, task, "Private question"), { reply: "Private answer" })
+	owner(state, { op: "run", prompt: "Unrelated task", request: { via: "sample", example: "list" } })
+	const followUp = function (historyThrough: number) {
+		return owner(state, {
+			op: "run",
+			task: task.id,
+			prompt: "Which one did they pick?",
+			request: { via: "ollama", model: "local", permission: "once", historyThrough },
+		})
+	}
+	const reviewed = task.messages.length
+	respond(state, invite(state, resource, "decision"), decision, now)
+	expect(() => followUp(reviewed)).toThrow(Denied)
+	expect(task.messages).toHaveLength(reviewed + 1)
+	const [, reply, guest] = task.messages
+	if (!reply || !guest) throw Error("Missing comparison or guest response")
+	const { job } = followUp(task.messages.length)
+	if (!job || "parent" in job || "references" in job) throw Error("Missing main request")
+	expect(job.history?.messages).toEqual([
+		{ role: "you", text: "Test request" },
+		{ role: "assistant", text: reply.text },
+		{ role: "guest", text: guest.text },
+	])
+	expect(job.prompt).toBe("Which one did they pick?")
+})
+
+test("an old model approval cannot send history until the owner explicitly remembers the new scope", () => {
+	const { state, task } = sample("list")
+	const ask = function (
+		permission: "once" | "remember" | "granted",
+		historyThrough?: number,
+		model = "local",
+	) {
+		return owner(state, {
+			op: "run",
+			task: task.id,
+			prompt: "Continue",
+			request: { via: "ollama", model, permission, historyThrough },
+		}).job
+	}
+	const stop = function () {
+		owner(state, { op: "stop", id: task.id })
+	}
+	const old = ask("remember")
+	if (!old || "parent" in old) throw Error("Missing legacy request")
+	expect(old.history).toBeUndefined()
+	stop()
+	expect(() => ask("granted", task.messages.length)).toThrow(Denied)
+	ask("once", task.messages.length)
+	stop()
+	expect(() => ask("granted", task.messages.length)).toThrow(Denied)
+	ask("remember", task.messages.length)
+	stop()
+	expect(() => ask("granted", task.messages.length, "other")).toThrow(Denied)
+	const next = ask("granted", task.messages.length)
+	if (!next || "parent" in next) throw Error("Missing follow-up")
+	expect(next.history?.messages).toHaveLength(5)
+	stop()
+	owner(state, { op: "forget", id: task.id })
+	expect(() => ask("granted", task.messages.length)).toThrow(Denied)
+})
+
 test("side chats keep the reviewed parent version and private history separate across changes", () => {
 	const { state, task, resource } = sample("list")
 	const original = structuredClone(task.messages)

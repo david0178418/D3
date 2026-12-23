@@ -1,4 +1,5 @@
 import { Denied } from "./bindings"
+import { recentMessages, type MessageText } from "./conversation"
 import {
 	latest,
 	resolveResource,
@@ -34,22 +35,8 @@ export const sideContext = function (items: Item[], task: Task): Context {
 	}
 }
 
-type Line = { role: "you" | "assistant" | "guest"; text: string }
-
-// Bound each part independently so a long document cannot displace the
-// conversation. The approval preview and local request use this same projection.
+// Bound each part independently so a long document cannot displace the conversation.
 const limit = 10000
-const recent = function (lines: Line[]) {
-	let remaining = limit
-	const messages: Line[] = []
-	for (let i = lines.length - 1; i >= 0; i--) {
-		const line = lines[i]
-		if (!line || line.text.length > remaining) break
-		messages.push({ role: line.role, text: line.text })
-		remaining -= line.text.length + 32
-	}
-	return { messages: messages.reverse(), omitted: lines.length - messages.length }
-}
 
 export const sideInput = function (items: Item[], task: Task, target: Ask["target"], question: string) {
 	const chat = "chat" in target ? task.sideChats?.find((c) => c.id === target.chat) : undefined
@@ -71,15 +58,15 @@ export const sideInput = function (items: Item[], task: Task, target: Ask["targe
 			truncated: text.length > limit,
 		}
 	}
-	const history: Line[] = []
+	const history: MessageText[] = []
 	for (const turn of chat?.turns ?? []) {
 		if (turn.result && "reply" in turn.result)
 			history.push({ role: "you", text: turn.prompt }, { role: "assistant", text: turn.result.reply })
 	}
 	return {
-		parent: recent(task.messages.slice(0, through)),
+		parent: recentMessages(task.messages.slice(0, through), limit),
 		resource,
-		history: recent(history),
+		history: recentMessages(history, limit),
 		question: question.trim(),
 	}
 }
