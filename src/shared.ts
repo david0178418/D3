@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { fieldsSchema, matches, programSchema, referenceSchema, rowSchema } from "./applications"
 import type { Life, Policy } from "./lifecycle"
 
 export const imageSchema = z
@@ -52,7 +53,19 @@ const taskSchema = z.object({
 	status: z.enum(["working", "finished", "failed", "interrupted"]),
 	source: id.optional(),
 	grant: z.string().optional(),
+	buildingWith: z.array(id).optional(),
+	proposal: z
+		.object({
+			id,
+			app: id,
+			version,
+			bindingCount: z.int().nonnegative(),
+			program: programSchema,
+			fields: fieldsSchema,
+		})
+		.optional(),
 })
+const receipt = z.object({ operation: id, digest: z.string() })
 const resourceSchema = z.object({
 	...common,
 	kind: z.literal("resource"),
@@ -63,9 +76,44 @@ const resourceSchema = z.object({
 	choice: choiceSchema.optional(),
 	choiceVersion: version.optional(),
 	decisionShare: id.optional(),
+	rowHistory: z.array(z.array(z.object({ id, version }))).optional(),
+	receipts: z.array(receipt).optional(),
 })
 const aliasSchema = z.object({ ...common, kind: z.literal("live"), source: id })
-const itemSchema = z.discriminatedUnion("kind", [taskSchema, resourceSchema, aliasSchema])
+const references = z.array(referenceSchema).max(12)
+const applicationSchema = z.object({
+	...common,
+	kind: z.literal("application"),
+	history: z.array(programSchema).min(1),
+	task: id.optional(),
+	data: id,
+	bindings: references,
+	disconnected: z.array(z.string()),
+})
+const dataSchema = z
+	.object({
+		...common,
+		kind: z.literal("data"),
+		fields: fieldsSchema,
+		history: z.array(z.object({ rows: z.array(rowSchema).max(500), removed: id.optional() })).min(1),
+		receipts: z.array(receipt),
+	})
+	.refine((data) =>
+		data.history.every(
+			({ rows }) =>
+				new Set(rows.map((r) => r.id)).size === rows.length &&
+				rows.every((r) => matches(data.fields, r.values)),
+		),
+	)
+const itemSchema = z.discriminatedUnion("kind", [
+	taskSchema,
+	resourceSchema,
+	aliasSchema,
+	applicationSchema,
+	dataSchema,
+])
+export type Application = z.infer<typeof applicationSchema>
+export type DataResource = z.infer<typeof dataSchema>
 export type Task = z.infer<typeof taskSchema>
 export type Resource = z.infer<typeof resourceSchema>
 export type Item = z.infer<typeof itemSchema>
@@ -119,6 +167,18 @@ const request = z.discriminatedUnion("via", [
 ])
 const expected = z.object({ id, version })
 export const actionSchema = z.discriminatedUnion("op", [
+	z.strictObject({
+		op: z.literal("build"),
+		prompt,
+		model: label,
+		task: id.optional(),
+		app: id.optional(),
+		revision: z.string(),
+		references,
+	}),
+	z.strictObject({ op: z.literal("review"), task: id, proposal: id, apply: z.boolean() }),
+	expected.extend({ op: z.literal("restore"), from: version }),
+	expected.extend({ op: z.literal("unbind"), name: z.string(), target: id }),
 	z.object({
 		op: z.literal("run"),
 		task: id.optional(),
@@ -200,7 +260,9 @@ export const resolveResource = function (items: Item[], item?: Item) {
 }
 export const pending = function (items: Item[], item: Item): boolean {
 	if (item.kind === "task")
-		return items.some((i) => i.kind === "resource" && i.task === item.id && pending(items, i))
+		return (
+			!!item.proposal || items.some((i) => i.kind === "resource" && i.task === item.id && pending(items, i))
+		)
 	const resource = resolveResource(items, item)
 	return !!resource && !resource.fixed && latest(resource).kind === "compare" && !resource.choice
 }
@@ -223,9 +285,12 @@ export const subjects = function (state: Pick<Workspace, "items" | "shares">, no
 				: item.kind === "task"
 					? [
 							...(item.source ? [item.source] : []),
+							...(item.buildingWith ?? []),
 							...item.messages.flatMap((m) => (m.resource ? [m.resource] : [])),
 						]
-					: [],
+					: item.kind === "application"
+						? [item.data, ...item.bindings.map((b) => b.id)]
+						: [],
 		running: item.kind === "task" && item.status === "working",
 	}))
 }

@@ -635,3 +635,117 @@ summary {
 		gap: 14px;
 	}
 }
+
+.compose-modes {
+	display: inline-flex;
+	padding: 3px;
+	background: #f0f3ee;
+	border-radius: 10px;
+	margin-bottom: 12px;
+}
+.compose-modes button {
+	background: transparent;
+	border: 0;
+	color: var(--muted);
+	padding: 7px 12px;
+}
+.compose-modes .chosen {
+	color: var(--teal);
+	background: white;
+	box-shadow: 0 1px 3px #19343420;
+}
+.app-inputs {
+	border-top: 1px solid var(--line);
+	font-size: 14px;
+	padding: 6px 0;
+	margin-bottom: 10px;
+}
+.app-inputs .row {
+	gap: 6px;
+	padding: 5px 0;
+}
+.app-inputs .grow {
+	flex-basis: 180px;
+}
+.app-inputs select, .app-inputs button {
+	font-size: 13px;
+	padding: 6px 8px;
+}
+.app-inputs summary {
+	color: var(--teal);
+	font-weight: 550;
+}
+.app-catalog, .app-payload {
+	max-height: 200px;
+	overflow: auto;
+	padding: 8px 0;
+}
+.app-catalog {
+	display: grid;
+}
+.app-catalog button {
+	justify-content: flex-start;
+}
+.app-payload {
+	font-size: 13px;
+	white-space: pre-wrap;
+	background: #f0f3ee;
+	padding: 12px;
+	margin: 0;
+}
+.app-preview details {
+	margin-top: 4px;
+	border-top: 1px solid var(--line);
+}
+.nested-app, .app-source {
+	border-top: 1px solid var(--line);
+	padding-top: 14px;
+	margin-top: 6px;
+}
+.data-table {
+	overflow: auto;
+	max-height: 460px;
+}
+.data-table table {
+	width: 100%;
+	border-collapse: collapse;
+	text-align: left;
+}
+.data-table th, .data-table td {
+	padding: 10px 12px;
+	border-bottom: 1px solid var(--line);
+	min-width: 100px;
+	vertical-align: top;
+	white-space: pre-wrap;
+}
+.data-table th {
+	position: sticky;
+	top: 0;
+	background: var(--soft);
+}
+.data-table small {
+	display: block;
+	font-weight: normal;
+}
+.catalog-selection {
+	max-height: 280px;
+	margin: 10px 0;
+	padding: 0;
+	border: 1px solid var(--line);
+	border-radius: 9px;
+}
+.catalog-selection label {
+	display: flex;
+	align-items: flex-start;
+	padding: 8px 10px;
+	gap: 10px;
+}
+.catalog-selection input {
+	margin: 4px 0;
+}
+.catalog-selection small {
+	display: block;
+}
+.catalog-selection label + label {
+	border-top: 1px solid var(--line);
+}

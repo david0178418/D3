@@ -40,6 +40,23 @@ await Bun.build({
 	banner: "/*! Third-party notices in /notices.txt */",
 })
 
+// Bundle the isolated bootstrap into a single static document so even its
+// initial script load does not need an exception to the network policy.
+const { outputs: [bootstrap] } = await Bun.build({
+	entrypoints: ["src/client/app.frame.ts"],
+	target: "browser",
+	format: "iife",
+	minify: true,
+	env: "disable",
+})
+if (!bootstrap) throw Error("Missing isolated view bootstrap")
+const script = (await bootstrap.text()).replace(/<\/script/gi, "<\\/script")
+await Bun.write(`${output}/isolated.html`, `<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>body { margin: 0; display: flow-root; font: 15px/1.5 system-ui, sans-serif; color: #193434 }</style>
+</head><body><script>${script}</script></body></html>`)
+
 if (process.argv.includes("--desktop") || process.argv.includes("--start")) {
 	await rm("dist/app", { recursive: true, force: true })
 	await Bun.write("dist/app/package.json", JSON.stringify({
@@ -69,7 +86,7 @@ if (process.argv.includes("--desktop") || process.argv.includes("--start")) {
 			files: ["main.cjs", "!node_modules/**"],
 			extraResources: [
 				{ from: "dist", filter: [host, "server.js"] },
-				{ from: output, to: "public", filter: [...assets, ...stylesAndFrame, "main.js", "frame.js", "notices.txt"] },
+				{ from: output, to: "public", filter: [...assets, ...stylesAndFrame, "main.js", "frame.js", "isolated.html", "notices.txt"] },
 				{ from: "packaging", filter: ["Read-me.txt", "third-party/**"] },
 				"README.md",
 			],

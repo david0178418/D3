@@ -8,7 +8,7 @@ if (params.has("desktop")) {
 	history.replaceState(null, "", "/")
 }
 export class AuthError extends Error {}
-export const call = async function (path: string, body: unknown) {
+export const call = async function (path: string, body: unknown, signal?: AbortSignal) {
 	const res = await fetch(path, {
 		method: "POST",
 		headers: {
@@ -17,7 +17,7 @@ export const call = async function (path: string, body: unknown) {
 		},
 		body: JSON.stringify(body),
 		keepalive: path === "/cancel-pair",
-		signal: AbortSignal.timeout(path === "/workspace" ? 90000 : 30000),
+		signal: signal ?? AbortSignal.timeout(path === "/workspace" ? 90000 : 30000),
 	})
 	if (res.status === 204) return
 	if (res.status === 401) throw new AuthError()

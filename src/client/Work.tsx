@@ -16,9 +16,10 @@ import { section } from "../lifecycle"
 import { type Panel, date } from "./api"
 import { Compose, Modal, readImages } from "./Compose"
 import { Sharing } from "./Sharing"
+import { ApplicationViewer, DataViewer, ReviewRevision } from "./Applications"
 import { Tool } from "./Tool"
 
-type Props = Panel & { busy: boolean; open: (id: string) => void }
+type Props = Panel & { busy: boolean; open: (id: string) => void; reload: () => Promise<void> }
 const Viewer = function ({
 	r,
 	w,
@@ -218,8 +219,12 @@ export const Work = function ({ item, ...props }: Props & { item: Item }) {
 	const dependencies = subjects(w, now).filter((s) => s.requires.includes(item.id))
 	const shares = w.shares.filter((s) => covers(w.items, s, item.id))
 	const running = item.kind === "task" && item.status === "working"
-	const source =
-		item.kind === "task" ? find(item.messages.findLast((m) => m.resource)?.resource ?? item.source) : resource
+	const last = item.kind === "task" ? item.messages.findLast((m) => m.resource) : undefined
+	const source = item.kind === "task" ? find(last?.resource ?? item.source) : resource
+	const lastItem = w.items.find(
+		(i) => i.id === (last?.resource ?? (item.kind === "task" ? item.source : undefined)),
+	)
+	const app = lastItem?.kind === "application" ? lastItem : undefined
 	return (
 		<div className="stack">
 			<small className="eyebrow">
@@ -227,9 +232,13 @@ export const Work = function ({ item, ...props }: Props & { item: Item }) {
 					? "Conversation"
 					: item.kind === "live"
 						? "Live view"
-						: resource?.fixed
-							? "Snapshot"
-							: "Resource"}{" "}
+						: item.kind === "application"
+							? "Application"
+							: item.kind === "data"
+								? "Data"
+								: resource?.fixed
+									? "Snapshot"
+									: "Resource"}{" "}
 				· {status}
 			</small>
 			<h1>{item.title}</h1>
@@ -270,6 +279,24 @@ export const Work = function ({ item, ...props }: Props & { item: Item }) {
 					Archive {date(item.life.archiveAt)} · Automatic deletion {date(item.life.deleteAt)}
 				</p>
 			)}
+			{item.kind === "application" && (
+				<>
+					<ApplicationViewer {...props} app={item} />
+					{item.task && w.items.some((i) => i.id === item.task) && (
+						<button onClick={() => open(item.task ?? "")}>
+							Original conversation <ChevronRight />
+						</button>
+					)}
+					<Compose {...props} app={item} />
+				</>
+			)}
+			{item.kind === "data" && (
+				<>
+					<DataViewer {...props} data={item} />
+					<h2>Build an app with this data</h2>
+					<Compose {...props} data={item} />
+				</>
+			)}
 			{resource && (
 				<>
 					<Viewer {...props} r={resource} />
@@ -286,11 +313,12 @@ export const Work = function ({ item, ...props }: Props & { item: Item }) {
 				<>
 					{item.source && (
 						<button onClick={() => open(item.source ?? "")}>
-							Using {find(item.source)?.title} <ChevronRight />
+							Using {w.items.find((i) => i.id === item.source)?.title} <ChevronRight />
 						</button>
 					)}
 					{item.messages.map((m, i) => {
 						const r = find(m.resource)
+						const linked = w.items.find((i) => i.id === m.resource)
 						return (
 							<div key={i} className="stack">
 								<div className={"message " + m.role}>
@@ -305,6 +333,15 @@ export const Work = function ({ item, ...props }: Props & { item: Item }) {
 										</details>
 									)}
 								</div>
+								{linked?.kind === "application" &&
+									(m === last ? (
+										<ApplicationViewer {...props} app={linked} />
+									) : (
+										<button className="plain" onClick={() => open(linked.id)}>
+											{linked.title}
+											<ChevronRight />
+										</button>
+									))}
 								{r && <Viewer {...props} r={r} inline />}
 							</div>
 						)
@@ -337,7 +374,10 @@ export const Work = function ({ item, ...props }: Props & { item: Item }) {
 							Always show details for all tasks
 						</label>
 					</details>
-					{!running && !item.life.settledAt && <Compose {...props} task={item} source={source} />}
+					{item.proposal && <ReviewRevision {...props} task={item} />}
+					{!running && !item.life.settledAt && !item.proposal && (
+						<Compose {...props} task={item} source={source} app={app} />
+					)}
 					{dialog === "share" && (
 						<Modal title="Share a snapshot" close={close}>
 							<Sharing workspace={w} item={item} send={send} />
@@ -384,7 +424,8 @@ export const Work = function ({ item, ...props }: Props & { item: Item }) {
 							(m, i) =>
 								m.resource && (
 									<p key={i}>
-										{find(m.resource)?.temporary ? "Remove" : "Keep"} {find(m.resource)?.title}
+										{find(m.resource)?.temporary ? "Remove" : "Keep"}{" "}
+										{w.items.find((i) => i.id === m.resource)?.title}
 									</p>
 								),
 						)}

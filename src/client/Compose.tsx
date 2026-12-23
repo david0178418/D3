@@ -1,6 +1,17 @@
 import { useState, type ReactNode } from "react"
-import { ArrowUp, Bot, ImagePlus, ShieldCheck, X } from "lucide-react"
-import { imageSchema, latest, samplePrompts, type Resource, type Task } from "../shared"
+import { ArrowUp, Bot, ImagePlus, PanelsTopLeft, ShieldCheck, X } from "lucide-react"
+import type { Reference } from "../applications"
+import { canBind } from "../bindings"
+import {
+	imageSchema,
+	latest,
+	samplePrompts,
+	type Application,
+	type DataResource,
+	type Resource,
+	type Task,
+} from "../shared"
+import { AppInputs, AppReview, type Build } from "./AppCompose"
 import { type Panel } from "./api"
 import { sampleImages } from "./samples"
 
@@ -54,13 +65,23 @@ export const readImages = async function (files: FileList | null): Promise<[stri
 	return [await read(one), await read(two)]
 }
 
-export const Compose = function ({
-	w,
-	send,
-	source,
-	task,
-	busy,
-}: { source?: Resource; task?: Task; busy: boolean } & Panel) {
+type Props = Panel & {
+	source?: Resource
+	app?: Application
+	data?: DataResource
+	task?: Task
+	busy: boolean
+}
+
+export const Compose = function ({ w, send, source, app, data, task, busy }: Props) {
+	const [building, setBuilding] = useState(!!data)
+	const [inputs, setInputs] = useState<Reference[]>(() => {
+		const initial = data ?? source
+		return initial && canBind(initial) ? [{ id: initial.id, name: "source1", access: "read" }] : []
+	})
+	const [review, setReview] = useState<string>()
+	const revising = building ? undefined : app
+	const appMode = building || !!revising
 	const [prompt, setPrompt] = useState("")
 	const [model, setModel] = useState("")
 	const [images, setImages] = useState<[string, string]>()
@@ -69,11 +90,29 @@ export const Compose = function ({
 	const [temporary, setTemporary] = useState(false)
 	const [remember, setRemember] = useState(false)
 	const selected = model || w.models[0]
-	const allowed = !!selected && task?.grant === selected
+	const allowed = !appMode && !!selected && task?.grant === selected
 	const input = source ? latest(source) : undefined
 	const scope = JSON.stringify([selected, source?.id, source?.history.length, prompt])
+	const request: Build = {
+		op: "build",
+		prompt,
+		model: selected ?? "",
+		task: task?.id,
+		app: revising?.id,
+		revision: w.revision,
+		references: revising?.bindings ?? inputs,
+	}
+	const requestScope = JSON.stringify(request)
+	const approveApp = async function () {
+		if (review !== requestScope) return
+		if (await send(request)) {
+			setReview(undefined)
+			setPrompt("")
+		}
+	}
 	const ask = async function () {
-		if (!selected || !prompt.trim()) return
+		if (busy || !selected || !prompt.trim()) return
+		if (appMode) return setReview(requestScope)
 		if (!allowed && approve !== scope) {
 			setApprove(scope)
 			return
@@ -103,7 +142,22 @@ export const Compose = function ({
 	return (
 		<div className="stack">
 			<div className="composer">
-				{source && (
+				{!data && (
+					<div className="compose-modes">
+						<button className={!building ? "chosen" : ""} onClick={() => setBuilding(false)}>
+							{app ? "Revise app" : "Ask"}
+						</button>
+						<button className={building ? "chosen" : ""} onClick={() => setBuilding(true)}>
+							<PanelsTopLeft /> Build app
+						</button>
+					</div>
+				)}
+				{revising && (
+					<div className="context">
+						Revising {revising.title} · v{revising.history.length}
+					</div>
+				)}
+				{!appMode && source && (
 					<div className="context">
 						Using {source.title} · v{source.history.length}
 					</div>
@@ -112,13 +166,22 @@ export const Compose = function ({
 					rows={3}
 					maxLength={8000}
 					value={prompt}
-					placeholder={task ? "Continue this task…" : "What would you like to work on?"}
+					placeholder={
+						revising
+							? "What would you like to change about this app?"
+							: building
+								? "Describe an app and how you want to use it…"
+								: task
+									? "Continue this task…"
+									: "What would you like to work on?"
+					}
 					onChange={(e) => setPrompt(e.target.value)}
 					onKeyDown={(e) => {
 						if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) void ask()
 					}}
 				/>
-				{images && (
+				{building && <AppInputs items={w.items} inputs={inputs} change={setInputs} request={request} />}
+				{!appMode && images && (
 					<div className="row">
 						<img src={images[0]} /> A <img src={images[1]} /> B{" "}
 						<button onClick={() => setImages([images[1], images[0]])}>Swap</button>
@@ -127,28 +190,30 @@ export const Compose = function ({
 						</button>
 					</div>
 				)}
-				{error && <p className="danger">{error}</p>}
+				{!appMode && error && <p className="danger">{error}</p>}
 				<div className="row">
-					<label className="button">
-						<ImagePlus /> Two images
-						<input
-							type="file"
-							hidden
-							multiple
-							accept="image/jpeg,image/png,image/webp"
-							onChange={async (e) => {
-								const input = e.target
-								try {
-									setError("")
-									setImages(await readImages(input.files))
-								} catch (e) {
-									setError(String(e))
-								} finally {
-									input.value = ""
-								}
-							}}
-						/>
-					</label>
+					{!appMode && (
+						<label className="button">
+							<ImagePlus /> Two images
+							<input
+								type="file"
+								hidden
+								multiple
+								accept="image/jpeg,image/png,image/webp"
+								onChange={async (e) => {
+									const input = e.target
+									try {
+										setError("")
+										setImages(await readImages(input.files))
+									} catch (e) {
+										setError(String(e))
+									} finally {
+										input.value = ""
+									}
+								}}
+							/>
+						</label>
+					)}
 					<div className="row model">
 						<Bot />
 						{selected ? (
@@ -162,11 +227,19 @@ export const Compose = function ({
 						)}
 					</div>
 					<button className="primary submit" disabled={busy || !prompt.trim() || !selected} onClick={ask}>
-						<ArrowUp /> Send
+						{appMode ? (
+							<>
+								<ShieldCheck /> Review request
+							</>
+						) : (
+							<>
+								<ArrowUp /> Send
+							</>
+						)}
 					</button>
 				</div>
 			</div>
-			{selected && (
+			{!appMode && selected && (
 				<label className="muted">
 					<input type="checkbox" checked={temporary} onChange={(e) => setTemporary(e.target.checked)} /> Keep
 					the next reply in this task only
@@ -184,7 +257,7 @@ export const Compose = function ({
 					<button onClick={() => task && send({ op: "forget", id: task.id })}>Revoke</button>
 				</small>
 			)}
-			{source && !task && (
+			{!appMode && source && !task && (
 				<button
 					onClick={() =>
 						send({
@@ -202,7 +275,16 @@ export const Compose = function ({
 						: "Start with this resource without AI"}
 				</button>
 			)}
-			{approve && selected && (
+			{review && (
+				<Modal title={revising ? "Review app revision" : "Review new app"} close={() => setReview(undefined)}>
+					{appMode && review === requestScope ? (
+						<AppReview w={w} app={revising} request={request} approve={approveApp} busy={busy} />
+					) : (
+						<p className="danger">The request or workspace changed. Close and review again.</p>
+					)}
+				</Modal>
+			)}
+			{!appMode && approve && selected && (
 				<Modal
 					title="Allow this request?"
 					close={() => {

@@ -1,0 +1,223 @@
+import { expect, test } from "bun:test"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { beginBuild, finishBuild, manageApp } from "../src/app-domain"
+import type { AppOutput, Mutation, Reference } from "../src/applications"
+import { catalog, modelContext, records } from "../src/bindings"
+import { change, maintain } from "../src/domain"
+import { readInputs, writeRecord } from "../src/records"
+import { type Application, type State } from "../src/shared"
+import { storage } from "../src/storage"
+
+const empty = function (): State {
+	return { items: [], shares: [], devices: [], presets: [], detailed: false, policy: { archiveDays: 0 } }
+}
+const output: AppOutput = {
+	title: "Reading log",
+	reply: "Saved your books.",
+	program: { html: "<p>Books</p>", css: "", js: "d3.read('self')" },
+	fields: [
+		{ name: "asset", type: "string" },
+		{ name: "pages", type: "number" },
+	],
+	records: [
+		{ asset: "a".repeat(64), pages: 52 },
+		{ asset: "Chapters", pages: 10 },
+	],
+}
+
+const build = function (state: State, answer = output, references: Reference[] = [], app?: Application) {
+	const { job } = beginBuild(
+		state,
+		{
+			op: "build",
+			model: "local",
+			prompt: "Build it",
+			revision: "here",
+			app: app?.id,
+			references,
+		},
+		1,
+	)
+	const task = state.items.find((i) => i.id === job.id)
+	if (task?.kind !== "task") throw Error("Missing task")
+	finishBuild(state, task, job, answer, 2)
+	maintain(state, 2)
+	const saved = state.items.find((i) => i.id === task.messages.at(-1)?.resource)
+	if (saved?.kind !== "application") throw Error("Missing application")
+	const data = state.items.find((i) => i.id === saved.data)
+	if (data?.kind !== "data") throw Error("Missing data")
+	return { app: saved, data, task }
+}
+const pathOf = function (...apps: Application[]) {
+	return apps.map((app) => ({ id: app.id, version: app.history.length }))
+}
+const write = function (mutation: Mutation, ...apps: Application[]) {
+	return { path: pathOf(...apps), write: { mutation, operation: crypto.randomUUID() } }
+}
+
+test("a lost reply across restart cannot duplicate or misdirect an edit, including with an asset field", () => {
+	const dir = mkdtempSync(join(tmpdir(), "d3-records-"))
+	try {
+		const store = storage(dir)
+		const { app, data } = build(store.state)
+		const alternate = build(store.state, {
+			...output,
+			fields: [{ name: "done", type: "boolean" }],
+			records: [{ done: false }],
+		})
+		const request = write({ op: "insert", name: "self", values: { asset: "Book", pages: 12 } }, app)
+		try {
+			writeRecord(store.state.items, request, 3)
+			store.save(store.state)
+		} finally {
+			store.close()
+		}
+		const reopened = storage(dir)
+		try {
+			const items = reopened.state.items
+			expect(items).toEqual(store.state.items)
+			writeRecord(items, request, 4)
+			expect(readInputs(items, pathOf(app))[0]?.rows).toEqual(records(data))
+			const before = structuredClone(items)
+			const invalid = write({ op: "insert", name: "self", values: { pages: false } }, alternate.app)
+			expect(() => writeRecord(items, invalid, 5)).toThrow("Invalid record")
+			request.write.mutation = { op: "insert", name: "self", values: { asset: "Wrong", pages: 6 } }
+			expect(() => writeRecord(items, request, 5)).toThrow("Conflict")
+			expect(items).toEqual(before)
+		} finally {
+			reopened.close()
+		}
+	} finally {
+		rmSync(dir, { recursive: true, force: true })
+	}
+})
+
+test("independent edits and reviewed code changes survive conflicts, rollback and incompatible revision", () => {
+	const state = empty()
+	const { app, data } = build(state)
+	const [first, second] = records(data)
+	if (!first || !second) throw Error("Missing records")
+	const revision = build(
+		state,
+		{
+			...output,
+			records: [],
+			program: { ...output.program, css: "p {color:green}" },
+		},
+		[],
+		app,
+	)
+	const approval = revision.task.proposal
+	if (!approval) throw Error("Missing proposal")
+	for (const { id, version } of [first, second]) {
+		writeRecord(
+			state.items,
+			write({ op: "update", id, version, name: "self", values: { pages: 100 } }, app),
+			3,
+		)
+	}
+	const stale = write({ op: "remove", id: first.id, version: first.version, name: "self" }, app)
+	expect(() => writeRecord(state.items, stale, 4)).toThrow("Conflict")
+	expect(app.history).toHaveLength(1)
+	const edited = structuredClone(data)
+	manageApp(state, { op: "review", task: revision.task.id, proposal: approval.id, apply: true }, 4)
+	expect(() => readInputs(state.items, stale.path)).toThrow("changed")
+	manageApp(state, { op: "restore", id: app.id, version: 2, from: 1 }, 5)
+	expect(() =>
+		build(state, { ...output, records: [], fields: [{ name: "other", type: "string" }] }, [], app),
+	).toThrow("Incompatible")
+	expect(app.history).toHaveLength(3)
+	expect(app.history.at(-1)).toEqual(output.program)
+	expect(data).toEqual(edited)
+	expect(records(data).map((r) => r.values.pages)).toEqual([100, 100])
+})
+
+test("discovery, generation and live access keep independent scopes and withhold image pixels", () => {
+	const state = empty()
+	const { data } = build(state)
+	const other = build(state, { ...output, title: "Private", records: [{ asset: "Private notes", pages: 4 }] })
+	const images: [string, string] = ["data:image/png;base64,AAAA", "data:image/png;base64,BBBB"]
+	change(
+		state,
+		{ op: "run", prompt: "Check two pictures", request: { via: "sample", example: "compare" }, images },
+		1,
+		true,
+		"",
+		"r",
+	)
+	const pair = state.items.find((i) => i.kind === "resource")
+	if (!pair) throw Error("Missing comparison")
+	expect(catalog(state.items, [data.id])).toEqual([
+		{ number: 1, title: data.title, kind: "data", fields: data.fields },
+	])
+	const inputs: Reference[] = [
+		{ name: "source1", id: data.id, access: "model" },
+		{ name: "source2", id: pair.id, access: "read" },
+	]
+	const { sources } = modelContext(state.items, inputs)
+	expect(sources.map((s) => s.records)).toEqual([output.records, []])
+	expect(JSON.stringify(sources)).not.toContain("Private")
+	expect(JSON.stringify(sources)).not.toContain("data:image")
+	const { app } = build(state, { ...output, records: [] }, inputs)
+	const live = readInputs(state.items, pathOf(app))
+	expect(live.map((input) => input.name)).toEqual(["self", "source2"])
+	expect(live[1]?.rows.map((row) => row.values.image)).toEqual(images)
+	expect(live[1]?.writable).toBe(false)
+	expect(JSON.stringify(live)).not.toContain(other.data.id)
+	expect(JSON.stringify(live)).not.toContain("Chapters")
+	expect(() =>
+		writeRecord(state.items, write({ op: "insert", name: "source1", values: {} }, app), 3),
+	).toThrow("denied")
+})
+
+test("nested grants never inherit more access than their parents, including after disconnect", () => {
+	const state = empty()
+	const { app: inner, data } = build(state)
+	const reference: Reference = { name: "source1", id: inner.id, access: "view" }
+	const read: Reference = { name: "source2", id: data.id, access: "read" }
+	const { app: outer } = build(state, output, [reference, read])
+	const { app: denied } = build(state, output, [reference])
+	expect(JSON.stringify(modelContext(state.items, [reference]))).not.toContain("Chapters")
+	expect(readInputs(state.items, pathOf(denied, inner))[0]?.rows).toEqual([])
+	expect(readInputs(state.items, pathOf(outer, inner))[0]?.rows).toEqual(records(data))
+	const insert = write({ op: "insert", name: "self", values: { asset: "Other", pages: 14 } }, outer, inner)
+	expect(() => writeRecord(state.items, insert, 4)).toThrow("denied")
+	expect(() => readInputs(state.items, pathOf(outer, outer))).toThrow("circular")
+	const sources = structuredClone([inner, data])
+	const proposal = function () {
+		const changed = { ...output, records: [], program: { ...output.program, css: "p {color:navy}" } }
+		const { task } = build(state, changed, outer.bindings, outer)
+		if (!task.proposal) throw Error("Missing proposal")
+		return { op: "review", task: task.id, proposal: task.proposal.id, apply: true } as const
+	}
+	manageApp(state, proposal(), 5)
+	expect([inner, data]).toEqual(sources)
+	const pending = proposal()
+	manageApp(state, { op: "unbind", id: outer.id, version: 2, name: read.name, target: data.id }, 6)
+	expect(() => manageApp(state, pending, 7)).toThrow("incompatible")
+	manageApp(state, { op: "restore", id: outer.id, version: 2, from: 1 }, 8)
+	expect(readInputs(state.items, pathOf(outer, inner))[0]?.error).toContain("unavailable")
+	expect(() =>
+		change(state, { op: "life", id: data.id, action: "delete", revision: "r" }, 5, true, "", "r"),
+	).toThrow("dependent")
+	expect([inner, data]).toEqual(sources)
+})
+
+test("undoing a generated deletion in the original list preserves identities and rejects stale edits", () => {
+	const state = empty()
+	change(state, { op: "run", prompt: "List", request: { via: "sample", example: "list" } }, 1, true, "", "r")
+	const list = state.items.find((i) => i.kind === "resource")
+	if (!list) throw Error("Missing list")
+	const { app } = build(state, output, [{ id: list.id, access: "edit", name: "source1" }])
+	const original = readInputs(state.items, pathOf(app))[1]?.rows
+	const first = original?.[0]
+	if (!first) throw Error("Missing list item")
+	const remove = { op: "remove", name: "source1", version: first.version, id: first.id } as const
+	writeRecord(state.items, write(remove, app), 3)
+	change(state, { op: "undo", id: list.id, version: 2 }, 4, true, "", "r")
+	const restored = readInputs(state.items, pathOf(app))[1]?.rows
+	expect(restored?.map((r) => r.id)).toEqual(original?.map((r) => r.id))
+	expect(() => writeRecord(state.items, write(remove, app), 5)).toThrow("Conflict")
+})
