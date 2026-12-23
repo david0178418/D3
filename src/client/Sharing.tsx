@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { z } from "zod"
 import {
 	guestSchema,
@@ -6,6 +6,8 @@ import {
 	pending,
 	template,
 	type Action,
+	type Application,
+	type Permission,
 	type Guest,
 	type GuestAction,
 	type Resource,
@@ -15,9 +17,11 @@ import {
 	type View,
 	type Workspace,
 } from "../shared"
+import { AppReview, GuestApplications, reviewFrames } from "./AppSharing"
 import { Tool } from "./Tool"
 
 const titles = {
+	application: "Application",
 	decision: "Request a decision",
 	read: "View only",
 	edit: "Edit the list",
@@ -26,6 +30,7 @@ const titles = {
 } satisfies Record<ShareKind, string>
 
 const rights = {
+	application: "Use the shared application and approved live records.",
 	decision:
 		"Choose one version and send an optional note. Everyone with this link will see the final choice and note.",
 	read: "View this resource, including any future changes.",
@@ -111,22 +116,26 @@ const CopyField = function ({ label, value }: { label: string; value: string }) 
 
 type SharingProps = {
 	workspace: Workspace
-	item: Task | Resource
+	item: Task | Resource | Application
 	send: (action: Action) => Promise<Result | undefined>
 }
 
-const versionOf = function (item: Task | Resource) {
+const versionOf = function (item: Task | Resource | Application) {
 	return item.kind === "task" ? item.messages.length : item.history.length
 }
 
 export const Sharing = function ({ workspace, item, send }: SharingProps) {
 	const [review, setReview] = useState(item)
+	const [revision, setRevision] = useState(workspace.revision)
+	const [recipient, setRecipient] = useState("")
+	const [permissions, setPermissions] = useState<Permission[]>([])
 	const [hours, setHours] = useState(24)
 	const [selected, setSelected] = useState<number[]>([])
 	const [created, setCreated] = useState<Result>()
 	const [busy, setBusy] = useState(false)
 	const modes: ShareKind[] = []
-	if (review.kind === "task") modes.push("conversation")
+	if (review.kind === "application") modes.push("application")
+	else if (review.kind === "task") modes.push("conversation")
 	else {
 		if (pending(workspace.items, review) && workspace.items.some((i) => i.id === review.task))
 			modes.push("decision")
@@ -138,6 +147,7 @@ export const Sharing = function ({ workspace, item, send }: SharingProps) {
 	const version = versionOf(review)
 	const stale =
 		item.id !== review.id ||
+		(review.kind === "application" && revision !== workspace.revision) ||
 		version !== versionOf(item) ||
 		!modes.includes(mode) ||
 		(item.kind === "resource" && review.kind === "resource" && item.choice?.index !== review.choice?.index)
@@ -149,6 +159,10 @@ export const Sharing = function ({ workspace, item, send }: SharingProps) {
 			: mode === "template"
 				? "Reusable " + view?.kind
 				: review.title
+	const frames = useMemo(() => {
+		if (review.kind === "application" && !stale && !created)
+			return reviewFrames(workspace.items, review, permissions)
+	}, [review, stale, created, permissions, workspace.items])
 	const links = workspace.shares.filter((share) => share.item === item.id)
 	const create = async function () {
 		setBusy(true)
@@ -161,6 +175,7 @@ export const Sharing = function ({ workspace, item, send }: SharingProps) {
 				selected,
 				hours,
 				revision: workspace.revision,
+				...(mode === "application" ? { permissions, recipient: recipient.trim() } : {}),
 			})
 			if (result?.link && result.code) setCreated(result)
 		} finally {
@@ -177,28 +192,52 @@ export const Sharing = function ({ workspace, item, send }: SharingProps) {
 					</p>
 					<CopyField label="Link" value={created.link} />
 					<CopyField label="Access code" value={created.code} />
-					<button onClick={() => setCreated(undefined)}>Create another invitation</button>
+					<button
+						onClick={() => {
+							setCreated(undefined)
+							setRecipient("")
+							setPermissions([])
+							if (item.kind === "application") {
+								setReview(item)
+								setRevision(workspace.revision)
+							}
+						}}
+					>
+						Create another invitation
+					</button>
 				</>
 			) : (
 				<>
 					<div className="row">
-						<label>
-							Guest access
-							<select
-								value={mode}
-								onChange={(e) => {
-									const next = modes.find((m) => m === e.target.value)
-									if (next) setMode(next)
-								}}
-							>
-								{modes.map((m) => (
-									<option key={m} value={m}>
-										{titles[m]}
-									</option>
-								))}
-							</select>
-						</label>
-						<label>
+						{mode === "application" ? (
+							<label>
+								Recipient
+								<input
+									placeholder="Name for this invitation"
+									maxLength={200}
+									value={recipient}
+									onChange={(e) => setRecipient(e.target.value)}
+								/>
+							</label>
+						) : (
+							<label>
+								Guest access
+								<select
+									value={mode}
+									onChange={(e) => {
+										const next = modes.find((m) => m === e.target.value)
+										if (next) setMode(next)
+									}}
+								>
+									{modes.map((m) => (
+										<option key={m} value={m}>
+											{titles[m]}
+										</option>
+									))}
+								</select>
+							</label>
+						)}
+						<label className="row">
 							Expires in
 							<select value={hours} onChange={(e) => setHours(Number(e.target.value))}>
 								<option value={1}>1 hour</option>
@@ -224,12 +263,24 @@ export const Sharing = function ({ workspace, item, send }: SharingProps) {
 						))}
 					{stale ? (
 						<div className="stack">
-							<b>This item changed. Review it again before sharing.</b>
+							<b>
+								{review.kind === "application"
+									? "The workspace changed. Review permissions again before sharing."
+									: "This item changed. Review it again before sharing."}
+							</b>
 							<button
 								onClick={() => {
 									setReview(item)
 									setSelected([])
-									setMode(item.kind === "task" ? "conversation" : "read")
+									setPermissions([])
+									setRevision(workspace.revision)
+									setMode(
+										item.kind === "application"
+											? "application"
+											: item.kind === "task"
+												? "conversation"
+												: "read",
+									)
 								}}
 							>
 								Refresh preview
@@ -237,22 +288,45 @@ export const Sharing = function ({ workspace, item, send }: SharingProps) {
 						</div>
 					) : (
 						<>
-							<strong>Guest preview</strong>
-							<Content
-								guest={{
-									mode,
-									title,
-									version,
-									stale: false,
-									snapshot,
-									view: view && mode === "template" ? template(view) : view,
-								}}
-							/>
+							{review.kind === "application" && frames !== undefined ? (
+								<AppReview
+									items={workspace.items}
+									app={review}
+									permissions={permissions}
+									change={setPermissions}
+									frames={frames}
+								/>
+							) : (
+								<>
+									<strong>Guest preview</strong>
+									<Content
+										guest={{
+											mode,
+											title,
+											version,
+											stale: false,
+											snapshot,
+											view: view && mode === "template" ? template(view) : view,
+										}}
+									/>
+								</>
+							)}
+							{mode === "application" && (
+								<p>The recipient name is a private label. D3 does not verify identity.</p>
+							)}
 							<p>
-								Anyone with the link and separate code has this access. Keep D3 running and the computer awake and
-								reachable.
+								Anyone with the link and separate code has this access. Keep D3 running and the computer awake
+								and reachable.
 							</p>
-							<button className="primary" disabled={busy || snapshot?.length === 0} onClick={create}>
+							<button
+								className="primary"
+								disabled={
+									busy ||
+									snapshot?.length === 0 ||
+									(mode === "application" && (!recipient.trim() || !Array.isArray(frames)))
+								}
+								onClick={create}
+							>
 								Create link and code
 							</button>
 						</>
@@ -269,9 +343,25 @@ export const Sharing = function ({ workspace, item, send }: SharingProps) {
 			{links.length > 0 && <h3>Active invitations</h3>}
 			{links.map((link) => (
 				<div className="row" key={link.id}>
-					<span>
-						{titles[link.mode]} · {link.id.slice(-6)} · expires {new Date(link.expires).toLocaleString()}
-					</span>
+					<div className="grow">
+						{link.recipient ?? titles[link.mode]} · {link.id.slice(-6)} · expires{" "}
+						{new Date(link.expires).toLocaleString()}
+						{link.permissions && (
+							<details>
+								<summary>Shared resources · {link.permissions.length}</summary>
+								{link.permissions.map(({ id, access }) => (
+									<p key={id}>
+										{workspace.items.find((i) => i.id === id)?.title ?? "Unavailable"} ·{" "}
+										{access === "edit"
+											? "View and edit records"
+											: access === "read"
+												? "View records"
+												: "View code"}
+									</p>
+								))}
+							</details>
+						)}
+					</div>
 					<button
 						className="danger"
 						onClick={async () => {
@@ -340,6 +430,7 @@ const Invitation = function ({ id }: { id: string }) {
 			return ""
 		}
 	})
+	const invitation = useMemo(() => ({ id, code }), [id, code])
 	const [settled, setSettled] = useState(() => {
 		try {
 			return localStorage.getItem(storageKey(id)) === "settled"
@@ -490,15 +581,19 @@ const Invitation = function ({ id }: { id: string }) {
 					)}
 					{guest && (
 						<>
-							<Content
-								guest={guest}
-								busy={offline || !!action}
-								act={(next) => {
-									if (offline || action) return
-									setError("")
-									setAction(next)
-								}}
-							/>
+							{guest.mode === "application" ? (
+								<GuestApplications frames={guest.frames ?? []} guest={invitation} />
+							) : (
+								<Content
+									guest={guest}
+									busy={offline || !!action}
+									act={(next) => {
+										if (offline || action) return
+										setError("")
+										setAction(next)
+									}}
+								/>
+							)}
 							{guest.mode === "template" && (
 								<>
 									<button className="primary" disabled={saving || offline} onClick={save}>

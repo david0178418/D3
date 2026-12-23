@@ -3,8 +3,9 @@ import { join, dirname } from "node:path"
 import { homedir } from "node:os"
 import { z } from "zod"
 import { isolationHeaders } from "./isolation"
+import { changes, notifySubscribers } from "./subscriptions"
 import { appRequestSchema } from "./applications"
-import { readInputs, writeRecord } from "./records"
+import { readInputs, RecordConflict, writeRecord } from "./records"
 import { catalog } from "./bindings"
 import { discover, generateApp } from "./generation"
 import { finishBuild } from "./app-domain"
@@ -12,7 +13,7 @@ import { generate, localModels } from "./agent"
 import { sandboxStatus } from "./sandbox"
 import { digest, storage } from "./storage"
 import { actionSchema, guestActionSchema, type State, type Task, type Workspace } from "./shared"
-import { change, Denied, finish, maintain, respond, secret, sharedView, type Job } from "./domain"
+import { guestGrant, change, Denied, finish, maintain, respond, secret, sharedView, type Job } from "./domain"
 
 if (process.platform !== "win32") process.umask(0o077)
 const env = process.env
@@ -41,6 +42,7 @@ const commit = function <T>(fn: (draft: State) => T) {
 	store.save(copy)
 	state = copy
 	revision = crypto.randomUUID()
+	notifySubscribers()
 	return result
 }
 commit((draft) => {
@@ -135,6 +137,25 @@ const search = z.strictObject({
 })
 const api = async function (path: string, body: unknown, key: string, isLocal: boolean, signal: AbortSignal) {
 	const now = Date.now()
+	if (path === "/guest/application" || path === "/guest/changes") {
+		const { id, code } = guestInput.parse(body)
+		const grant = function (s: State) {
+			return guestGrant(s, id, code, Date.now())
+		}
+		if (path === "/guest/changes") {
+			const { watches } = z.object({ watches: z.unknown() }).parse(body)
+			return json(
+				await changes(watches, signal, () => {
+					const share = grant(state)
+					return { expires: share.expires, read: (path) => readInputs(state.items, path, share) }
+				}),
+			)
+		}
+		grant(state)
+		const request = appRequestSchema.extend({ id: z.uuid(), code: z.string() }).parse(body)
+		if (request.write) commit((draft) => writeRecord(draft.items, request, now, grant(draft)))
+		return json(readInputs(state.items, request.path, grant(state)))
+	}
 	if (path === "/guest") {
 		const { id, code, action, revision: seen } = guestInput.parse(body)
 		const find = function (s: State) {
@@ -145,7 +166,7 @@ const api = async function (path: string, body: unknown, key: string, isLocal: b
 		find(state)
 		if (action) commit((draft) => respond(draft, find(draft), action, now))
 		const view = sharedView(state, find(state))
-		const version = digest(JSON.stringify([id, view.version, view.stale, view.choice]))
+		const version = digest(JSON.stringify([id, view.version, view.stale, view.choice, view.frames]))
 		if (!action && seen === version) return new Response(null, { status: 204, headers: headers() })
 		const result = json(view)
 		result.headers.set("x-d3-revision", version)
@@ -187,6 +208,15 @@ const api = async function (path: string, body: unknown, key: string, isLocal: b
 		})
 		if (request.revision !== revision) throw new Denied("The workspace changed. Review the catalog again.")
 		return json(request.ids.filter((_, i) => matches.has(i + 1)))
+	}
+	if (path === "/changes") {
+		return json(
+			await changes(body, signal, () => {
+				if (!desktop && !state.devices.some((d) => d.state === "active" && d.hash === digest(key)))
+					throw new Denied("Device access revoked.")
+				return { read: (path) => readInputs(state.items, path) }
+			}),
+		)
 	}
 	if (path === "/application") {
 		const request = appRequestSchema.parse(body)
@@ -261,6 +291,7 @@ const server = Bun.serve({
 		try {
 			const body: unknown = await req.json()
 			if (path === "/discover") service.timeout(req, 0)
+			if (path.endsWith("/changes")) service.timeout(req, 15)
 			return await api(
 				path,
 				body,
@@ -269,6 +300,7 @@ const server = Bun.serve({
 				req.signal,
 			)
 		} catch (err) {
+			if (err instanceof RecordConflict) return json({ error: err.message, conflict: true }, 409)
 			if (err instanceof Denied) return json({ error: err.message }, 409)
 			if (err instanceof z.ZodError || err instanceof SyntaxError)
 				return json({ error: "Check the input, length and file size." }, 400)

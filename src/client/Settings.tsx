@@ -214,7 +214,8 @@ export const Settings = function ({ w, send }: Panel) {
 				{!w.shares.length && <p className="muted">No active links.</p>}
 				{w.shares.map((s) => (
 					<div key={s.id} className="row">
-						{w.items.find((i) => i.id === s.item)?.title} · {s.mode} until {date(s.expires)}
+						{w.items.find((i) => i.id === s.item)?.title} · {s.recipient ?? s.mode} · {s.id.slice(-6)} until{" "}
+						{date(s.expires)}
 						<button onClick={() => send({ op: "revoke", id: s.id })}>Revoke</button>
 					</div>
 				))}

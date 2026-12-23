@@ -65,7 +65,13 @@ Generated programs can make mistakes. D3 checks structure, syntax, field types a
 4. After generation, change a shopping item. Open the original list to see the same edit. To include another generated application, select it and separately grant its data and any other needed inputs. D3 displays it in its own panel and checks permissions through every enclosing view. An omitted input stays unavailable.
 5. **Connected resources → Disconnect** removes the live binding. The original remains available and code restoration does not restore the grant. Already delivered data can remain in code, messages or saved records. Deletion previews identify dependent work. Disconnect dependencies or remove dependent work before deleting the source.
 
-These applications run for the owner and paired owner devices. Existing guest links remain limited to their original built-in tools and snapshots. An edit grant lets generated code change the original while open, including data visible in existing live shares.
+### Share a generated application
+
+1. Use the [private network setup](#connect-a-phone-or-guest) and keep the desktop online. Open the application and choose **Share**. Enter a private recipient label and an expiry. Create a separate invitation for each person.
+2. All resources start private, including the application's own records (`self`). Choose **View records** or **View and edit records** for each dataset. **Share view** sends an embedded application's current code. Select its data separately. Every enclosing view must also allow access. Missing sources are listed in the preview and can prevent a program from running.
+3. Inspect **Review code** and the records in the guest preview. Code may itself contain information from the original prompt or data. Editing allows the application to add, change and delete original records. Guests can also submit those permitted operations directly. No invitation grants owner access, reuse or resharing permissions.
+4. Choose **Create link and code**. Send the link and code separately. On another device, open the link in a supported Chromium browser and enter the code. Repeat with a different invitation in a separate browser profile to compare access. Editing one authorized record updates the other open views without a model call.
+5. Revoke an invitation in **Settings → Shared links**. Expiry, revocation or changing a shared code version ends access, including on reconnect. Create a new invitation after reviewing revised code. Previously delivered data and code can remain with the recipient.
 
 ### Application API
 
@@ -106,7 +112,9 @@ From the desktop, use **Settings → Owner devices**. Open the five-minute invit
 
 Guests need the private network, a browser, the link and a separate access code. Anyone with both has the stated access until expiry or revocation. Use one invitation per recipient. D3 verifies possession of both secrets. It does not check the recipient’s identity. Review the exact content before sharing. Decisions apply once to the displayed version. Live lists allow viewing or individual edits. Tool copies contain example or empty data. Conversation snapshots include only selected message text. **Settings → Shared links** revokes access. Downloaded copies remain with their recipients.
 
-The desktop must stay awake and connected. Clients poll while open, report lost connections and refresh on reconnect. Check the current version after an interrupted edit. The owner client loads the complete workspace on changes, so many large images or long histories can slow synchronization.
+The desktop must stay awake and connected. Generated views use long polling for authorized inputs. Keep the proxy timeout above 10 seconds. Each commit wakes waiting clients. After interruption, the desktop checks access again and returns current records. Owner workspace and invitation metadata refresh separately.
+
+Independent records and patches to different fields can save together. If the same field changes, compare the latest record with your proposed change and choose **Keep latest** or **Apply my change**. Deleted records cannot be overwritten. If a save loses its confirmation, D3 retries with the original operation ID. Use **Retry save** if confirmation still fails. Closing the view discards pending retries. Check the latest state before submitting a new change. There is no offline queue.
 
 ## Storage and current limits
 

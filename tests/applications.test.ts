@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { beginBuild, finishBuild, manageApp } from "../src/app-domain"
 import type { AppOutput, Mutation, Reference } from "../src/applications"
 import { catalog, modelContext, records } from "../src/bindings"
-import { change, maintain } from "../src/domain"
+import { change, guestGrant, maintain, sharedView } from "../src/domain"
 import { readInputs, writeRecord } from "../src/records"
 import { type Application, type State } from "../src/shared"
 import { storage } from "../src/storage"
@@ -220,4 +220,71 @@ test("undoing a generated deletion in the original list preserves identities and
 	const restored = readInputs(state.items, pathOf(app))[1]?.rows
 	expect(restored?.map((r) => r.id)).toEqual(original?.map((r) => r.id))
 	expect(() => writeRecord(state.items, write(remove, app), 5)).toThrow("Conflict")
+})
+
+test("overlapping edits conflict while disjoint field patches preserve both changes", () => {
+	const state = empty()
+	const { app, data } = build(state)
+	const first = records(data)[0]
+	if (!first) throw Error("Missing record")
+	const base = { op: "update", name: "self", id: first.id, version: first.version } as const
+	writeRecord(state.items, write({ ...base, values: { pages: 60 } }, app), 3)
+	writeRecord(state.items, write({ ...base, values: { asset: "Edited" } }, app), 4)
+	const competing = write({ ...base, values: { pages: 72 } }, app)
+	expect(() => writeRecord(state.items, competing, 5)).toThrow("Conflict")
+	expect(records(data)[0]?.values).toEqual({ pages: 60, asset: "Edited" })
+})
+
+test("nested invitations cannot reveal private records or outlive revocation, expiry or reviewed code", () => {
+	const state = empty()
+	const child = build(state, { ...output, records: [{ asset: "Secret", pages: 42 }] })
+	const { app } = build(state, output, [
+		{ name: "source1", id: child.app.id, access: "view" },
+		{ name: "source2", id: child.data.id, access: "edit" },
+	])
+	const invite = function () {
+		const result = change(
+			state,
+			{
+				op: "share",
+				mode: "application",
+				id: app.id,
+				version: 1,
+				recipient: "Reader",
+				selected: [],
+				hours: 1,
+				revision: "r",
+				permissions: [
+					{ id: child.app.id, access: "view" },
+					{ id: app.data, access: "read" },
+				],
+			},
+			3,
+			true,
+			"",
+			"r",
+		)
+		const id = state.shares.at(-1)?.id
+		const code = result.code
+		if (!id || !code) throw Error("No invitation")
+		return (now = 4) => guestGrant(state, id, code, now)
+	}
+	const reader = invite()
+	const other = invite()
+	const share = reader()
+	const nested = readInputs(state.items, pathOf(app, child.app), share)
+	expect(nested[0]?.error).toBeTruthy()
+	expect(
+		JSON.stringify([sharedView(state, share), nested, readInputs(state.items, pathOf(app), share)]),
+	).not.toContain("Secret")
+	expect(() => readInputs(state.items, pathOf(child.app), share)).toThrow("outside")
+	const insert = write({ op: "insert", name: "self", values: { asset: "Denied", pages: 5 } }, app)
+	expect(() => writeRecord(state.items, insert, 4, share)).toThrow("denied")
+	expect(() => reader(share.expires)).toThrow("expired")
+	change(state, { op: "revoke", id: share.id }, 5, true, "", "r")
+	expect(() => reader()).toThrow("revoked")
+	expect(other().item).toBe(app.id)
+	manageApp(state, { op: "restore", id: child.app.id, from: 1, version: 1 }, 6)
+	maintain(state, 6)
+	expect(() => other(7)).toThrow("revoked")
 })
