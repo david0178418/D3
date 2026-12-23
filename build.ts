@@ -22,8 +22,9 @@ for (const file of stylesAndFrame) await copyFile(`src/client/${file}`, `${outpu
 // React DOM also ships Scheduler. Preserve the installed notices, including
 // the separate terms for icons derived from Feather.
 const notices = await Promise.all(
-	[...Object.keys(dependencies), "scheduler"].map(async (name) => {
-		const text = await Bun.file(`node_modules/${name}/LICENSE`).text()
+	[...Object.keys(dependencies), "scheduler", "@statsig/js-client"].map(async (name) => {
+		const file = name === "@cursor/sdk" ? "LICENSE.md" : "LICENSE"
+		const text = await Bun.file(`node_modules/${name}/${file}`).text()
 		return `${name}\n\n${text}`
 	}),
 )

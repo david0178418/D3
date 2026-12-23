@@ -66,7 +66,22 @@ commit((draft) => {
 const shutdown = new AbortController()
 let providerSession = crypto.randomUUID()
 const connecting = new Set<Cloud>()
-const providerAction = z.strictObject({ provider: z.enum(clouds), action: z.enum(["login", "logout"]) })
+let deviceCode: string | undefined
+const providerAction = z.union([
+	z.strictObject({ provider: z.enum(clouds), action: z.literal("logout") }),
+	z.strictObject({
+		provider: z.enum(clouds),
+		action: z.literal("login"),
+		method: z.literal("browser").default("browser"),
+	}),
+	z.strictObject({ provider: z.literal("Codex"), action: z.literal("login"), method: z.literal("device") }),
+	z.strictObject({
+		provider: z.enum(clouds),
+		action: z.literal("login"),
+		method: z.literal("key"),
+		apiKey: z.string().trim().min(1).max(4096).regex(/^\S+$/),
+	}),
+])
 let models = await localModels()
 const sandbox = await sandboxStatus()
 const maintenance = setInterval(async () => {
@@ -226,23 +241,34 @@ const api = async function (path: string, body: unknown, key: string, isLocal: b
 		return json({ error: "Open D3 or pair this browser from Settings on the desktop." }, 401)
 	if (path === "/provider") {
 		if (!desktop) throw new Denied("Manage provider sign-ins on the desktop.")
-		const { provider, action } = providerAction.parse(body)
+		const request = providerAction.parse(body)
+		const { provider, action } = request
 		if (connecting.has(provider)) throw new Denied("A provider change is already in progress.")
 		connecting.add(provider)
 		try {
-			if (action === "logout") {
+			if (request.action === "logout") {
 				await logout(provider)
 			} else {
 				const lifetime = AbortSignal.any([signal, shutdown.signal, AbortSignal.timeout(600_000)])
-				await install(provider, lifetime).catch(() => {
-					throw new Denied("Could not install the verified helper. Check your connection and disk space.")
+				if (provider === "Codex") {
+					await install(lifetime).catch(() => {
+						throw new Denied("Could not install Codex. Check your connection or install the official Codex CLI and retry.")
+					})
+				} else if (request.method === "browser" &&
+					(env.NO_OPEN_BROWSER || env.SSH_CONNECTION || env.SSH_CLIENT || env.SSH_TTY ||
+						(process.platform === "linux" && !Bun.which("xdg-open")))) {
+					throw new Denied("Grok Build needs a desktop browser. Open D3 locally or use a Cursor API key.")
+				}
+				await login(provider, lifetime, request.method, request.method === "key" ? request.apiKey : undefined, (code) => {
+					deviceCode = code
+					revision = crypto.randomUUID()
 				})
-				await login(provider, lifetime)
 			}
 		} catch (error) {
 			if (error instanceof Denied) throw error
 			throw new Denied(provider + (action === "login" ? " sign-in did not finish. Try again." : " could not sign out."))
 		} finally {
+			if (provider === "Codex") deviceCode = undefined
 			connecting.delete(provider)
 			providerSession = crypto.randomUUID()
 			revision = crypto.randomUUID()
@@ -283,6 +309,7 @@ const api = async function (path: string, body: unknown, key: string, isLocal: b
 			desktop,
 			background: desktop && electron,
 			providerSession,
+			deviceCode: desktop ? deviceCode : undefined,
 			// Older clients label every model as local in their approval dialog.
 			models: z.object({ onlineProviders: z.literal(true) }).safeParse(body).success
 				? [...models, ...available()]

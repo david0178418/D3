@@ -39,11 +39,14 @@ For a visual Windows check, inspect the portable file in Explorer, then launch i
 
 ## Connect a provider
 
-Open **Settings → Providers** on the desktop. For **Codex**, **Grok** or **Claude**, choose **Sign in** and complete the provider’s sign-in in the desktop browser. Keep Settings open until it finishes. D3 downloads the official x64 helper from npm on first use and verifies the pinned package digest. No separate CLI setup is needed. Claude Code sign-in awaits live testing. Running Claude Code in a product requires agreement to [Anthropic’s Commercial Terms and hosting conditions](https://code.claude.com/docs/en/legal-and-compliance).
+Open **Settings → Providers** on the desktop. Ollama stays local. For online use, choose a provider and sign in on the desktop. No manual CLI installation is required.
 
-Choose the provider in the composer. Online providers use their account default model. All paired owner devices can use connected accounts. Review each online request, including resource suggestions and side chats, before sending. Your provider’s data policies, account limits and charges apply. Only Ollama supports remembered task approvals.
+- **Codex** uses the installed Codex CLI. If missing, D3 runs OpenAI’s installer for your desktop account, which can update your PATH. Sign in with ChatGPT in your browser, use the device code on another device, or enter an OpenAI API key. Use a current CLI. D3 keeps its own Codex profile separate from your terminal login.
+- **Grok Build** uses the bundled [Cursor SDK](https://cursor.com/docs/api/sdk/typescript) with its default model routing. Sign in with a paid plan or supply a Cursor API key with `cli:session` access. Browser sign-in creates a personal key with CLI and agent permissions that normally expires after 90 days. D3 uses local agents with no tools and an empty virtual filesystem. Existing Grok CLI logins do not transfer. Live sign-in and inference await verification.
 
-D3 keeps downloaded executables in `helpers` and separate provider profiles in `providers` under the workspace directory. Profiles can include credentials and helper logs or transcripts. Protect this directory and its backups. Only run D3 from a trusted workspace. **Sign out** disconnects that profile and interrupts its requests. It does not erase provider-side history. If a session expires, sign out and back in.
+Choose the provider in the composer. All paired owner devices can use connected accounts. Review each online request, including resource suggestions and side chats, before sending. Your provider’s data policies, account limits and charges apply. Only Ollama supports remembered task approvals.
+
+D3 keeps private provider profiles under `providers` in the workspace directory. These can include API keys, credentials and logs. Protect this directory and its backups. **Sign out** disconnects the profile and interrupts its requests. It does not erase provider-side history or revoke your API keys. Revoke keys in the provider dashboard. If a session expires, sign out and back in.
 
 ### Ollama
 
