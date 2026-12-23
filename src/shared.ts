@@ -314,6 +314,7 @@ export const workspaceSchema = stateSchema.extend({
 	desktop: z.boolean(),
 	background: z.boolean().optional(),
 	models: z.array(z.string()),
+	deviceCode: z.string().optional(),
 	providerSession: z.uuid(),
 	sandbox: z.string(),
 })
