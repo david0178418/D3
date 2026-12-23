@@ -39,16 +39,34 @@ export const policySchema = z.object({
 }) satisfies z.ZodType<Policy>
 const common = { id, title: z.string(), life: lifeSchema, updated: z.number() }
 const version = z.int().positive()
+const prompt = z.string().trim().min(1).max(8000)
 const message = z.object({
 	role: z.enum(["you", "assistant", "guest"]),
 	text: z.string(),
 	images: imagesSchema.optional(),
 	resource: id.optional(),
 })
+// Parent messages and resource versions are append-only. A side chat can
+// refer to a fixed point in both histories without copying their contents.
+const sideContext = z.strictObject({ through: version, resourceVersion: version.optional() })
+const sideResult = z.union([z.strictObject({ reply: z.string() }), z.strictObject({ error: z.string() })])
+const sideChat = z.object({
+	id,
+	context: sideContext,
+	turns: z.array(z.object({ prompt, model: label, result: sideResult.optional() })).min(1),
+})
+export type SideChat = z.infer<typeof sideChat>
+export type SideResult = z.infer<typeof sideResult>
+export const runningTurn = function (chat: SideChat) {
+	const turn = chat.turns.at(-1)
+	return turn?.result ? undefined : turn
+}
 const taskSchema = z.object({
 	...common,
 	kind: z.literal("task"),
 	messages: z.array(message),
+	sideChats: z.array(sideChat).optional(),
+	model: label.optional(),
 	activity: z.array(z.string()),
 	status: z.enum(["working", "finished", "failed", "interrupted"]),
 	source: id.optional(),
@@ -123,6 +141,17 @@ export const latest = function (resource: Resource): View {
 	return view
 }
 
+export const resourceText = function (view: Exclude<View, { kind: "compare" }>) {
+	switch (view.kind) {
+		case "list":
+			return view.rows.map((r) => (r.done ? "✓ " : "○ ") + r.label + " · " + r.group).join("\n")
+		case "chart":
+			return view.bars.map((bar) => bar.label + " · " + bar.value).join("\n")
+		case "document":
+			return view.text
+	}
+}
+
 const permission = z.strictObject({ id, access: z.enum(["read", "edit", "view"]) })
 export type Permission = z.infer<typeof permission>
 const applicationAccess = {
@@ -170,7 +199,6 @@ export const stateSchema = z.object({
 })
 export type State = z.infer<typeof stateSchema>
 
-const prompt = z.string().trim().min(1).max(8000)
 const request = z.discriminatedUnion("via", [
 	z.object({ via: z.literal("sample"), example: z.enum(["compare", "list", "chart"]) }),
 	z.object({ via: z.literal("reuse") }),
@@ -182,7 +210,17 @@ const request = z.discriminatedUnion("via", [
 	}),
 ])
 const expected = z.object({ id, version })
+const existingChat = z.strictObject({ chat: id, version })
 export const actionSchema = z.discriminatedUnion("op", [
+	z.strictObject({
+		op: z.literal("askSide"),
+		task: id,
+		prompt,
+		model: label,
+		target: z.union([z.strictObject({ context: sideContext }), existingChat]),
+	}),
+	existingChat.extend({ op: z.literal("stopSide"), task: id }),
+	existingChat.extend({ op: z.literal("deleteSide"), task: id }),
 	z.strictObject({
 		op: z.literal("build"),
 		prompt,
@@ -267,6 +305,7 @@ export const workspaceSchema = stateSchema.extend({
 export type Workspace = z.infer<typeof workspaceSchema>
 export const resultSchema = z.object({
 	open: id.optional(),
+	chat: id.optional(),
 	link: z.string().optional(),
 	code: z.string().optional(),
 })
@@ -314,7 +353,7 @@ export const subjects = function (state: Pick<Workspace, "items" | "shares">, no
 					: item.kind === "application"
 						? [item.data, ...item.bindings.map((b) => b.id)]
 						: [],
-		running: item.kind === "task" && item.status === "working",
+		running: item.kind === "task" && (item.status === "working" || !!item.sideChats?.some(runningTurn)),
 	}))
 }
 export const samplePrompts = {

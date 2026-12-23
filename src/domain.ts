@@ -3,6 +3,7 @@ import { beginBuild, manageApp, type BuildJob } from "./app-domain"
 import { Denied, sourceRows } from "./bindings"
 import { currentGrant, guestFrames, reviewGrant } from "./grants"
 import { indexView } from "./records"
+import { askSide, manageSide, type SideJob } from "./side-chat"
 import { digest } from "./storage"
 import { refresh, reopen, settle, type Policy } from "./lifecycle"
 import {
@@ -91,6 +92,7 @@ export const finish = function (
 type Run = Extract<Action, { op: "run" }>
 export type Job =
 	| BuildJob
+	| SideJob
 	| {
 			id: string
 			model: string
@@ -126,6 +128,7 @@ const begin = function (state: State, a: Run, now: number): { open: string; job?
 		if (request.permission === "granted" && task.grant !== request.model)
 			throw new Denied("Approve this model first.")
 		if (request.permission === "remember") task.grant = request.model
+		task.model = request.model
 		task.status = "working"
 		task.activity.push("Approved · request to " + request.model + " on this desktop")
 		return {
@@ -315,6 +318,15 @@ export const change = function (
 			throw new Denied("Keep the reply as a resource first.")
 	}
 	switch (a.op) {
+		case "askSide":
+		case "stopSide":
+		case "deleteSide": {
+			const task = requireItem(state, a.task)
+			if (task.kind !== "task") throw new Denied("Choose a task.")
+			if (a.op === "askSide") return askSide(state.items, task, a)
+			manageSide(task, a)
+			break
+		}
 		case "build":
 			return beginBuild(state, a, now)
 		case "restore":

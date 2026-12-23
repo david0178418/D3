@@ -1,10 +1,11 @@
-import { useState, type ReactNode } from "react"
-import { ArrowUp, Bot, ImagePlus, PanelsTopLeft, ShieldCheck, X } from "lucide-react"
+import { useState, type ReactNode, type Ref } from "react"
+import { ArrowUp, Bot, ImagePlus, MessagesSquare, PanelsTopLeft, ShieldCheck, X } from "lucide-react"
 import type { Reference } from "../applications"
 import { canBind } from "../bindings"
 import {
 	imageSchema,
 	latest,
+	resourceText,
 	samplePrompts,
 	type Application,
 	type DataResource,
@@ -71,9 +72,15 @@ type Props = Panel & {
 	data?: DataResource
 	task?: Task
 	busy: boolean
+	draft?: {
+		text: string
+		change: (text: string) => void
+		editor: Ref<HTMLTextAreaElement>
+		side: (question: string) => void
+	}
 }
 
-export const Compose = function ({ w, send, source, app, data, task, busy }: Props) {
+export const Compose = function ({ w, send, source, app, data, task, busy, draft }: Props) {
 	const [building, setBuilding] = useState(!!data)
 	const [inputs, setInputs] = useState<Reference[]>(() => {
 		const initial = data ?? source
@@ -82,7 +89,10 @@ export const Compose = function ({ w, send, source, app, data, task, busy }: Pro
 	const [review, setReview] = useState<string>()
 	const revising = building ? undefined : app
 	const appMode = building || !!revising
-	const [prompt, setPrompt] = useState("")
+	const [localPrompt, setLocalPrompt] = useState("")
+	const prompt = draft?.text ?? localPrompt
+	const setPrompt = draft?.change ?? setLocalPrompt
+	const command = draft && prompt.trim().match(/^\/(?:side|btw)(?:\s+(.*))?$/is)
 	const [model, setModel] = useState("")
 	const [images, setImages] = useState<[string, string]>()
 	const [error, setError] = useState("")
@@ -111,6 +121,11 @@ export const Compose = function ({ w, send, source, app, data, task, busy }: Pro
 		}
 	}
 	const ask = async function () {
+		if (!busy && draft && command) {
+			draft.side(command[1] ?? "")
+			setPrompt("")
+			return
+		}
 		if (busy || !selected || !prompt.trim()) return
 		if (appMode) return setReview(requestScope)
 		if (!allowed && approve !== scope) {
@@ -163,6 +178,7 @@ export const Compose = function ({ w, send, source, app, data, task, busy }: Pro
 					</div>
 				)}
 				<textarea
+					ref={draft?.editor}
 					rows={3}
 					maxLength={8000}
 					value={prompt}
@@ -226,8 +242,16 @@ export const Compose = function ({ w, send, source, app, data, task, busy }: Pro
 							"Ollama offline"
 						)}
 					</div>
-					<button className="primary submit" disabled={busy || !prompt.trim() || !selected} onClick={ask}>
-						{appMode ? (
+					<button
+						className="primary submit"
+						disabled={busy || !prompt.trim() || (!selected && !command)}
+						onClick={ask}
+					>
+						{command ? (
+							<>
+								<MessagesSquare /> Side chat
+							</>
+						) : appMode ? (
 							<>
 								<ShieldCheck /> Review request
 							</>
@@ -303,15 +327,7 @@ export const Compose = function ({ w, send, source, app, data, task, busy }: Pro
 					{input && input.kind !== "compare" && (
 						<details>
 							<summary>Review included data</summary>
-							<p style={{ whiteSpace: "pre-wrap" }}>
-								{input.kind === "document"
-									? input.text
-									: input.kind === "list"
-										? input.rows
-												.map((row) => (row.done ? "✓ " : "○ ") + row.label + " · " + row.group)
-												.join("\n")
-										: input.bars.map((bar) => bar.label + " · " + bar.value).join("\n")}
-							</p>
+							<p style={{ whiteSpace: "pre-wrap" }}>{resourceText(input)}</p>
 						</details>
 					)}
 					<p>

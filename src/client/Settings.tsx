@@ -261,7 +261,7 @@ export const Settings = function ({ w, send }: Panel) {
 			<section className="card stack">
 				<h2>Workspace data</h2>
 				<p>
-					Export includes all messages, activity, saved versions, images and settings. Keep the file private.
+					Export includes all messages, side chats, activity, saved versions, images and settings. Keep the file private.
 				</p>
 				<div className="row">
 					<button

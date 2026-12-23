@@ -9,10 +9,11 @@ import { readInputs, RecordConflict, writeRecord } from "./records"
 import { catalog } from "./bindings"
 import { discover, generateApp } from "./generation"
 import { finishBuild } from "./app-domain"
-import { generate, localModels } from "./agent"
+import { answerSide, generate, localModels } from "./agent"
+import { finishSide } from "./side-chat"
 import { sandboxStatus } from "./sandbox"
 import { digest, storage } from "./storage"
-import { actionSchema, guestActionSchema, type State, type Task, type Workspace } from "./shared"
+import { actionSchema, guestActionSchema, runningTurn, type State, type Task, type Workspace } from "./shared"
 import { guestGrant, change, Denied, finish, maintain, respond, secret, sharedView, type Job } from "./domain"
 
 if (process.platform !== "win32") process.umask(0o077)
@@ -46,11 +47,18 @@ const commit = function <T>(fn: (draft: State) => T) {
 	return result
 }
 commit((draft) => {
-	for (const item of draft.items)
-		if (item.kind === "task" && item.status === "working") {
+	const error = "The desktop stopped during this action. Send another request to try again."
+	for (const item of draft.items) {
+		if (item.kind !== "task") continue
+		if (item.status === "working") {
 			item.status = "interrupted"
-			item.activity.push("The desktop stopped during this action. Send another request to try again.")
+			item.activity.push(error)
 		}
+		for (const chat of item.sideChats ?? []) {
+			const turn = runningTurn(chat)
+			if (turn) turn.result = { error }
+		}
+	}
 })
 let models = await localModels()
 const sandbox = await sandboxStatus()
@@ -84,6 +92,11 @@ const launch = async function (job: Job) {
 		})
 	}
 	try {
+		if ("parent" in job) {
+			const result = await answerSide(job, ctl.signal)
+			if (!ctl.signal.aborted) commit((draft) => finishSide(draft, job, result))
+			return
+		}
 		const activity = function (event: string) {
 			update((t) => t.activity.push(event))
 		}
@@ -95,9 +108,14 @@ const launch = async function (job: Job) {
 			update((t, draft) => finish(draft, t, output, Date.now(), job.temporary))
 		}
 	} catch (err) {
+		const error = err instanceof Error ? err.message : "The request failed."
+		if ("parent" in job) {
+			if (!ctl.signal.aborted) commit((draft) => finishSide(draft, job, { error }))
+			return
+		}
 		update((t) => {
 			t.status = "failed"
-			t.activity.push(err instanceof Error ? err.message : "The request failed.")
+			t.activity.push(error)
 		})
 	} finally {
 		if (jobs.get(job.id) === ctl) jobs.delete(job.id)
@@ -247,6 +265,7 @@ const api = async function (path: string, body: unknown, key: string, isLocal: b
 	const action = actionSchema.parse(body)
 	const { job, ...result } = commit((draft) => change(draft, action, now, desktop, base, revision))
 	if (action.op === "stop") jobs.get(action.id)?.abort()
+	if (action.op === "stopSide") jobs.get(action.chat)?.abort()
 	if (job)
 		void launch(job).catch(() =>
 			console.warn("Could not persist a task update. Restart D3 and check storage."),

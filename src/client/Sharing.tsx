@@ -36,7 +36,7 @@ const rights = {
 	read: "View this resource, including any future changes.",
 	edit: "Add, check off or correct items. Edits update the original list for everyone.",
 	template: "Save an independent copy with example or empty data. It remains usable after the link closes.",
-	conversation: "Read these selected messages. Files, activity and future messages stay private.",
+	conversation: "Read these selected messages. Side chats, files, activity and future messages stay private.",
 } satisfies Record<ShareKind, string>
 
 const Message = function ({ role, text }: { role: string; text: string }) {

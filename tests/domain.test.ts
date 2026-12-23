@@ -14,6 +14,7 @@ import {
 	type Task,
 } from "../src/shared"
 import { storage } from "../src/storage"
+import { finishSide, sideContext } from "../src/side-chat"
 
 const now = Date.UTC(2026, 0, 1)
 const day = 86_400_000
@@ -154,6 +155,80 @@ test("reviewed messages and reusable views exclude attachments, later choices an
 			expect(serialized).not.toContain(privateData)
 		}
 	}
+})
+
+const askSide = function (
+	state: State,
+	task: Task,
+	prompt: string,
+	target: Extract<Action, { op: "askSide" }>["target"] = { context: sideContext(state.items, task) },
+) {
+	const { job } = owner(state, { op: "askSide", task: task.id, model: "local", prompt, target })
+	if (!job || !("parent" in job)) throw Error("Expected a side chat")
+	return job
+}
+
+test("side chats keep the reviewed parent version and private history separate across changes", () => {
+	const { state, task, resource } = sample("list")
+	const original = structuredClone(task.messages)
+	const first = askSide(state, task, "A private question")
+	finishSide(state, first, { reply: "A private answer" })
+	expect(task.messages).toEqual(original)
+	expect(state.items).toHaveLength(2)
+	expect(first.input.resource?.text).toContain("Coffee")
+	owner(state, { op: "edit", id: resource.id, version: 1, view: { kind: "list", rows: [] } })
+	owner(state, {
+		op: "run",
+		task: task.id,
+		prompt: "A later request",
+		source: resource.id,
+		version: 2,
+		request: { via: "reuse" },
+	})
+	const second = askSide(state, task, "Different question")
+	expect(second.input.resource?.text).toBe("")
+	expect(second.input.parent.messages.some((m) => m.text === "A later request")).toBe(true)
+	expect(second.input.history.messages).toEqual([])
+	const followUp = askSide(state, task, "Explain", { chat: first.id, version: 1 })
+	expect(followUp.input.resource).toEqual(first.input.resource)
+	expect(followUp.input.parent).toEqual(first.input.parent)
+	expect(followUp.input.history.messages.map((m) => m.text)).toEqual([
+		"A private question",
+		"A private answer",
+	])
+	const link = invite(state, task, "conversation")
+	expect(JSON.stringify(sharedView(state, link))).not.toContain("private")
+	expect(JSON.stringify(second.input)).not.toContain("private")
+})
+
+test("stopping a side chat cannot stop its parent or let a late reply overwrite a new turn", () => {
+	const { state, task } = sample("compare")
+	owner(state, {
+		op: "run",
+		task: task.id,
+		prompt: "Main request",
+		request: { via: "ollama", model: "local", permission: "once" },
+	})
+	const first = askSide(state, task, "Question")
+	const target = { chat: first.id, version: 1 }
+	for (const hidden of [task.id, ...images]) expect(JSON.stringify(first.input)).not.toContain(hidden)
+	expect(() => askSide(state, task, "Busy", target)).toThrow(Denied)
+	owner(state, { op: "stopSide", task: task.id, ...target })
+	expect(task.status).toBe("working")
+	const next = askSide(state, task, "Retry", target)
+	expect(next.input.history.messages).toEqual([])
+	owner(state, { op: "stop", id: task.id })
+	finishSide(state, first, { reply: "Late reply" })
+	expect(() => owner(state, { op: "stopSide", task: task.id, ...target })).toThrow(Denied)
+	expect(() => owner(state, { op: "life", action: "settle", id: task.id })).toThrow(Denied)
+	expect(() => owner(state, { op: "life", action: "delete", id: task.id, revision })).toThrow(Denied)
+	finishSide(state, next, { reply: "Current reply" })
+	expect(task.status).toBe("interrupted")
+	expect(task.sideChats?.[0]?.turns.at(-1)?.result).toEqual({ reply: "Current reply" })
+	owner(state, { op: "life", action: "settle", id: task.id })
+	expect(() => askSide(state, task, "Archived")).toThrow(Denied)
+	owner(state, { op: "life", action: "delete", id: task.id, revision })
+	expect(JSON.stringify(state)).not.toContain("Current reply")
 })
 
 test("automatic removal of the last dependency starts a fresh timer in the same cleanup", () => {
