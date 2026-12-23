@@ -1,4 +1,5 @@
 import { clouds, isCloud, type Cloud } from "./providers"
+import { claudeStatus, refreshClaude } from "./claude"
 import { install } from "./provider-install"
 import { available, login, logout } from "./provider-runtime"
 import { randomInt } from "node:crypto"
@@ -74,6 +75,7 @@ const providerAction = z.union([
 		action: z.literal("login"),
 		method: z.literal("browser").default("browser"),
 	}),
+	z.strictObject({ provider: z.literal("Claude"), action: z.literal("login"), method: z.literal("console") }),
 	z.strictObject({ provider: z.literal("Codex"), action: z.literal("login"), method: z.literal("device") }),
 	z.strictObject({
 		provider: z.enum(clouds),
@@ -83,6 +85,14 @@ const providerAction = z.union([
 	}),
 ])
 let models = await localModels()
+const updateClaude = async function () {
+	if (!connecting.has("Claude") && await refreshClaude(shutdown.signal)) {
+		providerSession = crypto.randomUUID()
+		revision = crypto.randomUUID()
+	}
+}
+void updateClaude()
+const claudeTimer = setInterval(updateClaude, 300_000)
 const sandbox = await sandboxStatus()
 const maintenance = setInterval(async () => {
 	const now = Date.now()
@@ -250,9 +260,9 @@ const api = async function (path: string, body: unknown, key: string, isLocal: b
 				await logout(provider)
 			} else {
 				const lifetime = AbortSignal.any([signal, shutdown.signal, AbortSignal.timeout(600_000)])
-				if (provider === "Codex") {
-					await install(lifetime).catch(() => {
-						throw new Denied("Could not install Codex. Check your connection or install the official Codex CLI and retry.")
+				if (provider !== "Grok") {
+					await install(provider, lifetime).catch(() => {
+						throw new Denied("Could not install " + provider + ". Check your connection or install the official CLI and retry.")
 					})
 				} else if (request.method === "browser" &&
 					(env.NO_OPEN_BROWSER || env.SSH_CONNECTION || env.SSH_CLIENT || env.SSH_TTY ||
@@ -302,6 +312,7 @@ const api = async function (path: string, body: unknown, key: string, isLocal: b
 	if (path === "/workspace") {
 		if (z.object({ revision: z.string() }).safeParse(body).data?.revision === revision)
 			return new Response(null, { status: 204, headers: headers() })
+		const supportsClaude = z.object({ claudeCode: z.literal(true) }).safeParse(body).success
 		const workspace: Workspace = {
 			...state,
 			base,
@@ -309,10 +320,11 @@ const api = async function (path: string, body: unknown, key: string, isLocal: b
 			desktop,
 			background: desktop && electron,
 			providerSession,
+			...(supportsClaude && claudeStatus()),
 			deviceCode: desktop ? deviceCode : undefined,
 			// Older clients label every model as local in their approval dialog.
 			models: z.object({ onlineProviders: z.literal(true) }).safeParse(body).success
-				? [...models, ...available()]
+				? [...models, ...available().filter((name) => name !== "Claude" || supportsClaude)]
 				: models,
 			sandbox,
 			shares: state.shares.map(({ codeHash, ...s }) => s),
@@ -397,6 +409,7 @@ const server = Bun.serve({
 function stop() {
 	shutdown.abort()
 	clearInterval(maintenance)
+	clearInterval(claudeTimer)
 	for (const job of jobs.values()) job.abort()
 	server.stop(true)
 	store.close()

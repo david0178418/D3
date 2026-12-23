@@ -1,93 +1,21 @@
 import { existsSync } from "node:fs"
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
-import { homedir, tmpdir } from "node:os"
-import { delimiter, isAbsolute, join, resolve } from "node:path"
-import { stripVTControlCharacters } from "node:util"
+import { mkdir, rm, writeFile } from "node:fs/promises"
+import { join } from "node:path"
+import { claudeStatus, claudeLogin, claudeLogout, claudeInfer } from "./claude"
 import { grokConnected, grokInfer, grokLogin, grokLogout } from "./grok"
-import { executable } from "./provider-install"
+import { providerHome, runCLI, type OnDeviceCode } from "./provider-cli"
 import { clouds, type Cloud } from "./providers"
 
-type OnDeviceCode = (code: string) => void
 const credentialStore = ["-c", 'cli_auth_credentials_store="file"']
-const home = resolve(process.env.D3_HOME ?? join(homedir(), ".local/share/d3"), "providers/Codex")
+const home = providerHome("Codex")
 const codexHome = join(home, ".codex")
 const marker = join(home, "connected")
 
 export const available = function () {
-	return clouds.filter((provider) => provider === "Grok" ? grokConnected() : provider === "Codex" && existsSync(marker))
-}
-
-// Allow the native login flow to launch the desktop browser. Inference has
-// its own home and never inherits browser access, API keys or CLI settings.
-const environment = function (browser: boolean) {
-	const env = process.env
-	return {
-		HOME: browser ? homedir() : home,
-		USERPROFILE: browser ? homedir() : home,
-		CODEX_HOME: codexHome,
-		PATH: (env.PATH ?? "").split(delimiter).filter(isAbsolute).join(delimiter),
-		SystemRoot: env.SystemRoot,
-		TEMP: tmpdir(),
-		TMP: tmpdir(),
-		...(browser && {
-			BROWSER: process.platform === "linux" ? "xdg-open" : undefined,
-			DISPLAY: env.DISPLAY,
-			XAUTHORITY: env.XAUTHORITY,
-			WAYLAND_DISPLAY: env.WAYLAND_DISPLAY,
-			XDG_RUNTIME_DIR: env.XDG_RUNTIME_DIR,
-			DBUS_SESSION_BUS_ADDRESS: env.DBUS_SESSION_BUS_ADDRESS,
-			APPDATA: env.APPDATA,
-			LOCALAPPDATA: env.LOCALAPPDATA,
-		}),
-	}
-}
-
-// Only the short-lived, manually entered code belongs in the desktop UI.
-// Never forward the raw CLI output or authentication URLs.
-const readOutput = async function (stdout: ReadableStream<Uint8Array>, onDeviceCode?: OnDeviceCode) {
-	if (!onDeviceCode) return new Response(stdout).text()
-	let text = ""
-	let sent = false
-	const decoder = new TextDecoder()
-	for await (const chunk of stdout) {
-		if (sent) continue
-		text += decoder.decode(chunk, { stream: true })
-		const plain = stripVTControlCharacters(text)
-		const code = plain.match(/^\s*([A-Z0-9]{3,8}-[A-Z0-9]{3,8})[ \t]*\r?\n/m)?.[1]
-		if (code && plain.includes("https://auth.openai.com/codex/device")) {
-			sent = true
-			onDeviceCode(code)
-		}
-	}
-	return ""
-}
-
-const runCodex = async function (
-	args: string[],
-	signal: AbortSignal,
-	{ input, browser = false, onDeviceCode }: { input?: string; browser?: boolean; onDeviceCode?: OnDeviceCode } = {},
-) {
-	const cwd = await mkdtemp(join(tmpdir(), "d3-request-"))
-	try {
-		signal.throwIfAborted()
-		const child = Bun.spawn([executable(), ...args], {
-			cwd,
-			env: environment(browser),
-			stdin: input === undefined ? "ignore" : Buffer.from(input),
-			stdout: "pipe",
-			stderr: "ignore",
-			signal,
-			killSignal: "SIGTERM",
-			maxBuffer: 4 * 1024 * 1024,
-			windowsHide: true,
-		})
-		const [status, output] = await Promise.all([child.exited, readOutput(child.stdout, onDeviceCode)])
-		signal.throwIfAborted()
-		if (status !== 0) throw Error("Provider failed.")
-		return output.trim()
-	} finally {
-		await rm(cwd, { recursive: true, force: true })
-	}
+	return clouds.filter((provider) => {
+		if (provider === "Claude") return Boolean(claudeStatus().claudeBilling)
+		return provider === "Grok" ? grokConnected() : existsSync(marker)
+	})
 }
 
 const changing = new Set<Cloud>()
@@ -103,11 +31,12 @@ export const logout = async function (provider: Cloud) {
 		for (const [controller, current] of active) {
 			if (provider === current) controller.abort()
 		}
+		if (provider === "Claude") return await claudeLogout()
 		if (provider === "Grok") return await grokLogout()
 		if (existsSync(marker)) {
 			const args = ["logout", ...credentialStore]
 			// An expired or damaged login must still be removable on this computer.
-			await runCodex(args, AbortSignal.timeout(15_000)).catch(() => {})
+			await runCLI("Codex", args, AbortSignal.timeout(15_000)).catch(() => {})
 		}
 		await clearProfile()
 	} finally {
@@ -123,13 +52,13 @@ const signIn = async function (
 ) {
 	const args = ["login", ...credentialStore]
 	if (method === "key" && apiKey) {
-		await runCodex([...args, "--with-api-key"], signal, { input: apiKey })
+		await runCLI("Codex", [...args, "--with-api-key"], signal, { input: apiKey })
 	} else if (method === "device" && onDeviceCode) {
-		await runCodex([...args, "--device-auth"], signal, { onDeviceCode })
+		await runCLI("Codex", [...args, "--device-auth"], signal, { onDeviceCode })
 	} else if (method === "browser") {
-		await runCodex(args, signal, { browser: true })
+		await runCLI("Codex", args, signal, { browser: true })
 	} else throw Error("Unknown Codex sign-in method.")
-	await runCodex([...args, "status"], AbortSignal.any([signal, AbortSignal.timeout(15_000)]))
+	await runCLI("Codex", [...args, "status"], AbortSignal.any([signal, AbortSignal.timeout(15_000)]))
 }
 
 export const login = async function (
@@ -142,6 +71,7 @@ export const login = async function (
 	if (changing.has(provider) || available().includes(provider)) throw Error("Already connecting or signed in.")
 	changing.add(provider)
 	try {
+		if (provider === "Claude") return await claudeLogin(method, signal, apiKey)
 		if (provider === "Grok") return await grokLogin(signal, method === "key" ? apiKey : undefined)
 		await clearProfile()
 		await mkdir(codexHome, { recursive: true, mode: 0o700 })
@@ -184,7 +114,9 @@ export const infer = async function (
 			JSON.stringify(format)
 		const lifetime = AbortSignal.any([signal, controller.signal])
 		if (provider === "Grok") return await grokInfer(instructions, content, lifetime)
-		const output = await runCodex(codexArgs(instructions), lifetime, { input: content })
+		const output = provider === "Claude"
+			? await claudeInfer(instructions, content, lifetime)
+			: await runCLI("Codex", codexArgs(instructions), lifetime, { input: content })
 		return JSON.parse(output)
 	} catch {
 		throw Error(provider + " could not return a valid response. Retry or sign in again.")
