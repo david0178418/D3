@@ -1,10 +1,11 @@
+import { Providers } from "./Providers"
 import { useState } from "react"
 import { Check, Download, Smartphone } from "lucide-react"
 import { policySchema, subjects, type Result } from "../shared"
 import { refresh } from "../lifecycle"
 import { call, date, download, type Panel } from "./api"
 
-export const Settings = function ({ w, send }: Panel) {
+export const Settings = function ({ w, send, reload }: Panel & { reload: () => Promise<void> }) {
 	const [minutes, setMinutes] = useState("90")
 	const [invite, setInvite] = useState<Result>()
 	const [archive, setArchive] = useState(String(w.policy.archiveDays))
@@ -23,6 +24,7 @@ export const Settings = function ({ w, send }: Panel) {
 	return (
 		<div className="stack">
 			<h1>Settings</h1>
+			<Providers w={w} reload={reload} />
 			{w.background && (
 				<section className="card stack">
 					<h2>Background mode</h2>
@@ -190,14 +192,10 @@ export const Settings = function ({ w, send }: Panel) {
 			</section>
 			<section className="card stack">
 				<h2>Agent & permissions</h2>
-				<p>
-					Ollama on this computer · {w.models.join(", ") || "No local model found"}. Local inference uses your
-					hardware with no API charges.
-				</p>
 				<p>{w.sandbox}</p>
 				<h3>Remembered requests</h3>
 				<p className="muted">
-					Ask approvals cover one task and model. They include the request and selected content. Recent
+					Remembered Ollama approvals cover one task and model. They include the request and selected content. Recent
 					messages can include guest replies. Image pixels and side chats stay out.
 				</p>
 				{w.items.map(

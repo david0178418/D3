@@ -1,3 +1,5 @@
+import { infer } from "./provider-runtime"
+import { destination, isCloud } from "./providers"
 import { request } from "node:http"
 import { z } from "zod"
 import type { History } from "./conversation"
@@ -206,7 +208,7 @@ const groupedList = function (
 	return { view: { kind: "list" as const, rows }, reply }
 }
 
-export const askLocal = async function (
+export const askModel = async function (
 	{ model, signal, activity }: Pick<Input, "model" | "signal" | "activity">,
 	kind: "view" | "program" | "chat",
 	system: string,
@@ -214,6 +216,11 @@ export const askLocal = async function (
 	format: object,
 ): Promise<unknown> {
 	signal.throwIfAborted()
+	const deadline = AbortSignal.timeout(kind === "program" ? 600_000 : 240_000)
+	if (isCloud(model)) {
+		activity("Asking " + destination(model))
+		return infer(model, system, content, format, AbortSignal.any([signal, deadline]))
+	}
 	activity("Checking the installed model")
 	if (!(await localModels()).includes(model)) throw new Error(providerError)
 	signal.throwIfAborted()
@@ -224,7 +231,6 @@ export const askLocal = async function (
 	if (!local.safeParse(info).success) throw new Error(providerError)
 
 	if (kind !== "chat") activity(`Asking ${model} on this desktop to design a ${kind}`)
-	const deadline = AbortSignal.timeout(kind === "program" ? 600_000 : 240_000)
 	const result = await ollama("chat", AbortSignal.any([signal, deadline]), {
 		model: name,
 		stream: false,
@@ -258,7 +264,7 @@ export const askLocal = async function (
 const sideAnswer = z.strictObject({ reply: z.string().trim().min(1).max(8000) })
 const sideFormat = outputFormat(sideAnswer)
 export const answerSide = async function ({ model, input }: SideJob, signal: AbortSignal) {
-	const answer = await askLocal(
+	const answer = await askModel(
 		{ model, signal, activity: () => {} },
 		"chat",
 		`Answer the current question in a private side conversation. Return JSON with one plain-text reply.
@@ -289,7 +295,7 @@ export const generate = async function ({
 		source: source?.kind === "compare" ? undefined : source,
 		request: prompt,
 	})
-	const candidate = await askLocal({ model, signal, activity }, "view", system, content, format)
+	const candidate = await askModel({ model, signal, activity }, "view", system, content, format)
 	const answer = response.safeParse(candidate)
 	if (!answer.success)
 		throw new Error("The model returned an invalid view. Try a shorter request or another model.")

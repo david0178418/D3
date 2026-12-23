@@ -1,3 +1,4 @@
+import { destination } from "./providers"
 import { appOutputSchema, type AppOutput, type Reference } from "./applications"
 import { Denied, modelContext } from "./bindings"
 import { reviewedHistory, type History } from "./conversation"
@@ -50,7 +51,7 @@ export const beginBuild = function (state: State, action: Build, now: number) {
 	const history = reviewedHistory(task, action.historyThrough)
 	if (!action.task) state.items.push(task)
 	task.messages.push({ role: "you", text: prompt })
-	task.activity.push("Approved once · application request to " + model + " on this desktop")
+	task.activity.push("Approved once · application request to " + destination(model))
 	task.model = model
 	task.buildingWith = [...references.map((r) => r.id), ...(app ? [app.id] : [])]
 	task.status = "working"

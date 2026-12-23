@@ -1,3 +1,5 @@
+import { destination, isCloud } from "../providers"
+import { ModelOptions, selectedModel } from "./Providers"
 import { useEffect, useRef, useState } from "react"
 import { Bot, CornerDownLeft, MessagesSquare, Plus, ShieldCheck, Trash2, X } from "lucide-react"
 import { runningTurn, type Action, type Task } from "../shared"
@@ -36,7 +38,7 @@ const Preview = function ({ review }: { review: Review }) {
 	return (
 		<>
 			<p>
-				Send this question and the context below to <b>{review.request.model}</b> in Ollama on this computer.
+				Send this question and the context below to <b>{destination(review.request.model)}</b>.
 				Only text is included. The reply can’t run tools or change the task.
 			</p>
 			<div className="quote">{question}</div>
@@ -73,7 +75,7 @@ export const SidePanel = function ({ task, w, busy, send, side, add }: Props) {
 	const [override, setOverride] = useState("")
 	const preferred = last?.model ?? task.model ?? task.grant
 	const choice = override || preferred
-	const model = choice && w.models.includes(choice) ? choice : w.models[0]
+	const model = selectedModel(w.models, choice)
 	const ready = !busy && !working && !!prompt.trim() && prompt.length <= 8000 && !!model
 	const transcript = useRef<HTMLDivElement>(null)
 	const editor = useRef<HTMLTextAreaElement>(null)
@@ -96,7 +98,10 @@ export const SidePanel = function ({ task, w, busy, send, side, add }: Props) {
 		const target = chat ? { chat: chat.id, version } : { context: sideContext(w.items, task) }
 		setError("")
 		setReview({
-			request: { op: "askSide", task: task.id, target, prompt: prompt.trim(), model },
+			request: {
+				op: "askSide", task: task.id, target, prompt: prompt.trim(), model,
+				providerSession: isCloud(model) ? w.providerSession : undefined,
+			},
 			input: sideInput(w.items, task, target, prompt),
 		})
 	}
@@ -239,20 +244,18 @@ export const SidePanel = function ({ task, w, busy, send, side, add }: Props) {
 						{prompt.length > 8000 && (
 							<small className="danger">Shorten the question to 8,000 characters.</small>
 						)}
-						{model ? (
+						{w.models.length ? (
 							<div className="row controls">
 								<Bot />
 								<select className="grow" value={model} onChange={(e) => setOverride(e.target.value)}>
-									{w.models.map((m) => (
-										<option key={m}>{m}</option>
-									))}
+									<ModelOptions models={w.models} />
 								</select>
 								<button className="primary" disabled={!ready} onClick={prepare}>
 									<ShieldCheck /> Review
 								</button>
 							</div>
 						) : (
-							<small>Start Ollama with a local model on your desktop to ask a question.</small>
+							<small>Open Settings → Providers to connect a model.</small>
 						)}
 					</>
 				)}

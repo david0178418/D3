@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { change, Denied, maintain, requireItem, respond, sharedView } from "../src/domain"
 import {
+	actionSchema,
 	latest,
 	type Action,
 	type GuestAction,
@@ -194,6 +195,21 @@ test("follow-ups use only the reviewed conversation text and reject a guest repl
 		{ role: "guest", text: guest.text },
 	])
 	expect(job.prompt).toBe("Which one did they pick?")
+})
+
+test("online requests cannot reuse remembered local approval or masquerade as Ollama", () => {
+	const send = function (via: string, permission: string) {
+		return actionSchema.safeParse({
+			op: "run",
+			prompt: "Summarize this",
+			request: { via, model: "Codex", permission, providerSession: crypto.randomUUID() },
+		}).success
+	}
+	expect(send("cloud", "once")).toBe(true)
+	expect(send("cloud", "remember")).toBe(false)
+	expect(send("cloud", "granted")).toBe(false)
+	expect(send("ollama", "once")).toBe(false)
+	expect(send("ollama", "granted")).toBe(false)
 })
 
 test("an old model approval cannot send history until the owner explicitly remembers the new scope", () => {

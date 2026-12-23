@@ -1,6 +1,6 @@
 # D3
 
-Turn a request into a tool you can use again. Compare two images, ask someone to choose one, or keep an editable list for your next trip. D3 opens in its own Electron window on Windows and Linux. Your conversations, files and decisions stay on the host unless you choose to share them.
+Turn a request into a tool you can use again. Compare two images, ask someone to choose one, or keep an editable list for your next trip. D3 opens in its own Electron window on Windows and Linux. Your conversations, files and decisions stay on the host unless you share them or approve sending content to an online provider.
 
 This is a development preview for small personal workspaces. Pushing a matching [release tag](#desktop-releases) triggers checks and publishes both x64 packages on [Releases](https://github.com/david0178418/D3/releases) after they pass.
 
@@ -10,7 +10,7 @@ On Windows, run `D3-windows-x64.exe`. This portable app extracts its runtime to 
 
 1. Open **Compare images**. Drag the divider and choose a version. To ask someone else first, use **Share** in the comparison, review the preview and choose **Create link and code**. Send the link and code separately. Their choice and note appear in the task.
 2. Open **Organize a list**. Edit the unassigned item with the pencil, pin the list and settle the conversation. Open the pin and choose **Start with this resource without AI**. The new conversation uses your corrected list. **Share → Edit the list** allows another browser to update it live.
-3. Try **Chart a budget**. For your own requests, connect a local model as described below. Examples are built in and labeled separately.
+3. Try **Chart a budget**. For your own requests, connect a provider as described below. Examples are built in and labeled separately.
 
 Closing the window keeps D3 running in the background. Tasks continue and connected devices can still use the workspace while the computer is awake and reachable. Launch D3 again to return to the same window, or choose **Open D3** from the system tray where available.
 
@@ -37,7 +37,15 @@ Run `bun run desktop` to build `dist/D3-linux-x64.AppImage`. Add `--windows` to 
 
 For a visual Windows check, inspect the portable file in Explorer, then launch it and check the window and taskbar icons. Close the window and check the D3 tray icon. Reopen D3, then use **Settings → Quit D3**.
 
-## Use a local model
+## Connect a provider
+
+Open **Settings → Providers** on the desktop. For **Codex**, **Grok** or **Claude**, choose **Sign in** and complete the provider’s sign-in in the desktop browser. Keep Settings open until it finishes. D3 downloads the official x64 helper from npm on first use and verifies the pinned package digest. No separate CLI setup is needed. Claude Code sign-in awaits live testing. Running Claude Code in a product requires agreement to [Anthropic’s Commercial Terms and hosting conditions](https://code.claude.com/docs/en/legal-and-compliance).
+
+Choose the provider in the composer. Online providers use their account default model. All paired owner devices can use connected accounts. Review each online request, including resource suggestions and side chats, before sending. Your provider’s data policies, account limits and charges apply. Only Ollama supports remembered task approvals.
+
+D3 keeps downloaded executables in `helpers` and separate provider profiles in `providers` under the workspace directory. Profiles can include credentials and helper logs or transcripts. Protect this directory and its backups. Only run D3 from a trusted workspace. **Sign out** disconnects that profile and interrupts its requests. It does not erase provider-side history. If a session expires, sign out and back in.
+
+### Ollama
 
 Start [Ollama](https://ollama.com/download) on the same computer and install a local GGUF model that supports structured output. D3 discovers it automatically. Tested with Ollama 0.23.1 and `qwen3-coder:30b`, a large model that needs roughly 19 GB of memory on the tested setup. Other models may vary. The integration requires local-only model selection with the `:local` suffix. It uses the [local Ollama API](https://docs.ollama.com/api/authentication) on 127.0.0.1:11434. There is no API key, subscription or metered model charge. Use a trusted local service. You can disable Ollama cloud features with `OLLAMA_NO_CLOUD=1` on the service.
 
@@ -45,9 +53,11 @@ Start [Ollama](https://ollama.com/download) on the same computer and install a l
 - Try “Group my list by aisle. Milk and butter are in Dairy, pears are in Produce. Add coffee too.” Review the assignments. D3 checks proposed groups against short excerpts and saved corrections. Ambiguous notes can still lead to errors.
 - Ask for a bar chart, text document or calculation. The model selects a tool and supplies data. D3 validates it and renders it in a restricted frame. Adjustments work without further model calls.
 
-Continue a task to ask a follow-up. **Ask** sends your prompt, recent messages from that conversation and the selected resource’s current text, rows or chart data to the local model. Open **Previous messages** to see the exact text, including D3’s replies and any guest responses. D3 keeps whole messages in order, up to 20,000 characters, and shows how many older messages it leaves out. Image attachments, activity, side chats and other tasks stay private. Starting a new task with the same resource starts a fresh conversation.
+### Follow-ups
 
-Approve once or remember this scope for the same task and model. If you approved a model before D3 included conversation history, D3 asks again. Revoke under **Settings → Agent & permissions**. Revocation stops future use of a grant. Use **Stop** to interrupt a running request.
+Continue a task to ask a follow-up. **Ask** sends your prompt, recent messages from that conversation and the selected resource’s current text, rows or chart data to the selected provider. Open **Previous messages** to see the exact text, including D3’s replies and any guest responses. D3 keeps whole messages in order, up to 20,000 characters, and shows how many older messages it leaves out. Image attachments, activity, side chats and other tasks stay private. Starting a new task with the same resource starts a fresh conversation.
+
+Approve once or, with Ollama, remember this scope for the same task and model. If you approved a model before D3 included conversation history, D3 asks again. Revoke under **Settings → Agent & permissions**. Revocation stops future use of a grant. Use **Stop** to interrupt a running request.
 
 Python calculations are unavailable on Windows. On Linux, Python runs only when the Linux isolation probe succeeds. It requires system Python 3, user namespaces, Bubblewrap with nested namespaces disabled, libffi 8 and libseccomp 2. A fresh temporary filesystem, syscall restrictions and resource limits restrict each run. Printed text becomes a document. Scratch files disappear. If isolation fails, Settings explains why calculations are disabled. Other tools still work.
 
@@ -55,7 +65,7 @@ Python calculations are unavailable on Windows. On Linux, Python runs only when 
 
 A task is a conversation. Open **Side chat** in its header to ask a question while the main conversation stays open. You can also select part of a D3 reply and choose **Ask in side chat**, or enter `/side` or `/btw` followed by a question in the task composer. On small screens, close the panel to return to your task.
 
-1. Choose **Review** to see what will go to the local model. A new chat starts with the main conversation’s recent text and the list, chart or document in use at that point. Image pixels, app code, connected datasets, activity and other side chats stay out. **Allow once** applies to this question only.
+1. Choose **Review** to see what will go to the selected provider. A new chat starts with the main conversation’s recent text and the list, chart or document in use at that point. Image pixels, app code, connected datasets, activity and other side chats stay out. **Allow once** applies to this question only.
 2. Follow-ups use that same point in the main conversation and the recent exchanges in this side chat. Each history and resource excerpt is limited to 10,000 characters. The preview indicates omissions. Choose **New** to start from the latest state.
 3. Replies are text only. **Add to main draft** appends an answer for you to edit before sending. Each conversation has its own **Stop** control. Ollama may queue requests on a busy computer.
 
@@ -63,7 +73,7 @@ Close the panel to leave a chat running. Return through **Side chat** or search 
 
 ## Build a local application
 
-Choose **Build app** in the composer. Try “Make an editable to-do list. Start with Call Sam and Water plants. Add a new task from a text box and button. Give each task a checkbox that toggles completion and a Delete button.” Use **Review request** to inspect the prompt, model and inputs. Building or revising inside a task includes the same recent conversation text as **Ask**. Details can appear in the generated code or records. **Allow once** starts local generation. **Stop** cancels a running request. Generation can take several minutes on CPU.
+Choose **Build app** in the composer. Try “Make an editable to-do list. Start with Call Sam and Water plants. Add a new task from a text box and button. Give each task a checkbox that toggles completion and a Delete button.” Use **Review request** to inspect the prompt, model and inputs. Building or revising inside a task includes the same recent conversation text as **Ask**. Details can appear in the generated code or records. **Allow once** starts generation with the selected provider. **Stop** cancels a running request. Generation can take several minutes on CPU.
 
 D3 creates two entries in **Resources**. The application contains the interface and its code history. Its data resource holds the typed records and their own history. You can open either independently, even with Ollama stopped. Open the application, make an edit, then use **View records** to check the saved values. To change the interface, use **Revise app**. Review the proposed version with saving disabled and inspect its code before applying it. **Code versions** can restore an earlier presentation with the current data and current permissions. Revisions keep the same field names and types. To change the data design, build a new application.
 
@@ -72,7 +82,7 @@ Generated programs can make mistakes. D3 checks structure, syntax, field types a
 ### Use saved resources together
 
 1. Create a household list and a budget chart from the examples. In **Build app**, ask for a dashboard with a budget total and editable shopping checklist.
-2. Open **Add saved resources**. Choose resources yourself or ask the local model to suggest matches. The optional search sends the prompt and the checked catalog entries only, including titles, types and field descriptions. Selecting a suggestion requires a separate review before the model receives records or the application gets live access.
+2. Open **Add saved resources**. Choose resources yourself or ask the selected provider to suggest matches. The optional search sends the prompt and the checked catalog entries only, including titles, types and field descriptions. Selecting a suggestion requires a separate review before the model receives records or the application gets live access.
 3. Choose **Read and edit** for the list and **Read only** for the budget. Expand the inputs in **Review request**. The model sees the displayed current values. For comparisons, it sees the field description without the image pixels. A live image grant lets the program itself read the pair. **Model only** gives generation context without a live binding. The model can incorporate provided content into the output.
 4. After generation, change a shopping item. Open the original list to see the same edit. To include another generated application, select it and separately grant its data and any other needed inputs. D3 displays it in its own panel and checks permissions through every enclosing view. An omitted input stays unavailable.
 5. **Connected resources → Disconnect** removes the live binding. The original remains available and code restoration does not restore the grant. Already delivered data can remain in code, messages or saved records. Deletion previews identify dependent work. Disconnect dependencies or remove dependent work before deleting the source.

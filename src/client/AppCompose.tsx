@@ -1,3 +1,4 @@
+import { destination } from "../providers"
 import { Plus, ShieldCheck, X } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import { z } from "zod"
@@ -113,7 +114,7 @@ const Suggestions = function ({
 			) : (
 				<>
 					<p>
-						Send your prompt and only the checked titles, types and field names to {model} in local Ollama. No
+						Send your prompt and only the checked titles, types and field names to {destination(model)}. No
 						records, code or edit permissions are included.
 					</p>
 					<div className="app-catalog catalog-selection">
@@ -270,7 +271,7 @@ export const AppReview = function ({ w, request, history, app, approve, busy }: 
 	return (
 		<>
 			<p>
-				Send this request to <b>{request.model}</b> in Ollama on this computer (127.0.0.1:11434).
+				Send this request to <b>{destination(request.model)}</b>.
 			</p>
 			<div className="quote">{request.prompt}</div>
 			<HistoryPreview history={history} />
