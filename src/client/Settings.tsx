@@ -197,15 +197,20 @@ export const Settings = function ({ w, send }: Panel) {
 				<p>{w.sandbox}</p>
 				<h3>Remembered requests</h3>
 				<p className="muted">
-					Only for this owner, task and model. Includes the request and any selected text or rows. No image
-					pixels.
+					Ask approvals cover one task and model. They include the request and selected content. Recent
+					messages can include guest replies. Image pixels and side chats stay out.
 				</p>
 				{w.items.map(
 					(i) =>
 						i.kind === "task" &&
 						i.grant && (
 							<div key={i.id} className="row">
-								{i.title} · {i.grant}
+								<div className="grow">
+									{i.title} · {i.grant}
+									<small style={{ display: "block" }}>
+										{i.grantIncludesHistory ? "Includes recent messages" : "Requires approval for conversation history"}
+									</small>
+								</div>
 								<button onClick={() => send({ op: "forget", id: i.id })}>Revoke</button>
 							</div>
 						),

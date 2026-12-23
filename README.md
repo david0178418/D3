@@ -45,7 +45,9 @@ Start [Ollama](https://ollama.com/download) on the same computer and install a l
 - Try “Group my list by aisle. Milk and butter are in Dairy, pears are in Produce. Add coffee too.” Review the assignments. D3 checks proposed groups against short excerpts and saved corrections. Ambiguous notes can still lead to errors.
 - Ask for a bar chart, text document or calculation. The model selects a tool and supplies data. D3 validates it and renders it in a restricted frame. Adjustments work without further model calls.
 
-In **Ask**, each request includes the prompt and the selected resource's current text, rows or chart data. Other messages stay out of the request. Review the data and approve once, or remember that scope for the same owner, task and model. Revoke under **Settings → Agent & permissions**. Revocation stops future use of a grant. Use **Stop** to interrupt a running request.
+Continue a task to ask a follow-up. **Ask** sends your prompt, recent messages from that conversation and the selected resource’s current text, rows or chart data to the local model. Open **Previous messages** to see the exact text, including D3’s replies and any guest responses. D3 keeps whole messages in order, up to 20,000 characters, and shows how many older messages it leaves out. Image attachments, activity, side chats and other tasks stay private. Starting a new task with the same resource starts a fresh conversation.
+
+Approve once or remember this scope for the same task and model. If you approved a model before D3 included conversation history, D3 asks again. Revoke under **Settings → Agent & permissions**. Revocation stops future use of a grant. Use **Stop** to interrupt a running request.
 
 Python calculations are unavailable on Windows. On Linux, Python runs only when the Linux isolation probe succeeds. It requires system Python 3, user namespaces, Bubblewrap with nested namespaces disabled, libffi 8 and libseccomp 2. A fresh temporary filesystem, syscall restrictions and resource limits restrict each run. Printed text becomes a document. Scratch files disappear. If isolation fails, Settings explains why calculations are disabled. Other tools still work.
 
@@ -61,7 +63,7 @@ Close the panel to leave a chat running. Return through **Side chat** or search 
 
 ## Build a local application
 
-Choose **Build app** in the composer. Try “Make an editable to-do list. Start with Call Sam and Water plants. Add a new task from a text box and button. Give each task a checkbox that toggles completion and a Delete button.” Use **Review request** to inspect the prompt, model and inputs. **Allow once** starts local generation. **Stop** cancels a running request. Generation can take several minutes on CPU.
+Choose **Build app** in the composer. Try “Make an editable to-do list. Start with Call Sam and Water plants. Add a new task from a text box and button. Give each task a checkbox that toggles completion and a Delete button.” Use **Review request** to inspect the prompt, model and inputs. Building or revising inside a task includes the same recent conversation text as **Ask**. Details can appear in the generated code or records. **Allow once** starts local generation. **Stop** cancels a running request. Generation can take several minutes on CPU.
 
 D3 creates two entries in **Resources**. The application contains the interface and its code history. Its data resource holds the typed records and their own history. You can open either independently, even with Ollama stopped. Open the application, make an edit, then use **View records** to check the saved values. To change the interface, use **Revise app**. Review the proposed version with saving disabled and inspect its code before applying it. **Code versions** can restore an earlier presentation with the current data and current permissions. Revisions keep the same field names and types. To change the data design, build a new application.
 

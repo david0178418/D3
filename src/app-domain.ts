@@ -1,5 +1,6 @@
 import { appOutputSchema, type AppOutput, type Reference } from "./applications"
 import { Denied, modelContext } from "./bindings"
+import { reviewedHistory, type History } from "./conversation"
 import { indexView } from "./records"
 import type { Action, Application, DataResource, Item, State, Task } from "./shared"
 
@@ -8,6 +9,7 @@ export type BuildJob = {
 	id: string
 	model: string
 	prompt: string
+	history?: History
 	references: Reference[]
 	target?: { id: string; version: number }
 } & ReturnType<typeof modelContext>
@@ -45,6 +47,7 @@ export const beginBuild = function (state: State, action: Build, now: number) {
 		task.proposal
 	)
 		throw new Denied("Open an active task and finish reviewing any proposed changes first.")
+	const history = reviewedHistory(task, action.historyThrough)
 	if (!action.task) state.items.push(task)
 	task.messages.push({ role: "you", text: prompt })
 	task.activity.push("Approved once · application request to " + model + " on this desktop")
@@ -53,7 +56,7 @@ export const beginBuild = function (state: State, action: Build, now: number) {
 	task.status = "working"
 	task.updated = now
 	const target = app ? { id: app.id, version: app.history.length } : undefined
-	const job: BuildJob = { id: task.id, model, prompt, references, target, ...context }
+	const job: BuildJob = { id: task.id, model, prompt, history, references, target, ...context }
 	return { open: task.id, job }
 }
 

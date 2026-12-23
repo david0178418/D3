@@ -5,6 +5,8 @@ import { call } from "./api"
 import type { Reference } from "../applications"
 import { canBind, canEdit, catalog, modelContext } from "../bindings"
 import { latest, type Action, type Application, type Item, type Workspace } from "../shared"
+import type { History } from "../conversation"
+import { HistoryPreview } from "./HistoryPreview"
 
 const accessLabel = {
 	read: "Read only",
@@ -251,12 +253,13 @@ export type Build = Extract<Action, { op: "build" }>
 type Review = {
 	w: Workspace
 	request: Build
+	history?: History
 	app?: Application
 	approve: () => void
 	busy: boolean
 }
 
-export const AppReview = function ({ w, request, app, approve, busy }: Review) {
+export const AppReview = function ({ w, request, history, app, approve, busy }: Review) {
 	let context: ReturnType<typeof modelContext>
 	try {
 		context = modelContext(w.items, request.references, app)
@@ -270,6 +273,8 @@ export const AppReview = function ({ w, request, app, approve, busy }: Review) {
 				Send this request to <b>{request.model}</b> in Ollama on this computer (127.0.0.1:11434).
 			</p>
 			<div className="quote">{request.prompt}</div>
+			<HistoryPreview history={history} />
+			{history && <small>Details from this conversation can appear in the generated code or records.</small>}
 			{previous && (
 				<details>
 					<summary>Current code and fields · {app?.title}</summary>
@@ -314,7 +319,7 @@ export const AppReview = function ({ w, request, app, approve, busy }: Review) {
 					? "You’ll review the proposed revision before applying it. Saved records stay in place."
 					: "D3 saves the app and its own editable records separately."}
 			</p>
-			<small>No image attachments or other messages are sent. This model approval covers one request.</small>
+			<small>Image attachments and side chats stay out. This model approval covers one request.</small>
 			<button className="primary" disabled={busy} onClick={approve}>
 				<ShieldCheck /> Allow once
 			</button>

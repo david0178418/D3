@@ -1,11 +1,13 @@
 import type { catalog } from "./bindings"
 import { Script } from "node:vm"
 import { z } from "zod"
-import { askLocal, outputFormat } from "./agent"
+import { askLocal, conversationGuide, outputFormat } from "./agent"
+import type { History } from "./conversation"
 import { appOutputSchema, type AppContext, type Field, type Program } from "./applications"
 
 type Request = {
 	prompt: string
+	history?: History
 	model: string
 	signal: AbortSignal
 	activity: (event: string) => void
@@ -28,6 +30,7 @@ const createFormat = outputFormat(creation)
 const reviseFormat = outputFormat(presentation)
 
 const instructions = `Write a complete compact interactive application. Include functional controls for EVERY requested user action. Return JSON only with title, reply (one sentence) and program {html, css, js}.
+${conversationGuide}
 html is a body fragment. css and js contain plain CSS and vanilla JavaScript without tags. Use a polished responsive design. No external dependencies, networking, navigation, browser storage, dialogs, inline handlers or script tags. Start immediately: the DOM is already loaded. Use addEventListener for user actions. Use textContent for data. Keep code concise.
 Only use this lowercase d3 API for persistence:
 - d3.read(name) returns an ARRAY synchronously. Each row is {id,version,values}. At runtime row.values is always an OBJECT keyed by field name, never an array. Example: {id:"...",version:1,values:{label:"A",count:5}}. Use row.values.label and row.values.count with your own field names.
@@ -58,12 +61,12 @@ const proposal = function (answer: unknown, previous?: Request["previous"]) {
 }
 
 export const generateApp = async function (input: Request) {
-	const { prompt, sources, previous } = input
+	const { prompt, history, sources, previous } = input
 	const answer = await askLocal(
 		input,
 		"program",
 		instructions + "\n" + (previous ? revise : create),
-		JSON.stringify({ request: prompt, sources, previous }),
+		JSON.stringify({ history, sources, previous, request: prompt }),
 		previous ? reviseFormat : createFormat,
 	)
 	const output = appOutputSchema.safeParse(proposal(answer, previous))

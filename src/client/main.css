@@ -857,11 +857,11 @@ main:has(.with-side) {
 	border: 0;
 	color: var(--muted);
 }
-.side-preview,
-.side-panel .quote {
+.message-preview,
+.quote {
 	white-space: pre-wrap;
 }
-.side-preview {
+.message-preview {
 	max-height: 230px;
 	overflow: auto;
 	font-size: 14px;
