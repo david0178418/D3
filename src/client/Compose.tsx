@@ -1,3 +1,5 @@
+import { destination, isCloud } from "../providers"
+import { ModelOptions, selectedModel } from "./Providers"
 import { useState, type ReactNode, type Ref } from "react"
 import { ArrowUp, Bot, ImagePlus, MessagesSquare, PanelsTopLeft, ShieldCheck, X } from "lucide-react"
 import type { Reference } from "../applications"
@@ -101,8 +103,9 @@ export const Compose = function ({ w, send, source, app, data, task, busy, draft
 	const [approve, setApprove] = useState<string>()
 	const [temporary, setTemporary] = useState(false)
 	const [remember, setRemember] = useState(false)
-	const selected = w.models.includes(model) ? model : w.models[0]
-	const remembered = !appMode && !!selected && task?.grant === selected
+	const selected = selectedModel(w.models, model)
+	const online = isCloud(selected)
+	const remembered = !online && !appMode && !!selected && task?.grant === selected
 	const allowed = remembered && task?.grantIncludesHistory
 	const historyThrough = task?.messages.length ?? 0
 	const history = task && reviewedHistory(task, historyThrough)
@@ -111,6 +114,7 @@ export const Compose = function ({ w, send, source, app, data, task, busy, draft
 		task?.id,
 		historyThrough,
 		selected,
+		online ? w.providerSession : undefined,
 		source?.id,
 		source?.history.length,
 		!!images,
@@ -144,13 +148,9 @@ export const Compose = function ({ w, send, source, app, data, task, busy, draft
 			images,
 			source: source?.id,
 			version: source?.history.length,
-			request: {
-				via: "ollama",
-				historyThrough,
-				temporary,
-				model: selected,
-				permission,
-			},
+			request: online
+				? { via: "cloud", providerSession: w.providerSession, historyThrough, temporary, model: selected, permission: "once" }
+				: { via: "ollama", historyThrough, temporary, model: selected, permission },
 		})
 		if (result) {
 			setApprove(undefined)
@@ -252,14 +252,12 @@ export const Compose = function ({ w, send, source, app, data, task, busy, draft
 					)}
 					<div className="row model">
 						<Bot />
-						{selected ? (
+						{w.models.length ? (
 							<select value={selected} onChange={(e) => setModel(e.target.value)}>
-								{w.models.map((name) => (
-									<option key={name}>{name}</option>
-								))}
+								<ModelOptions models={w.models} />
 							</select>
 						) : (
-							"Ollama offline"
+							"No provider connected"
 						)}
 					</div>
 					<button
@@ -289,10 +287,9 @@ export const Compose = function ({ w, send, source, app, data, task, busy, draft
 					the next reply in this task only
 				</label>
 			)}
-			{!selected && (
+			{!w.models.length && (
 				<small>
-					Try the examples without a model. For custom requests, start Ollama with a local model on your
-					desktop.
+					Try the examples without a model. For custom requests, open Settings → Providers.
 				</small>
 			)}
 			{allowed && (
@@ -349,8 +346,7 @@ export const Compose = function ({ w, send, source, app, data, task, busy, draft
 						<>
 							{remembered && !allowed && <p>Your previous approval didn’t include conversation history.</p>}
 							<p>
-								Send this request{history && " with recent messages"} to <b>{selected}</b> in Ollama on this
-								computer (127.0.0.1:11434).
+								Send this request{history && " with recent messages"} to <b>{destination(selected)}</b>.
 							</p>
 							<div className="quote">{prompt}</div>
 							<HistoryPreview history={history} />
@@ -363,16 +359,17 @@ export const Compose = function ({ w, send, source, app, data, task, busy, draft
 								</details>
 							)}
 							<p>
-								Image pixels, side chats and other tasks stay out. Local inference has no API charge. The
-								model can request a calculation. {w.sandbox}
+								Image pixels, side chats and other tasks stay out. The model can request a calculation. {w.sandbox}
 							</p>
-							<label>
-								<input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />{" "}
-								Allow future Ask requests in this task for this model, including recent messages, guest
-								replies and selected content. Revoke in Settings.
-							</label>
-							<button className="primary" disabled={busy} onClick={() => run(remember ? "remember" : "once")}>
-								<ShieldCheck /> {remember ? "Allow for this task" : "Allow once"}
+							{!online && (
+								<label>
+									<input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />{" "}
+									Allow future Ask requests in this task for this model, including recent messages, guest
+									replies and selected content. Revoke in Settings.
+								</label>
+							)}
+							<button className="primary" disabled={busy} onClick={() => run(!online && remember ? "remember" : "once")}>
+								<ShieldCheck /> {!online && remember ? "Allow for this task" : "Allow once"}
 							</button>
 						</>
 					)}

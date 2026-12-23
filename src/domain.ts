@@ -1,3 +1,4 @@
+import { destination } from "./providers"
 import { randomBytes } from "node:crypto"
 import { beginBuild, manageApp, type BuildJob } from "./app-domain"
 import { Denied, sourceRows } from "./bindings"
@@ -121,7 +122,7 @@ const begin = function (state: State, a: Run, now: number): { open: string; job?
 	if (source?.temporary && source.task !== task.id) throw new Denied("Keep the reply as a resource first.")
 	if (source && task.source !== source.id && !task.messages.some((m) => m.resource === source.id))
 		throw new Denied("Start a new task for this resource.")
-	const history = request.via === "ollama" ? reviewedHistory(task, request.historyThrough) : undefined
+	const history = request.via === "ollama" || request.via === "cloud" ? reviewedHistory(task, request.historyThrough) : undefined
 	if (request.via === "ollama" && request.permission === "granted") {
 		if (task.grant !== request.model) throw new Denied("Approve this model first.")
 		if (request.historyThrough !== undefined && !task.grantIncludesHistory)
@@ -132,14 +133,14 @@ const begin = function (state: State, a: Run, now: number): { open: string; job?
 	task.updated = now
 	const input = source ? latest(source) : undefined
 	const open = task.id
-	if (request.via === "ollama") {
+	if (request.via === "ollama" || request.via === "cloud") {
 		if (request.permission === "remember") {
 			task.grant = request.model
 			task.grantIncludesHistory = request.historyThrough !== undefined ? true : undefined
 		}
 		task.model = request.model
 		task.status = "working"
-		task.activity.push("Approved · request to " + request.model + " on this desktop")
+		task.activity.push("Approved · request to " + destination(request.model))
 		return {
 			open,
 			job: {

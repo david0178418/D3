@@ -1,3 +1,6 @@
+import { clouds, isCloud, type Cloud } from "./providers"
+import { install } from "./provider-install"
+import { available, login, logout } from "./provider-runtime"
 import { randomInt } from "node:crypto"
 import { join, dirname } from "node:path"
 import { homedir } from "node:os"
@@ -60,6 +63,10 @@ commit((draft) => {
 		}
 	}
 })
+const shutdown = new AbortController()
+let providerSession = crypto.randomUUID()
+const connecting = new Set<Cloud>()
+const providerAction = z.strictObject({ provider: z.enum(clouds), action: z.enum(["login", "logout"]) })
 let models = await localModels()
 const sandbox = await sandboxStatus()
 const maintenance = setInterval(async () => {
@@ -217,11 +224,36 @@ const api = async function (path: string, body: unknown, key: string, isLocal: b
 	const device = state.devices.find((d) => d.state === "active" && d.hash === digest(key))
 	if (!desktop && !device)
 		return json({ error: "Open D3 or pair this browser from Settings on the desktop." }, 401)
+	if (path === "/provider") {
+		if (!desktop) throw new Denied("Manage provider sign-ins on the desktop.")
+		const { provider, action } = providerAction.parse(body)
+		if (connecting.has(provider)) throw new Denied("A provider change is already in progress.")
+		connecting.add(provider)
+		try {
+			if (action === "logout") {
+				await logout(provider)
+			} else {
+				const lifetime = AbortSignal.any([signal, shutdown.signal, AbortSignal.timeout(600_000)])
+				await install(provider, lifetime).catch(() => {
+					throw new Denied("Could not install the verified helper. Check your connection and disk space.")
+				})
+				await login(provider, lifetime)
+			}
+		} catch (error) {
+			if (error instanceof Denied) throw error
+			throw new Denied(provider + (action === "login" ? " sign-in did not finish. Try again." : " could not sign out."))
+		} finally {
+			connecting.delete(provider)
+			providerSession = crypto.randomUUID()
+			revision = crypto.randomUUID()
+		}
+		return json({})
+	}
 	if (path === "/discover") {
 		const request = search.parse(body)
 		if (request.revision !== revision) throw new Denied("The workspace changed. Review the catalog again.")
 		const entries = catalog(state.items, request.ids)
-		const matches = await discover(request.model, request.prompt, entries, signal).catch((err) => {
+		const matches = await discover(request.model, request.prompt, entries, AbortSignal.any([signal, shutdown.signal])).catch((err) => {
 			throw new Denied(err instanceof Error ? err.message : "Could not search these resources.")
 		})
 		if (request.revision !== revision) throw new Denied("The workspace changed. Review the catalog again.")
@@ -250,7 +282,11 @@ const api = async function (path: string, body: unknown, key: string, isLocal: b
 			revision,
 			desktop,
 			background: desktop && electron,
-			models,
+			providerSession,
+			// Older clients label every model as local in their approval dialog.
+			models: z.object({ onlineProviders: z.literal(true) }).safeParse(body).success
+				? [...models, ...available()]
+				: models,
 			sandbox,
 			shares: state.shares.map(({ codeHash, ...s }) => s),
 			devices: desktop ? state.devices.map(({ hash, ...d }) => d) : [],
@@ -263,6 +299,10 @@ const api = async function (path: string, body: unknown, key: string, isLocal: b
 	}
 	if (path !== "/action") throw new Denied("Unknown command.")
 	const action = actionSchema.parse(body)
+	const approval = action.op === "run" && action.request.via === "cloud" ? action.request
+		: action.op === "askSide" && isCloud(action.model) ? action : undefined
+	if (approval && approval.providerSession !== providerSession)
+		throw new Denied("Provider sign-in changed. Review the request again.")
 	const { job, ...result } = commit((draft) => change(draft, action, now, desktop, base, revision))
 	if (action.op === "stop") jobs.get(action.id)?.abort()
 	if (action.op === "stopSide") jobs.get(action.chat)?.abort()
@@ -309,7 +349,7 @@ const server = Bun.serve({
 			return json({ error: "Request blocked." }, 403)
 		try {
 			const body: unknown = await req.json()
-			if (path === "/discover") service.timeout(req, 0)
+			if (path === "/discover" || path === "/provider") service.timeout(req, 0)
 			if (path.endsWith("/changes")) service.timeout(req, 15)
 			return await api(
 				path,
@@ -328,6 +368,7 @@ const server = Bun.serve({
 	},
 })
 function stop() {
+	shutdown.abort()
 	clearInterval(maintenance)
 	for (const job of jobs.values()) job.abort()
 	server.stop(true)

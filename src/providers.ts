@@ -1,0 +1,13 @@
+export const clouds = ["Codex", "Grok", "Claude"] as const
+export type Cloud = (typeof clouds)[number]
+
+export const isCloud = function (model: string): model is Cloud {
+	return clouds.some((provider) => provider === model)
+}
+
+export const destination = function (model: string) {
+	if (model === "Codex") return "Codex (OpenAI, online)"
+	if (model === "Grok") return "Grok (xAI, online)"
+	if (model === "Claude") return "Claude (Anthropic, online)"
+	return model + " in Ollama on this computer"
+}

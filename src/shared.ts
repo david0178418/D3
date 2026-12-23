@@ -1,3 +1,4 @@
+import { clouds, isCloud } from "./providers"
 import { z } from "zod"
 import { pathSchema, fieldsSchema, matches, programSchema, referenceSchema, rowSchema } from "./applications"
 import type { Life, Policy } from "./lifecycle"
@@ -208,8 +209,16 @@ const request = z.discriminatedUnion("via", [
 		via: z.literal("ollama"),
 		historyThrough,
 		temporary: z.boolean().optional(),
-		model: label,
+		model: label.refine((model) => !isCloud(model)),
 		permission: z.enum(["once", "remember", "granted"]),
+	}),
+	z.object({
+		via: z.literal("cloud"),
+		providerSession: z.uuid(),
+		historyThrough,
+		temporary: z.boolean().optional(),
+		model: z.enum(clouds),
+		permission: z.literal("once"),
 	}),
 ])
 const expected = z.object({ id, version })
@@ -217,6 +226,7 @@ const existingChat = z.strictObject({ chat: id, version })
 export const actionSchema = z.discriminatedUnion("op", [
 	z.strictObject({
 		op: z.literal("askSide"),
+		providerSession: z.uuid().optional(),
 		task: id,
 		prompt,
 		model: label,
@@ -304,6 +314,7 @@ export const workspaceSchema = stateSchema.extend({
 	desktop: z.boolean(),
 	background: z.boolean().optional(),
 	models: z.array(z.string()),
+	providerSession: z.uuid(),
 	sandbox: z.string(),
 })
 export type Workspace = z.infer<typeof workspaceSchema>
