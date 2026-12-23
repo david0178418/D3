@@ -18,12 +18,35 @@ export const ModelOptions = function ({ models }: { models: string[] }) {
 	)
 }
 
-type Method = "browser" | "device" | "key"
+const setup = {
+	Codex: {
+		description: "Uses the installed Codex CLI. If missing, setup runs OpenAI’s installer for your desktop account.",
+		browser: "Sign in with ChatGPT",
+		key: "OpenAI API key",
+		placeholder: "OpenAI API key",
+	},
+	Grok: {
+		description: "Requires a paid Grok Build plan or a Cursor API key. Browser sign-in creates a personal key for CLI and agent access. Revoke it in your provider dashboard.",
+		browser: "Sign in to Grok Build",
+		key: "Cursor API key",
+		placeholder: "Cursor key with cli:session access",
+	},
+	Claude: {
+		description: "D3 runs Claude Code and uses Anthropic’s installer if needed. Choose your Claude plan to use subscription limits. Console and API key usage are billed separately. Console sign-in requires permission to create an API key.",
+		browser: "Sign in with a Claude subscription",
+		key: "Anthropic API key · API billing",
+		placeholder: "Anthropic API key",
+	},
+}
+
+type Method = "browser" | "device" | "console" | "key"
 type Setup = Pick<Panel, "w"> & { reload: () => Promise<void> }
 
 const Provider = function ({ provider, w, reload }: Setup & { provider: Cloud }) {
 	const connected = w.models.includes(provider)
-	const codex = provider === "Codex"
+	const info = setup[provider]
+	const stale = provider === "Claude" && !connected && w.claudeProfile
+	const disconnect = connected || stale
 	const [method, setMethod] = useState<Method>("browser")
 	const [pending, setPending] = useState(false)
 	const [error, setError] = useState("")
@@ -32,7 +55,7 @@ const Provider = function ({ provider, w, reload }: Setup & { provider: Cloud })
 	useEffect(() => () => running.current?.abort(), [])
 	const connect = async function () {
 		if (running.current) return
-		const apiKey = !connected && method === "key" ? key.current?.value.trim() : undefined
+		const apiKey = !disconnect && method === "key" ? key.current?.value.trim() : undefined
 		if (key.current) key.current.value = ""
 		const controller = new AbortController()
 		running.current = controller
@@ -41,7 +64,7 @@ const Provider = function ({ provider, w, reload }: Setup & { provider: Cloud })
 		try {
 			await call(
 				"/provider",
-				connected ? { provider, action: "logout" } : { provider, action: "login", method, apiKey },
+				disconnect ? { provider, action: "logout" } : { provider, action: "login", method, apiKey },
 				AbortSignal.any([controller.signal, AbortSignal.timeout(610000)]),
 			)
 		} catch (e) {
@@ -57,35 +80,36 @@ const Provider = function ({ provider, w, reload }: Setup & { provider: Cloud })
 		<div className="stack">
 			<div className="row">
 				<b className="grow">{destination(provider)}</b>
-				<span>{connected ? "Signed in" : pending ? "Signing in…" : "Signed out"}</span>
+				<span>{connected ? "Connected" : stale ? "Unavailable" : pending ? "Signing in…" : "Signed out"}</span>
 			</div>
-			{w.desktop && !connected && (
+			{provider === "Claude" && connected && w.claudeBilling && <small>{w.claudeBilling}</small>}
+			{stale && <small>Claude Code couldn’t verify this connection. Sign out on the desktop before reconnecting.</small>}
+			{w.desktop && !disconnect && (
 				<>
-					<small>{codex
-						? "Uses the installed Codex CLI. If missing, setup runs OpenAI’s installer for your desktop account."
-						: "Requires a paid Grok Build plan or a Cursor API key. Browser sign-in creates a personal key for CLI and agent access. Revoke it in your provider dashboard."}</small>
+					<small>{info.description}</small>
 					<select disabled={pending} value={method} onChange={(e) => {
 						const choice = e.target.value
-						if (choice === "browser" || choice === "device" || choice === "key") setMethod(choice)
+						if (choice === "browser" || choice === "device" || choice === "key" || choice === "console") setMethod(choice)
 						setError("")
 					}}>
-						<option value="browser">{codex ? "Sign in with ChatGPT" : "Sign in to Grok Build"}</option>
-						{codex && <option value="device">Use a ChatGPT device code</option>}
-						<option value="key">{codex ? "OpenAI" : "Cursor"} API key</option>
+						<option value="browser">{info.browser}</option>
+						{provider === "Claude" && <option value="console">Anthropic Console · API billing</option>}
+						{provider === "Codex" && <option value="device">Use a ChatGPT device code</option>}
+						<option value="key">{info.key}</option>
 					</select>
 					{method === "key" && !pending && (
-						<input type="password" ref={key} autoComplete="off" placeholder={codex ? "OpenAI API key" : "Cursor key with cli:session access"} />
+						<input type="password" ref={key} autoComplete="off" placeholder={info.placeholder} />
 					)}
-					{pending && method === "browser" && <p>Finish sign-in in your desktop browser. Stay here until it completes.</p>}
+					{pending && (method === "browser" || method === "console") && <p>Finish sign-in in your desktop browser. Stay here until it completes.</p>}
 					{pending && method === "device" && (w.deviceCode
 						? <p>Open <b>https://auth.openai.com/codex/device</b> and enter <b>{w.deviceCode}</b>. Never share this code.</p>
 						: <p>Getting a device code…</p>)}
 				</>
 			)}
 			{w.desktop && <div className="row">
-				{pending && !connected
+				{pending && !disconnect
 					? <button onClick={() => running.current?.abort()}>Cancel</button>
-					: <button disabled={pending} onClick={connect}>{connected ? "Sign out" : method === "key" ? "Connect key" : "Sign in"}</button>}
+					: <button disabled={pending} onClick={connect}>{disconnect ? "Sign out" : method === "key" ? "Connect key" : "Sign in"}</button>}
 			</div>}
 			{error && <p className="danger">{error}</p>}
 		</div>
