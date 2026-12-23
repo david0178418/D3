@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, Menu, nativeImage, session, Tray } from "electron"
+import { app, BrowserWindow, dialog, Menu, nativeImage, session, shell, Tray } from "electron"
 import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import { mkdirSync } from "node:fs"
@@ -70,9 +70,11 @@ const start = function () {
 			if (event.isMainFrame || !frames.has(event.url) || event.initiator !== window.webContents.mainFrame)
 				event.preventDefault()
 		})
-		window.webContents.setWindowOpenHandler(({ url }) =>
-			url === new URL("/notices.txt", address).href ? { action: "allow" } : { action: "deny" },
-		)
+		window.webContents.setWindowOpenHandler(({ url }) => {
+			if (url === "https://chatgpt.com/settings/usage")
+				void shell.openExternal(url).catch(() => dialog.showErrorBox("D3", "Open ChatGPT settings in your browser to manage usage."))
+			return url === new URL("/notices.txt", address).href ? { action: "allow" } : { action: "deny" }
+		})
 		const show = function () {
 			if (closing) return
 			if (window.isMinimized()) window.restore()

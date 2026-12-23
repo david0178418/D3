@@ -5,7 +5,7 @@ import { stripVTControlCharacters } from "node:util"
 import { executable, type CLI } from "./provider-install"
 
 export type OnDeviceCode = (code: string) => void
-export const providerHome = function (provider: CLI) {
+export const providerHome = function (provider: CLI | "ChatGPT") {
 	return resolve(process.env.D3_HOME ?? join(homedir(), ".local/share/d3"), "providers", provider)
 }
 

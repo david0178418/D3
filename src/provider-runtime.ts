@@ -1,3 +1,6 @@
+import { ChatGPTAuthError, signOut } from "./chatgpt-auth"
+import { chatgptInfer, chatgptStatus, clearModels } from "./chatgpt"
+import { ChatGPTError } from "./chatgpt-responses"
 import { existsSync } from "node:fs"
 import { mkdir, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
@@ -13,6 +16,7 @@ const marker = join(home, "connected")
 
 export const available = function () {
 	return clouds.filter((provider) => {
+		if (provider === "ChatGPT") return Boolean(chatgptStatus(false).selected)
 		if (provider === "Claude") return Boolean(claudeStatus().claudeBilling)
 		return provider === "Grok" ? grokConnected() : existsSync(marker)
 	})
@@ -30,6 +34,10 @@ export const logout = async function (provider: Cloud) {
 	try {
 		for (const [controller, current] of active) {
 			if (provider === current) controller.abort()
+		}
+		if (provider === "ChatGPT") {
+			clearModels()
+			return await signOut()
 		}
 		if (provider === "Claude") return await claudeLogout()
 		if (provider === "Grok") return await grokLogout()
@@ -62,7 +70,7 @@ const signIn = async function (
 }
 
 export const login = async function (
-	provider: Cloud,
+	provider: Exclude<Cloud, "ChatGPT">,
 	signal: AbortSignal,
 	method = "browser",
 	apiKey?: string,
@@ -113,12 +121,14 @@ export const infer = async function (
 		const instructions = system + "\nDo not use tools. Return only JSON matching this schema. No Markdown.\n" +
 			JSON.stringify(format)
 		const lifetime = AbortSignal.any([signal, controller.signal])
+		if (provider === "ChatGPT") return await chatgptInfer(instructions, content, lifetime)
 		if (provider === "Grok") return await grokInfer(instructions, content, lifetime)
 		const output = provider === "Claude"
 			? await claudeInfer(instructions, content, lifetime)
 			: await runCLI("Codex", codexArgs(instructions), lifetime, { input: content })
 		return JSON.parse(output)
-	} catch {
+	} catch (error) {
+		if (error instanceof ChatGPTError || error instanceof ChatGPTAuthError) throw error
 		throw Error(provider + " could not return a valid response. Retry or sign in again.")
 	} finally {
 		active.delete(controller)

@@ -23,7 +23,7 @@ for (const file of stylesAndFrame) await copyFile(`src/client/${file}`, `${outpu
 // the separate terms for icons derived from Feather.
 const notices = await Promise.all(
 	[...Object.keys(dependencies), "scheduler", "@statsig/js-client"].map(async (name) => {
-		const file = name === "@cursor/sdk" ? "LICENSE.md" : "LICENSE"
+		const file = name === "@cursor/sdk" || name === "jose" ? "LICENSE.md" : "LICENSE"
 		const text = await Bun.file(`node_modules/${name}/${file}`).text()
 		return `${name}\n\n${text}`
 	}),

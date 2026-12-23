@@ -1,3 +1,4 @@
+import { PlanUsage } from "./ChatGPT"
 import { destination, isCloud } from "../providers"
 import { ModelOptions, selectedModel } from "./Providers"
 import { useEffect, useRef, useState } from "react"
@@ -105,8 +106,9 @@ export const SidePanel = function ({ task, w, busy, send, side, add }: Props) {
 			input: sideInput(w.items, task, target, prompt),
 		})
 	}
+	const stale = review?.request.providerSession !== undefined && review.request.providerSession !== w.providerSession
 	const approve = async function () {
-		if (!review) return
+		if (!review || stale) return
 		const result = await send(review.request)
 		setReview(undefined)
 		if (result?.chat) {
@@ -244,6 +246,7 @@ export const SidePanel = function ({ task, w, busy, send, side, add }: Props) {
 						{prompt.length > 8000 && (
 							<small className="danger">Shorten the question to 8,000 characters.</small>
 						)}
+						<PlanUsage w={w} model={model} />
 						{w.models.length ? (
 							<div className="row controls">
 								<Bot />
@@ -262,8 +265,13 @@ export const SidePanel = function ({ task, w, busy, send, side, add }: Props) {
 			</div>
 			{review && (
 				<Modal title="Review side question" close={() => setReview(undefined)}>
+					{stale ? (
+						<p className="danger">The provider changed. Close and review again.</p>
+					) : (
+						<PlanUsage w={w} model={review.request.model} />
+					)}
 					<Preview review={review} />
-					<button className="primary" disabled={busy || settled || !!working} onClick={approve}>
+					<button className="primary" disabled={busy || settled || !!working || stale} onClick={approve}>
 						<ShieldCheck /> Allow once
 					</button>
 				</Modal>

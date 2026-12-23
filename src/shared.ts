@@ -314,6 +314,13 @@ export const workspaceSchema = stateSchema.extend({
 	desktop: z.boolean(),
 	background: z.boolean().optional(),
 	models: z.array(z.string()),
+	chatgpt: z.object({
+		account: z.string().optional(),
+		paused: z.boolean().optional(),
+		registrations: z.array(z.object({ clientId: z.string(), label: z.string() })),
+		models: z.array(z.object({ slug: z.string(), name: z.string() })),
+		selected: z.string().optional(),
+	}),
 	claudeBilling: z.string().optional(),
 	claudeProfile: z.boolean().optional(),
 	deviceCode: z.string().optional(),
