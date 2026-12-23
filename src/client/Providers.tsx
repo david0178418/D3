@@ -1,3 +1,4 @@
+import { ChatGPT } from "./ChatGPT"
 import { useEffect, useRef, useState } from "react"
 import { clouds, destination, isCloud, type Cloud } from "../providers"
 import { call, type Panel } from "./api"
@@ -42,7 +43,7 @@ const setup = {
 type Method = "browser" | "device" | "console" | "key"
 type Setup = Pick<Panel, "w"> & { reload: () => Promise<void> }
 
-const Provider = function ({ provider, w, reload }: Setup & { provider: Cloud }) {
+const Provider = function ({ provider, w, reload }: Setup & { provider: Exclude<Cloud, "ChatGPT"> }) {
 	const connected = w.models.includes(provider)
 	const info = setup[provider]
 	const stale = provider === "Claude" && !connected && w.claudeProfile
@@ -125,7 +126,9 @@ export const Providers = function ({ w, reload }: Setup) {
 				<b>Ollama · Local</b>
 				<p>{local.join(", ") || "Start Ollama with a local model on your desktop."}</p>
 			</div>
-			{clouds.map((provider) => <Provider key={provider} provider={provider} w={w} reload={reload} />)}
+			{clouds.map((provider) => provider === "ChatGPT"
+				? <ChatGPT key={provider} w={w} reload={reload} />
+				: <Provider key={provider} provider={provider} w={w} reload={reload} />)}
 			<p className="muted">
 				{!w.desktop && "Manage sign-ins on the desktop. "}
 				All paired owner devices can use connected providers. Review each online request before sending.

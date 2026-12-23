@@ -1,3 +1,6 @@
+import { ChatGPTAuthError, onInvalidated } from "./chatgpt-auth"
+import { chatgptStatus, clearModels, connectChatGPT, onPlanLimit, refreshModels, selectModel } from "./chatgpt"
+import { ChatGPTError } from "./chatgpt-responses"
 import { clouds, isCloud, type Cloud } from "./providers"
 import { claudeStatus, refreshClaude } from "./claude"
 import { install } from "./provider-install"
@@ -68,17 +71,33 @@ const shutdown = new AbortController()
 let providerSession = crypto.randomUUID()
 const connecting = new Set<Cloud>()
 let deviceCode: string | undefined
+const providerChanged = function () {
+	providerSession = crypto.randomUUID()
+	revision = crypto.randomUUID()
+}
+onInvalidated(() => {
+	clearModels()
+	providerChanged()
+})
+onPlanLimit(providerChanged)
+const otherProviders = z.enum(clouds).exclude(["ChatGPT"])
 const providerAction = z.union([
+	z.strictObject({
+		provider: z.literal("ChatGPT"), action: z.literal("login"), method: z.literal("browser"),
+		clientId: z.string().min(1).max(512).optional(),
+	}),
+	z.strictObject({ provider: z.literal("ChatGPT"), action: z.literal("refresh") }),
+	z.strictObject({ provider: z.literal("ChatGPT"), action: z.literal("select"), model: z.string().min(1).max(200) }),
 	z.strictObject({ provider: z.enum(clouds), action: z.literal("logout") }),
 	z.strictObject({
-		provider: z.enum(clouds),
+		provider: otherProviders,
 		action: z.literal("login"),
 		method: z.literal("browser").default("browser"),
 	}),
 	z.strictObject({ provider: z.literal("Claude"), action: z.literal("login"), method: z.literal("console") }),
 	z.strictObject({ provider: z.literal("Codex"), action: z.literal("login"), method: z.literal("device") }),
 	z.strictObject({
-		provider: z.enum(clouds),
+		provider: otherProviders,
 		action: z.literal("login"),
 		method: z.literal("key"),
 		apiKey: z.string().trim().min(1).max(4096).regex(/^\S+$/),
@@ -86,10 +105,7 @@ const providerAction = z.union([
 ])
 let models = await localModels()
 const updateClaude = async function () {
-	if (!connecting.has("Claude") && await refreshClaude(shutdown.signal)) {
-		providerSession = crypto.randomUUID()
-		revision = crypto.randomUUID()
-	}
+	if (!connecting.has("Claude") && await refreshClaude(shutdown.signal)) providerChanged()
 }
 void updateClaude()
 const claudeTimer = setInterval(updateClaude, 300_000)
@@ -260,8 +276,14 @@ const api = async function (path: string, body: unknown, key: string, isLocal: b
 				await logout(provider)
 			} else {
 				const lifetime = AbortSignal.any([signal, shutdown.signal, AbortSignal.timeout(600_000)])
-				if (provider !== "Grok") {
-					await install(provider, lifetime).catch(() => {
+				if (request.provider === "ChatGPT") {
+					if (request.action === "select") selectModel(request.model)
+					else if (request.action === "refresh") await refreshModels(lifetime)
+					else return json(await connectChatGPT(request.clientId, lifetime))
+					return json({})
+				}
+				if (request.provider !== "Grok") {
+					await install(request.provider, lifetime).catch(() => {
 						throw new Denied("Could not install " + provider + ". Check your connection or install the official CLI and retry.")
 					})
 				} else if (request.method === "browser" &&
@@ -269,19 +291,20 @@ const api = async function (path: string, body: unknown, key: string, isLocal: b
 						(process.platform === "linux" && !Bun.which("xdg-open")))) {
 					throw new Denied("Grok Build needs a desktop browser. Open D3 locally or use a Cursor API key.")
 				}
-				await login(provider, lifetime, request.method, request.method === "key" ? request.apiKey : undefined, (code) => {
+				await login(request.provider, lifetime, request.method, request.method === "key" ? request.apiKey : undefined, (code) => {
 					deviceCode = code
 					revision = crypto.randomUUID()
 				})
 			}
 		} catch (error) {
 			if (error instanceof Denied) throw error
+			if (error instanceof ChatGPTError || error instanceof ChatGPTAuthError) throw new Denied(error.message)
+			if (provider === "ChatGPT") throw new Denied("Could not update ChatGPT. Check your connection and desktop storage.")
 			throw new Denied(provider + (action === "login" ? " sign-in did not finish. Try again." : " could not sign out."))
 		} finally {
 			if (provider === "Codex") deviceCode = undefined
 			connecting.delete(provider)
-			providerSession = crypto.randomUUID()
-			revision = crypto.randomUUID()
+			providerChanged()
 		}
 		return json({})
 	}
@@ -312,6 +335,7 @@ const api = async function (path: string, body: unknown, key: string, isLocal: b
 	if (path === "/workspace") {
 		if (z.object({ revision: z.string() }).safeParse(body).data?.revision === revision)
 			return new Response(null, { status: 204, headers: headers() })
+		const supportsPlan = z.object({ chatgptPlan: z.literal(true) }).safeParse(body).success
 		const supportsClaude = z.object({ claudeCode: z.literal(true) }).safeParse(body).success
 		const workspace: Workspace = {
 			...state,
@@ -320,11 +344,12 @@ const api = async function (path: string, body: unknown, key: string, isLocal: b
 			desktop,
 			background: desktop && electron,
 			providerSession,
+			chatgpt: chatgptStatus(desktop),
 			...(supportsClaude && claudeStatus()),
 			deviceCode: desktop ? deviceCode : undefined,
 			// Older clients label every model as local in their approval dialog.
 			models: z.object({ onlineProviders: z.literal(true) }).safeParse(body).success
-				? [...models, ...available().filter((name) => name !== "Claude" || supportsClaude)]
+				? [...models, ...available().filter((name) => (name !== "Claude" || supportsClaude) && (name !== "ChatGPT" || supportsPlan))]
 				: models,
 			sandbox,
 			shares: state.shares.map(({ codeHash, ...s }) => s),

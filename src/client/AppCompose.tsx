@@ -1,3 +1,4 @@
+import { PlanUsage } from "./ChatGPT"
 import { destination } from "../providers"
 import { Plus, ShieldCheck, X } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
@@ -52,16 +53,18 @@ const Access = function ({
 
 type Inputs = {
 	request: Build
-	items: Item[]
+	w: Workspace
 	inputs: Reference[]
 	change: (next: Reference[]) => void
 }
 
 const Suggestions = function ({
+	w,
 	items,
 	request,
 	add,
 }: {
+	w: Workspace
 	items: Item[]
 	request: Build
 	add: (item: Item) => void
@@ -117,6 +120,7 @@ const Suggestions = function ({
 						Send your prompt and only the checked titles, types and field names to {destination(model)}. No
 						records, code or edit permissions are included.
 					</p>
+					<PlanUsage w={w} model={model} />
 					<div className="app-catalog catalog-selection">
 						<label>
 							<input
@@ -167,7 +171,8 @@ const Suggestions = function ({
 	)
 }
 
-export const AppInputs = function ({ items, inputs, change, request }: Inputs) {
+export const AppInputs = function ({ w, inputs, change, request }: Inputs) {
+	const { items } = w
 	const [search, setSearch] = useState("")
 	const available = items.filter((item) => canBind(item) && !inputs.some((r) => r.id === item.id))
 	const matches = available.filter((item) =>
@@ -231,7 +236,8 @@ export const AppInputs = function ({ items, inputs, change, request }: Inputs) {
 						onChange={(e) => setSearch(e.target.value)}
 					/>
 					<Suggestions
-						key={JSON.stringify([request.prompt, request.model, search])}
+						key={JSON.stringify([request.prompt, request.model, w.providerSession, search])}
+						w={w}
 						items={matches}
 						request={request}
 						add={add}
@@ -273,6 +279,7 @@ export const AppReview = function ({ w, request, history, app, approve, busy }: 
 			<p>
 				Send this request to <b>{destination(request.model)}</b>.
 			</p>
+			<PlanUsage w={w} model={request.model} />
 			<div className="quote">{request.prompt}</div>
 			<HistoryPreview history={history} />
 			{history && <small>Details from this conversation can appear in the generated code or records.</small>}

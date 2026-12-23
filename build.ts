@@ -23,12 +23,13 @@ for (const file of stylesAndFrame) await copyFile(`src/client/${file}`, `${outpu
 // the separate terms for icons derived from Feather.
 const notices = await Promise.all(
 	[...Object.keys(dependencies), "scheduler", "@statsig/js-client"].map(async (name) => {
-		const file = name === "@cursor/sdk" ? "LICENSE.md" : "LICENSE"
+		const file = name === "@cursor/sdk" || name === "jose" ? "LICENSE.md" : "LICENSE"
 		const text = await Bun.file(`node_modules/${name}/${file}`).text()
 		return `${name}\n\n${text}`
 	}),
 )
-await Bun.write(`${output}/notices.txt`, notices.join("\n\n"))
+const project = await Promise.all(["LICENSE", "TRADEMARKS.md"].map((file) => Bun.file(file).text()))
+await Bun.write(`${output}/notices.txt`, [...project, ...notices].join("\n\n"))
 
 await Bun.build({
 	entrypoints: ["src/client/main.tsx", "src/client/frame.tsx"],

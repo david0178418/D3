@@ -1,3 +1,4 @@
+import { PlanUsage } from "./ChatGPT"
 import { destination, isCloud } from "../providers"
 import { ModelOptions, selectedModel } from "./Providers"
 import { useState, type ReactNode, type Ref } from "react"
@@ -216,7 +217,8 @@ export const Compose = function ({ w, send, source, app, data, task, busy, draft
 						if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) void ask()
 					}}
 				/>
-				{building && <AppInputs items={w.items} inputs={inputs} change={setInputs} request={request} />}
+				<PlanUsage w={w} model={selected} />
+				{building && <AppInputs w={w} inputs={inputs} change={setInputs} request={request} />}
 				{!appMode && images && (
 					<div className="row">
 						<img src={images[0]} /> A <img src={images[1]} /> B{" "}
@@ -348,6 +350,7 @@ export const Compose = function ({ w, send, source, app, data, task, busy, draft
 							<p>
 								Send this request{history && " with recent messages"} to <b>{destination(selected)}</b>.
 							</p>
+							<PlanUsage w={w} model={selected} />
 							<div className="quote">{prompt}</div>
 							<HistoryPreview history={history} />
 							{source && input && input.kind !== "compare" && (

@@ -148,7 +148,7 @@ const App = function () {
 	const load = async function () {
 		const id = ++seq.current
 		try {
-			const data = await call("/workspace", { revision: revision.current, onlineProviders: true, claudeCode: true })
+			const data = await call("/workspace", { revision: revision.current, onlineProviders: true, claudeCode: true, chatgptPlan: true })
 			if (id !== seq.current) return
 			if (data) {
 				const workspace = workspaceSchema.parse(data)

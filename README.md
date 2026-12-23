@@ -41,6 +41,7 @@ For a visual Windows check, inspect the portable file in Explorer, then launch i
 
 Open **Settings → Providers** on the desktop. Ollama stays local. For online use, choose a provider and sign in on the desktop. No manual CLI installation is required.
 
+- **ChatGPT** connects directly to [ChatGPT plan usage](https://developers.openai.com/siwc/token-sharing-open-source). Choose **Continue with ChatGPT**, select the intended account and workspace in your browser, allow plan usage and choose an available model in D3. This path needs no CLI or API key. Eligibility, workspace policy, shared allowances, app limits and permitted credits apply. D3 never switches to API billing or a different model on failure.
 - **Codex** uses the installed Codex CLI. If missing, D3 runs OpenAI’s installer for your desktop account, which can update your PATH. Sign in with ChatGPT in your browser, use the device code on another device, or enter an OpenAI API key. Use a current CLI. D3 keeps its own Codex profile separate from your terminal login.
 - **Claude** runs [Claude Code](https://code.claude.com/docs/en/setup) on the desktop. Setup uses Anthropic’s native installer if the CLI is missing. Choose **Claude subscription** to use plan limits and any extra usage enabled on your account. **Anthropic Console** (requires API key creation permission) and **Anthropic API key** use separate API billing. Complete browser sign-in on the desktop. D3 checks the CLI’s local authentication method before sending each request. A configured key does not prove that the provider will accept it. If the connection becomes unavailable, sign out and reconnect. D3 does not switch billing methods on failure.
 - **Grok Build** uses the bundled [Cursor SDK](https://cursor.com/docs/api/sdk/typescript) with its default model routing. Sign in with a paid plan or supply a Cursor API key with `cli:session` access. Browser sign-in creates a personal key with CLI and agent permissions that normally expires after 90 days. D3 uses local agents with no tools and an empty virtual filesystem. Existing Grok CLI logins do not transfer. Live sign-in and inference await verification.
@@ -48,6 +49,14 @@ Open **Settings → Providers** on the desktop. Ollama stays local. For online u
 Choose the provider in the composer. All paired owner devices can use connected accounts. Review each online request, including resource suggestions and side chats, before sending. Your provider’s data policies, account limits and charges apply. Only Ollama supports remembered task approvals.
 
 D3 keeps private provider profiles under `providers` in the workspace directory. These can include API keys, credentials and logs. Protect this directory and its backups. **Sign out** disconnects the profile and interrupts its requests. It does not erase provider-side history or revoke your API keys. Revoke keys in the provider dashboard. If a session expires, sign out and back in.
+
+### ChatGPT connection and privacy
+
+Only pair devices you use yourself. D3 sends OpenAI an opaque desktop identifier during authorization and stores the account label, registration, model choices and encrypted credentials locally. The encryption key stays in the desktop credential store. Linux requires an unlocked Secret Service keyring. Keep each desktop workspace and its provider profiles on one host.
+
+Choosing ChatGPT sends the approved prompt and reviewed context to OpenAI. Check guest replies and records for personal information before sending. D3 supplies the conversation context for each request, requests no tools and uses the streaming Responses API with server-side response storage disabled. This does not override OpenAI’s data policies. Your ChatGPT conversation history is unavailable to D3.
+
+Use **Manage usage** to check plan usage and credit permissions. If the app or plan limit is reached, requests pause across paired devices. After checking the limit, select a model on the desktop to resume. **Refresh models** updates the account’s available choices. **Sign out** attempts to revoke the renewable session and clears local tokens. D3 keeps registration details so you can reconnect to the same workspace. If revocation fails, disconnect D3 in ChatGPT settings. To switch accounts or workspaces, sign out first. Existing Codex profiles stay separate.
 
 ### Ollama
 
@@ -147,3 +156,9 @@ Independent records and patches to different fields can save together. If the sa
 Local data lives under `~/.local/share/d3` in SQLite and a separate attachment directory. Protect the desktop account and disk. Set `D3_HOME` to a dedicated private directory for another workspace or `D3_PORT` to change the loopback port. Run one host per workspace.
 
 This preview supports one owner with paired devices and scoped guests. Desktop and touch-sized Chromium sessions have been exercised on Linux using synthetic data and a local HTTPS proxy. Physical phones, off-network operation and installation on other operating systems remain unverified. There is no hosted relay or background service for a sleeping desktop.
+
+## License
+
+D3's source code and documentation are available under the [MIT License](LICENSE).
+The D3 name, trademarks, logos, application icons, branding and trade dress are
+reserved separately. See [D3 branding](TRADEMARKS.md).
