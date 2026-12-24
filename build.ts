@@ -11,6 +11,8 @@ if (process.env.GITHUB_REF_TYPE === "tag") {
 	}
 }
 
+if (process.argv.includes("--validate-tag")) process.exit(0)
+
 const assets = ["index.html", "manifest.webmanifest", "icon-192.png", "icon-512.png"]
 const stylesAndFrame = ["main.css", "frame.css", "frame.html"]
 const output = "dist/public"
@@ -67,7 +69,7 @@ if (process.argv.includes("--desktop") || process.argv.includes("--start")) {
 	await $`bun build --target node --format cjs --external electron src/desktop.ts --outfile dist/app/main.cjs`
 	// Include the relinkable program alongside the matching runtime notices.
 	await $`bun build --target bun src/server.ts --outfile dist/server.js`
-	const targets = process.platform === "win32" ? ["win"] : process.argv.includes("--windows") ? ["linux", "win"] : ["linux"]
+	const targets = process.platform === "win32" || process.argv.includes("--windows-only") ? ["win"] : process.argv.includes("--windows") ? ["linux", "win"] : ["linux"]
 	for (const platform of targets) {
 		const windows = platform === "win"
 		const host = windows ? "d3-host.exe" : "d3-host"
@@ -98,6 +100,8 @@ if (process.argv.includes("--desktop") || process.argv.includes("--start")) {
 			win: { target: "portable", icon: "public/icon-512.png", artifactName: "D3-windows-x64.exe" },
 		}
 		await Bun.write("dist/builder.json", JSON.stringify(config))
-		await $`electron-builder --config dist/builder.json ${windows ? "--win" : "--linux"} --x64 --publish never`
+		// Level 3 favors build speed. Revisit level 5 to save about 19 MB per Windows download.
+		const builder = $`electron-builder --config dist/builder.json ${windows ? "--win" : "--linux"} --x64 --publish never`
+		await (windows ? builder.env({ ...process.env, ELECTRON_BUILDER_COMPRESSION_LEVEL: "3" }) : builder)
 	}
 }

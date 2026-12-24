@@ -27,13 +27,13 @@ bun test
 bun start
 ```
 
-Run `bun run desktop` to build `dist/D3-linux-x64.AppImage`. Add `--windows` to also build `dist/D3-windows-x64.exe`. The first build downloads Electron and packaging tools. For a browser-only host, run `bun run host`, open the private URL printed to the terminal and stop with Ctrl+C. Never share that URL.
+Run `bun run desktop` to build `dist/D3-linux-x64.AppImage`. Add `--windows` to also build `dist/D3-windows-x64.exe`. Use `--windows-only` for just the Windows executable. The first build downloads Electron and packaging tools. For a browser-only host, run `bun run host`, open the private URL printed to the terminal and stop with Ctrl+C. Never share that URL.
 
 ## Desktop releases
 
 1. Set `version` in `package.json` to the next release number and merge the change through a reviewed PR. Use three decimal components from 0 through 65535 without leading zeros, matching Windows version fields.
 2. On the verified commit, create an annotated tag identical to that version. For example, for `0.1.0` run `git tag -a 0.1.0 -m "D3 0.1.0"` and `git push origin refs/tags/0.1.0`. A `v` prefix, suffix, or mismatched version fails the build. Branch and PR builds use the manifest version without requiring a tag.
-3. Check the GitHub Actions run. Linux builds both x64 packages with executable resource editing enabled. CI checks the running Electron version on each OS and checks the Windows launcher and extracted D3 executable for the product name, version and shell icon. It closes the window, checks background access, relaunches and quits. Only the tested files are published, after verifying the tag still points to the built commit.
+3. Check the GitHub Actions run. A tag reuses both packages from a successful `master` push for the same commit, waiting up to five minutes for an active build. If a verified pair is unavailable, CI builds both x64 packages in parallel on Linux with executable resource editing enabled. CI checks the running Electron version on each OS and checks the Windows launcher and extracted D3 executable for the product name, version and shell icon. It closes the window, checks background access, relaunches and quits. Only the tested files are published, after verifying the tag still points to the built commit.
 
 For a visual Windows check, inspect the portable file in Explorer, then launch it and check the window and taskbar icons. Close the window and check the D3 tray icon. Reopen D3, then use **Settings → Quit D3**.
 

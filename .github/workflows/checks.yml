@@ -11,7 +11,61 @@ permissions:
   contents: read
 
 jobs:
+  reuse:
+    if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run: ${{ steps.lookup.outputs.run }}
+      ids: ${{ steps.lookup.outputs.ids }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.1
+      - run: bun build.ts --validate-tag
+      - name: Find verified packages for this commit
+        id: lookup
+        continue-on-error: true # If lookup fails, build and verify both packages here.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Tags often arrive seconds after the master push. Give that build time to finish.
+          api="repos/$GITHUB_REPOSITORY/actions"
+          run=$(gh api "$api/workflows/checks.yml/runs?event=push&branch=master&head_sha=$GITHUB_SHA" --jq '.workflow_runs[0].id // empty')
+          [[ -n "$run" ]] || exit 0
+          for attempt in {1..30}; do
+            state=$(gh api "$api/runs/$run" --jq '.conclusion // "pending"')
+            [[ "$state" == pending ]] || break
+            sleep 10
+          done
+          [[ "$state" == success ]] || exit 0
+          ids=$(gh api "$api/runs/$run/artifacts" --jq '
+            [.artifacts[] | select(.expired == false and (.name == "desktop-linux" or .name == "desktop-windows"))]
+            | if (map(.name) | sort) == ["desktop-linux","desktop-windows"] then map(.id) | join(",") else empty end')
+          [[ -n "$ids" ]] || exit 0
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "ids=$ids" >> "$GITHUB_OUTPUT"
+
   packages:
+    needs: reuse
+    if: >-
+      !cancelled() && !github.event.deleted &&
+      (needs.reuse.result == 'skipped' || (needs.reuse.result == 'success' && !needs.reuse.outputs.run))
+    strategy:
+      matrix:
+        include:
+          - platform: linux
+            args: ''
+            file: D3-linux-x64.AppImage
+          - platform: windows
+            args: --windows-only
+            file: D3-windows-x64.exe
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -22,10 +76,13 @@ jobs:
         with:
           bun-version: 1.4.1
       - run: bun install --frozen-lockfile
-      - run: bun run check
-      - run: bun test
-      - run: bun run desktop --windows
+      - if: matrix.platform == 'linux'
+        run: |
+          bun run check
+          bun test
+      - run: bun run desktop ${{ matrix.args }}
       - name: Check extracted Linux package
+        if: matrix.platform == 'linux'
         run: |
           app="$PWD/dist/D3-linux-x64.AppImage"
           (cd "$RUNNER_TEMP" && "$app" --appimage-extract > /dev/null)
@@ -33,61 +90,69 @@ jobs:
           xvfb-run -a node --experimental-strip-types tests/desktop.ts "$RUNNER_TEMP/squashfs-root/AppRun" --no-sandbox
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: desktop
-          path: |
-            dist/D3-linux-x64.AppImage
-            dist/D3-windows-x64.exe
+          name: desktop-${{ matrix.platform }}
+          path: dist/${{ matrix.file }}
+          if-no-files-found: error
           compression-level: 0
           retention-days: 7
           overwrite: true
 
-  windows:
-    needs: packages
+  # The required branch check must fail even when a matrix job fails.
+  verify:
+    needs: [reuse, packages]
+    if: always() && !github.event.deleted && !needs.reuse.outputs.run
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
+      - if: needs.packages.result != 'success'
+        run: exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: node_modules
+          key: windows-bun-1.4.1-${{ hashFiles('bun.lock') }}
       - run: bun install --frozen-lockfile
       - run: bun test tests/domain.test.ts
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: desktop
+          name: desktop-windows
       - name: Check portable Windows package
         shell: pwsh
         run: |
           $env:D3_HOME = "$env:RUNNER_TEMP\workspace"
           node --experimental-strip-types tests/desktop.ts "$PWD\D3-windows-x64.exe"
 
-  verify:
-    if: always()
-    needs: [packages, windows]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Require both desktop checks
-        run: test "${{ needs.packages.result }}" = success && test "${{ needs.windows.result }}" = success
-
   release:
-    if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
-    needs: verify
+    needs: [reuse, verify]
+    if: >-
+      !cancelled() && github.event_name == 'push' && github.ref_type == 'tag' &&
+      needs.reuse.result == 'success' &&
+      (needs.reuse.outputs.run || needs.verify.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: desktop
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.reuse.outputs.run || github.run_id }}
+          artifact-ids: ${{ needs.reuse.outputs.ids }}
+          merge-multiple: true
       - name: Publish both packages
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
+          test -s D3-linux-x64.AppImage
+          test -s D3-windows-x64.exe
           ref=$(jq -rn --arg ref "$GITHUB_REF" '$ref | @uri')
           if [[ "$(gh api "repos/$GH_REPO/commits/$ref" --jq .sha)" != "$GITHUB_SHA" ]]; then
             echo "Tag no longer points at this build" >&2
