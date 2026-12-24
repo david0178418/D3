@@ -134,9 +134,9 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 		references: revising?.bindings ?? inputs,
 	}
 	const requestScope = JSON.stringify(request)
-	const approveApp = async function () {
+	const approveApp = async function (selectSkills: boolean) {
 		if (review !== requestScope) return
-		if (await send(request)) {
+		if (await send({ ...request, selectSkills })) {
 			setReview(undefined)
 			setPrompt("")
 		}

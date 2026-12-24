@@ -160,7 +160,16 @@ const launch = async function (job: Job) {
 			update((t) => t.activity.push(event))
 		}
 		if ("references" in job) {
-			const output = await generateApp({ ...job, signal: ctl.signal, activity })
+			const approved = providerSession
+			const output = await generateApp({
+				...job,
+				signal: ctl.signal,
+				activity,
+				checkApproval() {
+					if (isCloud(job.model) && approved !== providerSession)
+						throw new Denied("Provider sign-in or model changed. Review the request again.")
+				},
+			})
 			update((t, draft) => finishBuild(draft, t, job, output, Date.now()))
 		} else {
 			const output = await generate({ ...job, signal: ctl.signal, activity })

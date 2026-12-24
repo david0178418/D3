@@ -9,6 +9,7 @@ import type { Action, Application, DataResource, Item, State, Task } from "./sha
 type Build = Extract<Action, { op: "build" }>
 export type BuildJob = {
 	id: string
+	selectSkills?: boolean
 	model: string
 	prompt: string
 	history?: History
@@ -71,7 +72,7 @@ export const beginBuild = function (state: State, action: Build, now: number) {
 	task.status = "working"
 	task.updated = now
 	const target = app ? { id: app.id, version: app.history.length } : undefined
-	const job: BuildJob = { id: task.id, model, prompt, history, references, target, personalFor, ...context }
+	const job: BuildJob = { id: task.id, selectSkills: action.selectSkills, model, prompt, history, references, target, personalFor, ...context }
 	return { open: task.id, job }
 }
 

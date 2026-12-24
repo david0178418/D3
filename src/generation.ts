@@ -1,3 +1,4 @@
+import { choices, guidance } from "./skills"
 import type { catalog } from "./bindings"
 import { Script } from "node:vm"
 import { z } from "zod"
@@ -7,6 +8,8 @@ import { appOutputSchema, type AppContext, type Field, type Program } from "./ap
 
 type Request = {
 	prompt: string
+	selectSkills?: boolean
+	checkApproval: () => void
 	history?: History
 	model: string
 	signal: AbortSignal
@@ -62,18 +65,34 @@ const proposal = function (answer: unknown, existing?: Field[]) {
 	return { ...app, fields, records }
 }
 
+const selection = z.strictObject({ skills: z.array(z.string()) })
+const selectSkills = async function (input: Request) {
+	input.activity("Selecting optional app skills")
+	const response = await askModel(
+		input,
+		"program",
+		"Choose only relevant skills for the app request. Return JSON with skills, an array of exact names in priority order. Select multiple for combined requests or [] for no match.",
+		JSON.stringify({ request: input.prompt, choices }),
+		outputFormat(selection),
+	)
+	return selection.safeParse(response).data?.skills ?? []
+}
+
 export const generateApp = async function (input: Request) {
 	const { prompt, history, sources, previous } = input
 	const existing = previous?.fields ?? (input.personalFor ? sources[0]?.fields : undefined)
 	const access = sources.find((source) => source.name === "self")?.access
 	const readOnly = access === "read" ? " This view is read-only. Omit editing controls and all writes." : ""
-	const answer = await askModel(
-		input,
-		"program",
-		instructions + "\n" + (previous ? revise : existing ? personal : create) + readOnly,
-		JSON.stringify({ history, sources, previous, request: prompt }),
-		existing ? reviseFormat : createFormat,
-	)
+	const system = instructions + "\n" + (previous ? revise : existing ? personal : create) + readOnly
+	const content = JSON.stringify({ history, sources, previous, request: prompt })
+	const format = existing ? reviseFormat : createFormat
+	// Reserve Ollama's 6144 output tokens and framing overhead in the 16K window.
+	// Charge one token per UTF-8 byte conservatively, including the output schema.
+	const budget = 10_000 - Buffer.byteLength(system + content + JSON.stringify(format))
+	const names = input.selectSkills && choices.length && budget > 0 ? await selectSkills(input) : []
+	const extra = guidance(names, budget, !existing)
+	input.checkApproval()
+	const answer = await askModel(input, "program", system + extra, content, format)
 	const output = appOutputSchema.safeParse(proposal(answer, existing))
 	if (!output.success) throw Error(error)
 	try {

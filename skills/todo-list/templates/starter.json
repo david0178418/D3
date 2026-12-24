@@ -1,0 +1,18 @@
+{
+  "fields": [
+    {
+      "name": "task",
+      "type": "string"
+    },
+    {
+      "name": "done",
+      "type": "boolean"
+    }
+  ],
+  "rows": [],
+  "program": {
+    "html": "<h1>Tasks</h1><div><input id=\"newTask\" placeholder=\"New task\"><button id=\"addTask\">Add</button></div><p id=\"remaining\"></p><ul id=\"tasks\"></ul><output id=\"taskError\"></output>",
+    "css": "body{padding:1rem;background:#f4faf8}div,li{display:flex;gap:.6rem;align-items:center}input,button{padding:.6rem}ul{padding:0}li{padding:.6rem;background:white;margin:.3rem 0}span{flex:1;overflow-wrap:anywhere}:checked+span{text-decoration:line-through}output{color:#a32}",
+    "js": "const input=document.getElementById('newTask'), list=document.getElementById('tasks'), error=document.getElementById('taskError');\nasync function save(action){\n error.textContent='';\n try{await action();return true}catch(e){error.textContent=e.message;return false}\n}\ndocument.getElementById('addTask').addEventListener('click',async()=>{\n const task=input.value.trim();\n if(task && await save(()=>d3.insert('self',{task,done:false})) && input.value.trim()===task) input.value='';\n});\nd3.subscribe('self',rows=>{\n list.replaceChildren();\n document.getElementById('remaining').textContent=rows.length?rows.filter(r=>!r.values.done).length+' remaining':'Add your first task';\n rows.forEach(row=>{\n  const li=document.createElement('li'), box=document.createElement('input'), label=document.createElement('span'), del=document.createElement('button');\n  box.type='checkbox';box.checked=row.values.done;label.textContent=row.values.task;del.textContent='Delete';\n  box.addEventListener('change',async()=>{if(!await save(()=>d3.update('self',row.id,row.version,{done:box.checked}))) box.checked=row.values.done});\n  del.addEventListener('click',()=>save(()=>d3.remove('self',row.id,row.version)));\n  li.append(box,label,del);list.append(li);\n });\n});"
+  }
+}
