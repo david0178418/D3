@@ -3,7 +3,9 @@ import { randomBytes } from "node:crypto"
 import { beginBuild, manageApp, type BuildJob } from "./app-domain"
 import { Denied, sourceRows } from "./bindings"
 import { reviewedHistory, type History } from "./conversation"
-import { currentGrant, guestFrames, reviewGrant } from "./grants"
+import { endShare, grantResource } from "./resource-host"
+import { forgetViews } from "./replica"
+import { directFrame, currentGrant, guestFrames, reviewGrant } from "./grants"
 import { indexView } from "./records"
 import { askSide, manageSide, type SideJob } from "./side-chat"
 import { digest } from "./storage"
@@ -46,9 +48,14 @@ export const maintain = function (state: State, now: number, policy?: Policy) {
 	for (const item of state.items) {
 		if (item.kind === "task" && item.status !== "working") delete item.buildingWith
 	}
-	state.shares = state.shares.filter(
-		(s) => s.expires > now && (s.mode !== "application" || currentGrant(state.items, s)),
-	)
+	forgetViews(state)
+	state.shares = state.shares.filter(s => {
+		if (s.expires <= now) {
+			endShare(state, s, "expired")
+			return false
+		}
+		return s.mode !== "application" || currentGrant(state.items, s)
+	})
 	state.devices = state.devices.filter((d) => d.state === "active" || d.expires > now)
 	const count = state.items.length
 	const review = refresh(subjects(state, now), now, policy)
@@ -256,6 +263,7 @@ export const sharedView = function (state: State, share: Share): Guest {
 	const item = requireItem(state, share.item)
 	const { mode, expires, version, snapshot } = share
 	const base = { mode, expires, version, stale: false }
+	if (mode === "resource") return { ...base, title: item.title, frames: [directFrame(state.items, share)] }
 	if (mode === "application") {
 		if (item.kind !== "application") throw new Denied("Application unavailable.")
 		return { ...base, title: item.title, frames: guestFrames(state.items, item, share) }
@@ -294,7 +302,11 @@ const createShare = function (state: State, a: Extract<Action, { op: "share" }>,
 		expires: now + a.hours * 3600000,
 		codeHash: digest(code),
 	}
-	if (mode === "application") {
+	if (mode === "resource") {
+		share.recipient = a.recipient
+		share.access = a.access
+		grantResource(state, share)
+	} else if (mode === "application") {
 		if (item.kind !== "application" || version !== item.history.length || !a.recipient || !a.permissions)
 			throw new Denied("Review the current application, recipient and permissions.")
 		share.recipient = a.recipient
@@ -347,6 +359,7 @@ export const change = function (
 		}
 		case "build":
 			return beginBuild(state, a, now)
+		case "preferView":
 		case "restore":
 		case "unbind":
 		case "review":
@@ -418,6 +431,7 @@ export const change = function (
 				case "delete":
 					if (a.revision !== revision || subject.running || all.some((s) => s.requires.includes(a.id)))
 						throw new Denied("Stop work and remove dependent tasks or views first.")
+					for (const share of state.shares) if (share.item === item.id) endShare(state, share, "deleted")
 					state.items = state.items.filter((i) => i.id !== item.id)
 					state.shares = state.shares.filter((s) => !covers(state.items, s, a.id))
 					break
@@ -434,7 +448,21 @@ export const change = function (
 			break
 		case "share":
 			return createShare(state, a, now, base)
+		case "receive":
+		case "sync":
+		case "resolveSync":
+			throw new Denied("Connect to the owner first.")
+		case "dismissNotice":
+			state.notices = state.notices?.filter(n => n.id !== a.id)
+			break
+		case "downgrade": {
+			const share = state.shares.find(s => s.id === a.id && s.mode === "resource")
+			if (!share) throw new Denied("This resource link is unavailable.")
+			share.access = "read"
+			break
+		}
 		case "revoke":
+			for (const share of state.shares) if (share.id === a.id) endShare(state, share, "revoked")
 			state.shares = state.shares.filter((s) => s.id !== a.id)
 			break
 		case "invite": {

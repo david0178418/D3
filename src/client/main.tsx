@@ -37,6 +37,8 @@ import { records } from "../bindings"
 import { section } from "../lifecycle"
 import { AuthError, call, date, params } from "./api"
 import { Compose, Examples } from "./Compose"
+import { RecordPrompt } from "./RecordPrompt"
+import { ReceiveResource } from "./ResourceSharing"
 import { Work } from "./Work"
 import { GuestPage } from "./Sharing"
 import { Settings } from "./Settings"
@@ -112,10 +114,16 @@ const iconFor = function (items: Item[], item: Item) {
 }
 const searchable = function (item: Item, items: Item[]) {
 	if (item.kind === "data") return (item.title + " " + JSON.stringify(records(item))).toLowerCase()
+	const views = items.filter((i) => i.kind === "application" && i.personalFor === item.id)
+	const titles = [item.title, ...views.map((i) => i.title)].join(" ")
+	if (item.kind === "application") {
+		const data = items.find((i) => i.id === item.data)
+		if (data?.kind === "data") return (titles + " " + JSON.stringify(records(data))).toLowerCase()
+	}
 	const r = resolveResource(items, item)
 	const data =
 		item.kind === "task" ? item.messages.map((m) => m.text) : r?.history.filter((v) => v.kind !== "compare")
-	return [item.title, JSON.stringify(data), r?.choice?.note].join(" ").toLowerCase()
+	return [titles, JSON.stringify(data), r?.choice?.note].join(" ").toLowerCase()
 }
 
 const matchingChat = function (item: Item, query: string) {
@@ -222,17 +230,21 @@ const App = function () {
 				<h2>{offline ? "Desktop unreachable. Reconnecting…" : "Opening your workspace…"}</h2>
 			</div>
 		)
+	const attached = new Set(
+		w.items.flatMap((i) => (i.kind === "application" && !i.personalFor ? [i.data] : [])),
+	)
 	const items = w.items
+		.filter((i) => !(i.kind === "application" && i.personalFor) && !(i.kind === "data" && attached.has(i.id)))
 		.filter((i) => i.kind !== "resource" || !i.temporary)
 		.sort((a, b) => Number(pending(w.items, b)) - Number(pending(w.items, a)) || b.updated - a.updated)
-	const item = items.find((i) => i.id === selected)
+	const item = w.items.find((i) => i.id === selected && !(i.kind === "resource" && i.temporary))
 	const active = items.filter((i) => section(i.life, now) === "active")
 	const pins = active.filter((i) => i.life.pinned)
 	const query = search.toLowerCase()
 	const chatMatches = new Map<string, string>()
 	const visible = items.filter((i) => {
 		if (search) {
-			if (searchable(i, items).includes(query)) return true
+			if (searchable(i, w.items).includes(query)) return true
 			const match = matchingChat(i, query)
 			if (match) chatMatches.set(i.id, match.id)
 			return !!match
@@ -264,26 +276,37 @@ const App = function () {
 										: i.fixed
 											? "Snapshot"
 											: "Resource"
+					const data = i.kind === "application" && w.items.find((d) => d.id === i.data)
+					const copy = data && data.kind === "data" && data.replica
+					const description =
+						match ? "Side chat" : status === "active" ? (i.kind === "task" ? "Task" : info) : status
+					const access = copy && (copy.access === "read" ? "View only" : "Shared")
+					const sync = copy && (copy.error ? "Sync paused" : copy.online ? access : "Offline")
 					return (
-						<button key={i.id} onClick={() => open(i.id, "Today", match)}>
-							<span className={"tile " + i.kind}>
-								<Icon />
-							</span>
-							<span className="grow">
-								<b>{i.title}</b>
-								<small>
-									{match ? "Side chat" : status === "active" ? (i.kind === "task" ? "Task" : info) : status} ·{" "}
-									{date(status === "snoozed" ? i.life.snoozeUntil : i.updated)}
-								</small>
-							</span>
-							{i.life.pinned && <Pin />}
-							{waiting ? (
-								<span className="tag">{i.kind === "task" && i.proposal ? "Review" : "Choose"}</span>
-							) : (
-								i.kind === "task" && <small>{info}</small>
+						<div key={i.id} className="library-entry">
+							<button className="grow" onClick={() => open(i.id, "Today", match)}>
+								<span className={"tile " + i.kind}>
+									<Icon />
+								</span>
+								<span className="grow">
+									<b>{i.title}</b>
+									<small>
+										{sync || description} · {copy && copy.pending.length > 0 && `${copy.pending.length} pending · `}
+										{date(status === "snoozed" ? i.life.snoozeUntil : i.updated)}
+									</small>
+								</span>
+								{i.life.pinned && <Pin />}
+								{waiting ? (
+									<span className="tag">{i.kind === "task" && i.proposal ? "Review" : "Choose"}</span>
+								) : (
+									i.kind === "task" && <small>{info}</small>
+								)}
+								<ChevronRight />
+							</button>
+							{(i.kind === "application" || (i.kind === "resource" && latest(i).kind !== "compare")) && (
+								<RecordPrompt item={i} w={w} reload={load} />
 							)}
-							<ChevronRight />
-						</button>
+						</div>
 					)
 				})}
 			</div>
@@ -369,6 +392,21 @@ const App = function () {
 						<X />
 					</button>
 				)}
+				{w.notices?.map((n) => (
+					<div key={n.id} className="card row resource-notice">
+						<span className="grow">
+							<b>{n.title}</b> ·{" "}
+							{n.reason === "deleted"
+								? "The owner deleted this resource"
+								: n.reason === "expired"
+									? "The invitation expired"
+									: "The owner revoked access"}
+							. D3 removed the shared copy, personal views and pending edits. Conversations, independent work
+							and copies outside D3 remain. Data sent to providers cannot be recalled.
+						</span>
+						<button onClick={() => send({ op: "dismissNotice", id: n.id })}>Dismiss</button>
+					</div>
+				))}
 				{item ? (
 					<Work key={item.id} item={item} initialChat={initialChat} {...props} />
 				) : tab === "Settings" ? (
@@ -383,6 +421,7 @@ const App = function () {
 							</small>
 							<h1>{search ? "Search results" : dashboard ? "Your workspace" : tab}</h1>
 						</div>
+						{tab === "Resources" && <ReceiveResource {...props} />}
 						{(dashboard || tab === "New task") && <Compose {...props} />}
 						{dashboard && pins.length > 0 && (
 							<section>

@@ -4,18 +4,32 @@ import type { AppContext, AppRow, Field, Reference, Values } from "./application
 export class Denied extends Error {}
 
 export const canBind = function (item: Item) {
-	return item.kind === "data" || item.kind === "application" || (item.kind === "resource" && !item.temporary)
+	if (item.kind === "data") return !item.replica
+	if (item.kind === "application") return !item.received && !item.personalFor
+	return item.kind === "resource" && !item.temporary
 }
 
 export const canEdit = function (item: Item) {
 	return (
-		item.kind === "data" ||
+		(item.kind === "data" && (!item.replica || item.replica.access === "edit")) ||
 		(item.kind === "resource" &&
 			!item.fixed &&
 			!item.temporary &&
 			!item.choice &&
 			latest(item).kind !== "compare")
 	)
+}
+
+// Only library roots can authorize a personal view or a record request.
+// Never follow another binding, a live alias or a transient conversation reply.
+export const resourceSource = function (items: Item[], rootId: string): DataResource | Resource {
+	const root = items.find((item) => item.id === rootId)
+	if (root?.kind === "resource" && !root.temporary && latest(root).kind !== "compare") return root
+	if (root?.kind === "application" && !root.personalFor) {
+		const source = items.find((item) => item.id === root.data)
+		if (source?.kind === "data" && !!source.replica === !!root.received) return source
+	}
+	throw new Denied("Choose an available saved resource.")
 }
 
 // Version one holds the initial records. Subsequent versions store only
@@ -25,6 +39,17 @@ export const records = function (data: DataResource, version = data.history.leng
 	for (const change of data.history.slice(0, version)) {
 		if (change.removed) rows.delete(change.removed)
 		for (const row of change.rows) rows.set(row.id, row)
+	}
+	if (data.replica && version === data.history.length) {
+		// Reestablish the owner's ordering after concurrent inserts, followed
+		// by any new rows that still have local-only IDs.
+		const ordered: AppRow[] = []
+		for (const { id } of data.replica.versions) {
+			const row = rows.get(id)
+			if (row) ordered.push(row)
+			rows.delete(id)
+		}
+		return [...ordered, ...rows.values()]
 	}
 	return Array.from(rows.values())
 }

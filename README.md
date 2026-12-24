@@ -90,9 +90,24 @@ Close the panel to leave a chat running. Return through **Side chat** or search 
 
 Choose **Build app** in the composer. Try “Make an editable to-do list. Start with Call Sam and Water plants. Add a new task from a text box and button. Give each task a checkbox that toggles completion and a Delete button.” Use **Review request** to inspect the prompt, model and inputs. Building or revising inside a task includes the same recent conversation text as **Ask**. Details can appear in the generated code or records. **Allow once** starts generation with the selected provider. **Stop** cancels a running request. Generation can take several minutes on CPU.
 
-D3 creates two entries in **Resources**. The application contains the interface and its code history. Its data resource holds the typed records and their own history. You can open either independently, even with Ollama stopped. Open the application, make an edit, then use **View records** to check the saved values. To change the interface, use **Revise app**. Review the proposed version with saving disabled and inspect its code before applying it. **Code versions** can restore an earlier presentation with the current data and current permissions. Revisions keep the same field names and types. To change the data design, build a new application.
+D3 shows one entry in **Resources**. Its views share the same records. **Manage records** lets you edit without running a model. Open the default view and choose **Record history** to see saved values and earlier versions. To change the interface, use **Revise app**. Review the proposed version with saving disabled and inspect its code before applying it. **Code versions** can restore an earlier presentation with the current data and current permissions. Revisions keep the same field names and types. To change the data design, build a new application.
 
 Generated programs can make mistakes. D3 checks structure, syntax, field types and permissions. Try a new program with sample data before giving it write access to important records. A failed view can be closed, reopened or revised. Use D3 desktop or a recent Chromium browser with the `Connection-Allowlist` policy available. Preserve that response header through any proxy. If the isolation check fails, D3 disables generated views and keeps built-in tools available.
+
+### Personal views and record requests
+
+Open a saved list, chart, document or generated application. Choose **New view**, describe a layout and review the request. For example, ask for a board grouped by category that includes completed tasks. Your selected provider receives the current records and fields, including any rows hidden by the default view. New views have no access to other connected resources. D3 saves the view in your workspace. Use the view picker to switch layouts, **Make preferred** to choose which opens first and **Revise view** to change one layout. Revisions keep the original data structure.
+
+In **Resources**, choose **Ask records** beside an entry without opening a view. **Query** cannot save edits. **Edit** proposes specific updates, additions or removals. Review the inputs and choose **Allow once**, then check the selected records before applying. Cancel before approval to send nothing. Unapplied proposals expire after 15 minutes or when the host restarts. Once saved, retries use those exact changes and never repeat the model request.
+
+### Share one resource
+
+1. Use the [private network setup](#connect-a-phone-or-guest). Open the resource, choose **Share resource**, enter a recipient and choose **View** or **Edit**. Send each recipient a separate link and code through separate channels.
+2. Review the default view's code and **all** records before sharing. The invitation includes filtered records, future edits and future versions of the default view. Other resources, histories, credentials and conversations stay private. Check for details copied into code. Only share with trusted people who may save copies or use external providers.
+3. A guest opens the link in a supported Chromium browser and enters the code. Guests use only the predefined view, without model access. To use a separate D3 workspace, open **Resources → Open shared resource** on the recipient's desktop and enter the link and code. Only use invitations from trusted hosts. The desktop stores the invitation privately to reconnect.
+4. Either access level allows personal views and queries in the recipient's D3 with that workspace's own provider approvals. **Edit** also allows changes to the original records. Neither level permits changing fields, replacing the owner's layout or issuing invitations. A view that uses unshared inputs can be incomplete.
+5. The recipient desktop keeps a working copy and saves pending edits locally across restarts. The owner must be reachable for updates. D3 rechecks access before delivery. It merges independent fields. For conflicting fields, compare the values and choose **Keep latest** or **Apply my change**. A deleted record stays deleted. If the owner declines an edit, review it before retrying or discarding it.
+6. In **Settings → Shared links**, **Change to View** blocks queued writes and retains the readable copy. **Revoke** ends access. When the owner confirms revocation, expiry or deletion, the recipient's D3 removes the copy, its pending edits and its personal views. Connection failures preserve the copy. Conversations and separate outputs remain. D3 cannot recall exports, outside copies or information already sent to providers.
 
 ### Use saved resources together
 
@@ -104,7 +119,7 @@ Generated programs can make mistakes. D3 checks structure, syntax, field types a
 
 ### Share a generated application
 
-1. Use the [private network setup](#connect-a-phone-or-guest) and keep the desktop online. Open the application and choose **Share**. Enter a private recipient label and an expiry. Create a separate invitation for each person.
+1. Use the [private network setup](#connect-a-phone-or-guest) and keep the desktop online. Open the default application view and choose **Share application**. Enter a private recipient label and an expiry. Create a separate invitation for each person.
 2. All resources start private, including the application's own records (`self`). Choose **View records** or **View and edit records** for each dataset. **Share view** sends an embedded application's current code. Select its data separately. Every enclosing view must also allow access. Missing sources are listed in the preview and can prevent a program from running.
 3. Inspect **Review code** and the records in the guest preview. Code may itself contain information from the original prompt or data. Editing allows the application to add, change and delete original records. Guests can also submit those permitted operations directly. No invitation grants owner access, reuse or resharing permissions.
 4. Choose **Create link and code**. Send the link and code separately. On another device, open the link in a supported Chromium browser and enter the code. Repeat with a different invitation in a separate browser profile to compare access. Editing one authorized record updates the other open views without a model call.
@@ -149,15 +164,15 @@ From the desktop, use **Settings → Owner devices**. Open the five-minute invit
 
 Guests need the private network, a browser, the link and a separate access code. Anyone with both has the stated access until expiry or revocation. Use one invitation per recipient. D3 verifies possession of both secrets. It does not check the recipient’s identity. Review the exact content before sharing. Decisions apply once to the displayed version. Live lists allow viewing or individual edits. Tool copies contain example or empty data. Conversation snapshots include only selected message text. **Settings → Shared links** revokes access. Downloaded copies remain with their recipients.
 
-The desktop must stay awake and connected. Generated views use long polling for authorized inputs. Keep the proxy timeout above 10 seconds. Each commit wakes waiting clients. After interruption, the desktop checks access again and returns current records. Owner workspace and invitation metadata refresh separately.
+For browser guests and paired devices, the desktop must stay awake and connected. Generated views use long polling for authorized inputs. Keep the proxy timeout above 10 seconds. Each commit wakes waiting clients. After interruption, the desktop checks access again and returns current records. Owner workspace and invitation metadata refresh separately.
 
-Independent records and patches to different fields can save together. If the same field changes, compare the latest record with your proposed change and choose **Keep latest** or **Apply my change**. Deleted records cannot be overwritten. If a save loses its confirmation, D3 retries with the original operation ID. Use **Retry save** if confirmation still fails. Closing the view discards pending retries. Check the latest state before submitting a new change. There is no offline queue.
+Independent records and patches to different fields can save together. If the same field changes, compare the latest record with your proposed change and choose **Keep latest** or **Apply my change**. Deleted records cannot be overwritten. If a save loses its confirmation, D3 retries with the original operation ID. Use **Retry save** if confirmation still fails. Closing the view discards pending retries. Check the latest state before submitting a new change. Only a separate recipient D3 workspace queues saved edits while the owner is offline.
 
 ## Storage and current limits
 
 Local data lives under `~/.local/share/d3` in SQLite and a separate attachment directory. Protect the desktop account and disk. Set `D3_HOME` to a dedicated private directory for another workspace or `D3_PORT` to change the loopback port. Run one host per workspace.
 
-This preview supports one owner with paired devices and scoped guests. Desktop and touch-sized Chromium sessions have been exercised on Linux using synthetic data and a local HTTPS proxy. Physical phones, off-network operation and installation on other operating systems remain unverified. There is no hosted relay or background service for a sleeping desktop.
+Each workspace has one owner and can connect to other workspaces through resource invitations. Desktop and touch-sized Chromium sessions have been exercised on Linux using synthetic data and a local HTTPS proxy. Physical phones, off-network operation and installation on other operating systems remain unverified. There is no hosted relay or background service for a sleeping desktop.
 
 ## License
 

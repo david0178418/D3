@@ -1,10 +1,20 @@
+import { builtinProgram } from "./builtin-program"
 import type { AppInput, ViewPath } from "./applications"
-import { canEdit, currentProgram, Denied, sourceRows } from "./bindings"
+import { canEdit, currentProgram, Denied, sourceRows, resourceSource } from "./bindings"
 import type { Application, GuestFrame, Item, Permission, Share } from "./shared"
 
-type Scope = Pick<Share, "mode" | "item" | "permissions" | "views">
+type Scope = Pick<Share, "mode" | "item" | "permissions" | "views" | "access">
 
 export const currentGrant = function (items: Item[], scope: Scope) {
+	if (scope.mode === "resource") {
+		const item = items.find((i) => i.id === scope.item)
+		return (
+			!!scope.access &&
+			(item?.kind === "application"
+				? !item.received && !item.personalFor
+				: item?.kind === "resource" && !item.temporary)
+		)
+	}
 	return (
 		scope.mode === "application" &&
 		!!scope.permissions &&
@@ -19,6 +29,7 @@ export const currentGrant = function (items: Item[], scope: Scope) {
 // The owner selects a subset of the root application's capabilities. A nested
 // application cannot introduce a resource that the root did not already have.
 export const reviewGrant = function (items: Item[], app: Application, permissions: Permission[]) {
+	if (app.received || app.personalFor) throw new Denied("Only the original application can be shared.")
 	if (new Set(permissions.map((p) => p.id)).size !== permissions.length)
 		throw new Denied("Choose one permission per resource.")
 	const views = [{ id: app.id, version: app.history.length }]
@@ -42,6 +53,12 @@ export const reviewGrant = function (items: Item[], app: Application, permission
 export const resolvePath = function (items: Item[], path: ViewPath, scope?: Scope) {
 	if (scope && (!currentGrant(items, scope) || scope.item !== path[0]?.id))
 		throw new Denied("This application is outside the invitation.")
+	if (scope?.mode === "resource") {
+		const frame = directFrame(items, scope)
+		if (path.length !== 1 || path[0]?.version !== frame.path[0]?.version)
+			throw new Denied("This shared view changed. Reopen it.")
+		return [{ name: "self", writable: frame.editable.length > 0, source: resourceSource(items, scope.item) }]
+	}
 	const ancestors: Application[] = []
 	for (const { id, version } of path) {
 		const app = items.find((item) => item.id === id)
@@ -116,4 +133,24 @@ export const previewFrames = function (items: Item[], app: Application, permissi
 		...frame,
 		inputs: readInputs(items, frame.path, scope),
 	}))
+}
+
+// A direct share follows the owner's current default. It never follows
+// dependencies, embedded views, workspace preferences or private revisions.
+export const directFrame = function (items: Item[], share: Scope): GuestFrame {
+	const root = items.find((i) => i.id === share.item)
+	if (
+		share.mode !== "resource" ||
+		!currentGrant(items, share) ||
+		(root?.kind !== "application" && root?.kind !== "resource")
+	)
+		throw new Denied("Resource unavailable.")
+	const writable = share.access === "edit" && canEdit(resourceSource(items, root.id))
+	return {
+		title: root.title,
+		path: [{ id: root.id, version: root.kind === "application" ? root.history.length : 1 }],
+		program: root.kind === "application" ? currentProgram(root) : builtinProgram(root, writable),
+		missing: root.kind === "application" ? [...root.disconnected, ...root.bindings.map((b) => b.name)] : [],
+		editable: writable ? ["self"] : [],
+	}
 }

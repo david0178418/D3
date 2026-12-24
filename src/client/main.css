@@ -421,7 +421,23 @@ main,
 	border: 0;
 	border-radius: 0;
 }
-.rows button + button {
+.resource-notice {
+	margin-bottom: 20px;
+	background: #fff5e3;
+	overflow-wrap: anywhere;
+}
+.library-entry {
+	display: flex;
+	align-items: center;
+}
+.rows .record-prompt {
+	width: auto;
+	flex-shrink: 0;
+	color: var(--teal);
+	font-size: 0.9rem;
+	gap: 6px;
+}
+.library-entry + .library-entry {
 	border-top: 1px solid var(--line);
 }
 .rows b,

@@ -3,9 +3,9 @@ import { ArrowUpRight, Database, History, Unplug, Share2 } from "lucide-react"
 import type { Program, Reference } from "../applications"
 import { Runtime } from "./Runtime"
 import { currentProgram, records } from "../bindings"
-import type { Application, DataResource, Item, Task } from "../shared"
+import type { Application, DataResource, Item, Resource, Task } from "../shared"
 import type { Panel } from "./api"
-import { Modal } from "./Compose"
+import { Compose, Modal } from "./Compose"
 
 type Props = Panel & { open: (id: string) => void; reload: () => Promise<void> }
 const pathOf = function (apps: Application[]) {
@@ -73,6 +73,73 @@ const findTitle = function (items: Item[], id: string) {
 }
 const levels = { read: "Read only", edit: "Read and edit", view: "Embedded view", model: "Model only" }
 
+type ViewChoice = Panel & {
+	root: Application | Resource
+	busy: boolean
+	selected?: Application
+	select: (id: string) => void
+}
+
+export const ViewPicker = function ({ root, w, send, busy, selected, select }: ViewChoice) {
+	const [creating, setCreating] = useState(false)
+	const views = w.items.filter((i) => i.kind === "application" && i.personalFor === root.id)
+	return (
+		<>
+			<div className="row controls">
+				{views.length > 0 && (
+					<>
+						<select value={selected?.id ?? ""} onChange={(e) => select(e.target.value)}>
+							<option value="">Default view</option>
+							{views.map((view) => (
+								<option key={view.id} value={view.id}>
+									{view.title}
+								</option>
+							))}
+						</select>
+						{root.preferredView === selected?.id ? (
+							<small>Opens first</small>
+						) : (
+							<button
+								disabled={busy}
+								onClick={() => send({ op: "preferView", id: root.id, view: selected?.id })}
+							>
+								Make preferred
+							</button>
+						)}
+					</>
+				)}
+				<button onClick={() => setCreating(!creating)}>{creating ? "Cancel new view" : "New view"}</button>
+			</div>
+			{creating && (
+				<div className="stack">
+					<h2>New personal view</h2>
+					<small>Choose another layout for these records. Only your workspace will see it.</small>
+					<Compose w={w} send={send} busy={busy} personalFor={root.id} />
+				</div>
+			)}
+		</>
+	)
+}
+
+const RevisionImpact = function ({ app, w }: Pick<Panel, "w"> & { app: Application }) {
+	if (app.personalFor) return <small>Only this personal view will change. Records stay in place.</small>
+	const shared = w.shares.some((s) => s.mode === "resource" && s.item === app.id)
+	return (
+		<>
+			<small>
+				Changing the default view ends application invitations tied to this code version. Records stay in
+				place.
+			</small>
+			{shared && (
+				<p className="danger">
+					Everyone with a direct resource link will receive the new default view and its code. Check the code
+					for private information before applying. Personal views stay in place.
+				</p>
+			)}
+		</>
+	)
+}
+
 export const ApplicationViewer = function ({
 	app,
 	w,
@@ -80,32 +147,51 @@ export const ApplicationViewer = function ({
 	open,
 	reload,
 	onShare,
-}: Props & { app: Application; onShare: () => void }) {
+	inline = false,
+}: Props & { app: Application; onShare: () => void; inline?: boolean }) {
 	const [history, setHistory] = useState<number>()
 	const [remove, setRemove] = useState<Reference>()
 	const version = app.history.length
 	const past = history && app.history[history - 1]
+	const root = w.items.find((i) => i.id === app.personalFor)
 	return (
 		<div className="card stack">
 			<div className="row between">
-				<button className="plain" onClick={() => open(app.id)}>
+				<button className="plain" onClick={() => open(app.personalFor ?? app.id)}>
 					<h3>{app.title}</h3>
 					<ArrowUpRight />
 				</button>
-				<small>Application · v{version}</small>
+				<small>
+					{app.personalFor ? "Personal view" : app.received ? "Owner’s view" : "Application"} · v{version}
+				</small>
 			</div>
 			<LiveView key={scopeKey([app])} apps={[app]} w={w} reload={reload} />
-			<div className="row controls">
-				<button onClick={() => open(app.data)}>
-					<Database /> View records
-				</button>
-				<button onClick={onShare}>
-					<Share2 /> Share
-				</button>
-				<button onClick={() => setHistory(version)}>
-					<History /> Code versions
-				</button>
-			</div>
+			{!app.received && (
+				<div className="row controls">
+					{!app.personalFor && (
+						<>
+							<button onClick={() => open(app.data)}>
+								<Database /> Record history
+							</button>
+							<button onClick={onShare}>
+								<Share2 /> Share application
+							</button>
+						</>
+					)}
+					{inline &&
+						(root?.kind === "application" || root?.kind === "resource") &&
+						(root.preferredView === app.id ? (
+							<small>Opens first</small>
+						) : (
+							<button onClick={() => send({ op: "preferView", id: root.id, view: app.id })}>
+								Make preferred
+							</button>
+						))}
+					<button onClick={() => setHistory(version)}>
+						<History /> Code versions
+					</button>
+				</div>
+			)}
 			{!!app.bindings.length && (
 				<details className="app-preview">
 					<summary>Connected resources · {app.bindings.length}</summary>
@@ -155,10 +241,8 @@ export const ApplicationViewer = function ({
 							</button>
 						))}
 					</div>
-					<small>
-						Preview with current records · saving disabled. Restoring ends invitations for the current code
-						version.
-					</small>
+					<small>Preview with current records · saving disabled</small>
+					{history !== version && <RevisionImpact app={app} w={w} />}
 					<Runtime key={scopeKey([app]) + history} path={pathOf([app])} program={past} preview />
 					<Code program={past} />
 					{history !== version && (
@@ -198,9 +282,7 @@ export const ReviewRevision = function ({ task, w, send }: Panel & { task: Task 
 						preview
 					/>
 					<Code program={proposal.program} />
-					<p>
-						Applying changes the interface and ends invitations for this code version. Records stay in place.
-					</p>
+					<RevisionImpact app={app} w={w} />
 				</>
 			) : (
 				<p className="danger">The application changed. Discard this proposal and ask again.</p>
@@ -225,7 +307,10 @@ export const DataViewer = function ({ data, w, open }: Props & { data: DataResou
 	const [past, setPast] = useState<number>()
 	const rows = records(data, past)
 	const linked = w.items.filter(
-		(i) => i.kind === "application" && (i.data === data.id || i.bindings.some((b) => b.id === data.id)),
+		(i) =>
+			i.kind === "application" &&
+			!i.personalFor &&
+			(i.data === data.id || i.bindings.some((b) => b.id === data.id)),
 	)
 	return (
 		<section className="card stack">

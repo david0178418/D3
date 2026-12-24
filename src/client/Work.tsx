@@ -27,7 +27,9 @@ import { type Panel, date } from "./api"
 import { Compose, Modal, readImages } from "./Compose"
 import { Sharing } from "./Sharing"
 import { SidePanel, useSideChats } from "./SideChats"
-import { ApplicationViewer, DataViewer, ReviewRevision } from "./Applications"
+import { ApplicationViewer, DataViewer, ReviewRevision, ViewPicker } from "./Applications"
+import { RecordPrompt } from "./RecordPrompt"
+import { ResourceSharing } from "./ResourceSharing"
 import { Tool } from "./Tool"
 
 type Props = Panel & { busy: boolean; open: (id: string) => void; reload: () => Promise<void> }
@@ -87,7 +89,7 @@ const Viewer = function ({
 							</button>
 						)}
 						<button onClick={() => setShare(true)}>
-							<Share2 /> Share
+							<Share2 /> {inline || view.kind === "compare" ? "Share" : "More sharing options"}
 						</button>
 						<button onClick={() => setCopy(true)}>
 							<Copy /> Keep view
@@ -233,6 +235,19 @@ export const Work = function ({ item, initialChat, ...props }: Props & { item: I
 		}
 	}
 	const resource = resolveResource(w.items, item)
+	const [chosenView, setChosenView] = useState<string>()
+	const root =
+		(item.kind === "application" && !item.personalFor) ||
+		(item.kind === "resource" && !item.temporary && latest(item).kind !== "compare")
+			? item
+			: undefined
+	const viewId = chosenView ?? root?.preferredView
+	const candidate = viewId && w.items.find((i) => i.id === viewId)
+	const personal =
+		root && candidate && candidate.kind === "application" && candidate.personalFor === root.id
+			? candidate
+			: undefined
+	const current = personal ?? (item.kind === "application" ? item : undefined)
 	const find = function (id?: string) {
 		return resolveResource(
 			w.items,
@@ -241,6 +256,7 @@ export const Work = function ({ item, initialChat, ...props }: Props & { item: I
 	}
 	const dependencies = subjects(w, now).filter((s) => s.requires.includes(item.id))
 	const shares = w.shares.filter((s) => covers(w.items, s, item.id))
+	const viewCount = w.items.filter((i) => i.kind === "application" && i.personalFor === item.id).length
 	const running = item.kind === "task" && item.status === "working"
 	const sideRunning = task?.sideChats?.some(runningTurn)
 	const sideCount = task?.sideChats?.length ?? 0
@@ -255,7 +271,7 @@ export const Work = function ({ item, initialChat, ...props }: Props & { item: I
 	const lastItem = w.items.find(
 		(i) => i.id === (last?.resource ?? (item.kind === "task" ? item.source : undefined)),
 	)
-	const app = lastItem?.kind === "application" ? lastItem : undefined
+	const app = lastItem?.kind === "application" && !lastItem.received ? lastItem : undefined
 	const sharedApp = item.kind === "application" ? item : app
 	const shareApp = function () {
 		setDialog("application")
@@ -317,25 +333,38 @@ export const Work = function ({ item, initialChat, ...props }: Props & { item: I
 					Archive {date(item.life.archiveAt)} · Automatic deletion {date(item.life.deleteAt)}
 				</p>
 			)}
-			{item.kind === "application" && (
+			{root && (
 				<>
-					<ApplicationViewer {...props} onShare={shareApp} app={item} />
-					{item.task && w.items.some((i) => i.id === item.task) && (
-						<button onClick={() => open(item.task ?? "")}>
+					<div className="row controls">
+						<ResourceSharing w={w} send={send} reload={props.reload} item={root} />
+						<RecordPrompt w={w} reload={props.reload} item={root} />
+					</div>
+					<ViewPicker {...props} root={root} selected={personal} select={setChosenView} />
+				</>
+			)}
+			{current && (
+				<>
+					<ApplicationViewer key={current.id} {...props} onShare={shareApp} app={current} />
+					{current.task && w.items.some((i) => i.id === current.task) && (
+						<button onClick={() => open(current.task ?? "")}>
 							Original conversation <ChevronRight />
 						</button>
 					)}
-					<Compose {...props} app={item} />
+					{!current.received && <Compose key={"compose-" + current.id} {...props} app={current} />}
 				</>
 			)}
 			{item.kind === "data" && (
 				<>
 					<DataViewer {...props} data={item} />
-					<h2>Build an app with this data</h2>
-					<Compose {...props} data={item} />
+					{!item.replica && (
+						<>
+							<h2>Build an app with this data</h2>
+							<Compose {...props} data={item} />
+						</>
+					)}
 				</>
 			)}
-			{resource && (
+			{resource && !personal && (
 				<>
 					<Viewer {...props} r={resource} />
 					{resource.task && w.items.some((i) => i.id === resource.task) && (
@@ -393,9 +422,9 @@ export const Work = function ({ item, initialChat, ...props }: Props & { item: I
 								</div>
 								{linked?.kind === "application" &&
 									(m === last ? (
-										<ApplicationViewer {...props} onShare={shareApp} app={linked} />
+										<ApplicationViewer {...props} onShare={shareApp} app={linked} inline />
 									) : (
-										<button className="plain" onClick={() => open(linked.id)}>
+										<button className="plain" onClick={() => open(linked.personalFor ?? linked.id)}>
 											{linked.title}
 											<ChevronRight />
 										</button>
@@ -490,6 +519,10 @@ export const Work = function ({ item, initialChat, ...props }: Props & { item: I
 							: ""}
 						{sideCount > 0 && ` This also deletes all side chats (${sideCount}).`}
 					</p>
+					{viewCount > 0 && <p>This also removes your personal views of this resource ({viewCount}).</p>}
+					{item.kind === "application" && item.received && (
+						<p>This deletes your working copy and discards pending edits. The owner keeps the resource.</p>
+					)}
 					{shares.map((s) => (
 						<p key={s.id}>
 							{s.mode} · {date(s.expires)}
