@@ -323,6 +323,7 @@ export const workspaceSchema = stateSchema.extend({
 	}),
 	claudeBilling: z.string().optional(),
 	claudeProfile: z.boolean().optional(),
+	loginLinks: z.record(z.uuid(), z.string()).optional(),
 	deviceCode: z.string().optional(),
 	providerSession: z.uuid(),
 	sandbox: z.string(),

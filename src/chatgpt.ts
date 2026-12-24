@@ -44,8 +44,8 @@ export const chatgptStatus = function (desktop: boolean) {
 		paused: current?.paused,
 	}
 }
-export const connectChatGPT = async function (clientId: string | undefined, signal: AbortSignal) {
-	const welcome = await signIn(clientId, signal)
+export const connectChatGPT = async function (clientId: string | undefined, signal: AbortSignal, onLink: (url: string) => void) {
+	const welcome = await signIn(clientId, signal, onLink)
 	clearModels()
 	try {
 		const active = activeClientId()

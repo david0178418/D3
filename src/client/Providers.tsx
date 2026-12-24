@@ -1,3 +1,4 @@
+import { LoginLink } from "./CopyField"
 import { ChatGPT } from "./ChatGPT"
 import { useEffect, useRef, useState } from "react"
 import { clouds, destination, isCloud, type Cloud } from "../providers"
@@ -51,6 +52,7 @@ const Provider = function ({ provider, w, reload }: Setup & { provider: Exclude<
 	const [method, setMethod] = useState<Method>("browser")
 	const [pending, setPending] = useState(false)
 	const [error, setError] = useState("")
+	const [attempt, setAttempt] = useState("")
 	const running = useRef<AbortController>(undefined)
 	const key = useRef<HTMLInputElement>(null)
 	useEffect(() => () => running.current?.abort(), [])
@@ -60,12 +62,17 @@ const Provider = function ({ provider, w, reload }: Setup & { provider: Exclude<
 		if (key.current) key.current.value = ""
 		const controller = new AbortController()
 		running.current = controller
+		const id = crypto.randomUUID()
+		setAttempt(id)
 		setPending(true)
 		setError("")
 		try {
 			await call(
 				"/provider",
-				disconnect ? { provider, action: "logout" } : { provider, action: "login", method, apiKey },
+				disconnect ? { provider, action: "logout" } : {
+					provider, action: "login", method, apiKey,
+					attempt: method === "browser" || method === "console" ? id : undefined,
+				},
 				AbortSignal.any([controller.signal, AbortSignal.timeout(610000)]),
 			)
 		} catch (e) {
@@ -101,7 +108,12 @@ const Provider = function ({ provider, w, reload }: Setup & { provider: Exclude<
 					{method === "key" && !pending && (
 						<input type="password" ref={key} autoComplete="off" placeholder={info.placeholder} />
 					)}
-					{pending && (method === "browser" || method === "console") && <p>Finish sign-in in your desktop browser. Stay here until it completes.</p>}
+					{pending && (method === "browser" || method === "console") && (
+						<>
+							<p>Finish sign-in in your desktop browser. Stay here until it completes.</p>
+							<LoginLink url={w.loginLinks?.[attempt]} />
+						</>
+					)}
 					{pending && method === "device" && (w.deviceCode
 						? <p>Open <b>https://auth.openai.com/codex/device</b> and enter <b>{w.deviceCode}</b>. Never share this code.</p>
 						: <p>Getting a device code…</p>)}

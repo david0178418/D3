@@ -39,6 +39,8 @@ For a visual Windows check, inspect the portable file in Explorer, then launch i
 
 ## Connect a provider
 
+Browser sign-ins use the system browser. If it opens the wrong profile or fails to launch, keep Settings open and copy the private sign-in link into your preferred browser on the same computer. If clipboard access fails, select the link and copy it manually. Never share the link. Cancel and retry to get a fresh one.
+
 Open **Settings → Providers** on the desktop. Ollama stays local. For online use, choose a provider and sign in on the desktop. No manual CLI installation is required.
 
 - **ChatGPT** connects directly to [ChatGPT plan usage](https://developers.openai.com/siwc/token-sharing-open-source). Choose **Continue with ChatGPT**, select the intended account and workspace in your browser, allow plan usage and choose an available model in D3. This path needs no CLI or API key. Eligibility, workspace policy, shared allowances, app limits and permitted credits apply. D3 never switches to API billing or a different model on failure.

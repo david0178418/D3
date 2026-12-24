@@ -18,7 +18,7 @@ export const grokConnected = function () {
 	return existsSync(authPath)
 }
 
-export const grokLogin = async function (signal: AbortSignal, apiKey?: string) {
+export const grokLogin = async function (signal: AbortSignal, onLink: (url: string) => void, apiKey?: string) {
 	const { Cursor, FileCredentialStore, InMemoryCredentialStore } = await loadSdk()
 	const pending = new InMemoryCredentialStore()
 	signal.throwIfAborted()
@@ -30,9 +30,8 @@ export const grokLogin = async function (signal: AbortSignal, apiKey?: string) {
 		await Cursor.auth.login({
 			apiKeyName: "D3 Grok Build",
 			backendUrl,
-			openBrowser: true,
-			// Never print a login URL to the desktop host's logs.
-			onLoginUrl: () => {},
+			openBrowser: false,
+			onLoginUrl: onLink,
 			store: pending,
 			signal,
 		})

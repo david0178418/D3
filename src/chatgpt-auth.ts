@@ -111,7 +111,7 @@ const post = function (action: "token" | "revoke", form: Record<string, string>,
 	})
 }
 
-const authorize = async function (host: string, selected: z.infer<typeof registration> | undefined, signal: AbortSignal) {
+const authorize = async function (host: string, selected: z.infer<typeof registration> | undefined, signal: AbortSignal, onLink: (url: string) => void) {
 	const state = randomBytes(32).toString("base64url")
 	const nonce = randomBytes(32).toString("base64url")
 	const verifier = randomBytes(32).toString("base64url")
@@ -142,11 +142,7 @@ const authorize = async function (host: string, selected: z.infer<typeof registr
 		}).toString()
 		if (!selected) url.searchParams.set("agent_name_hint", "D3")
 		if (selected?.needsConsent) url.searchParams.set("prompt", "consent")
-		const command = process.platform === "win32" ? ["rundll32.exe", "url.dll,FileProtocolHandler"] : ["xdg-open"]
-		const launch = Bun.spawn([...command, url.href], { stdin: "ignore", stdout: "ignore", stderr: "ignore" })
-		void launch.exited.then((code) => {
-			if (code !== 0) pending.reject(new ChatGPTAuthError("Could not open the system browser. Check the default browser."))
-		})
+		onLink(url.href)
 		const response = await pending.promise
 		const code = response.get("code")
 		const clientId = response.get("client_id") ?? selected?.clientId
@@ -171,13 +167,13 @@ const verify = async function (token: string, clientId: string) {
 	return z.object({ sub: z.string().min(1), email: z.string().optional(), nonce: z.string().optional() }).parse(payload)
 }
 
-export const signIn = async function (clientId: string | undefined, signal: AbortSignal) {
+export const signIn = async function (clientId: string | undefined, signal: AbortSignal, onLink: (url: string) => void) {
 	const state = current()
 	const selected = state.accounts.find((entry) => entry.clientId === clientId)
 	if (state.active || (clientId !== undefined && !selected)) throw new ChatGPTAuthError("Check the selected ChatGPT account.")
 	save(state)
 	const key = await localKey(state.host, true)
-	const grant = await authorize(state.host, selected, signal)
+	const grant = await authorize(state.host, selected, signal, onLink)
 	const result = await post("token", {
 		grant_type: "authorization_code", client_id: grant.clientId, resource,
 		code: grant.code, code_verifier: grant.verifier, redirect_uri: grant.redirect,
