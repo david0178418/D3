@@ -263,11 +263,12 @@ type Review = {
 	request: Build
 	history?: History
 	app?: Application
-	approve: () => void
+	approve: (selectSkills: boolean) => void
 	busy: boolean
 }
 
 export const AppReview = function ({ w, request, history, app, approve, busy }: Review) {
+	const [selectSkills, setSelectSkills] = useState(true)
 	let context: ReturnType<typeof modelContext>
 	try {
 		context = request.personalFor
@@ -336,8 +337,23 @@ export const AppReview = function ({ w, request, history, app, approve, busy }: 
 						? "D3 saves this view for your workspace. It uses the same records and leaves the default view in place."
 						: "D3 saves the app and its own editable records separately."}
 			</p>
-			<small>Image attachments and side chats stay out. This model approval covers one request.</small>
-			<button className="primary" disabled={busy} onClick={approve}>
+			<small>Image attachments and side chats stay out. This approval covers one build.</small>
+			<label>
+				<input
+					type="checkbox"
+					checked={selectSkills}
+					disabled={busy}
+					onChange={(event) => setSelectSkills(event.target.checked)}
+				/>
+				Let the model choose built-in skills
+			</label>
+			{selectSkills && (
+				<small>
+					Before generation, D3 may send your prompt and skill descriptions to the same model.
+					This extra call may incur charges.
+				</small>
+			)}
+			<button className="primary" disabled={busy} onClick={() => approve(selectSkills)}>
 				<ShieldCheck /> {request.personalFor && !previous ? "Allow once and save view" : "Allow once"}
 			</button>
 		</>

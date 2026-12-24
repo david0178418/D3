@@ -266,6 +266,7 @@ export const actionSchema = z.discriminatedUnion("op", [
 	existingChat.extend({ op: z.literal("deleteSide"), task: id }),
 	z.strictObject({
 		op: z.literal("build"),
+		selectSkills: z.boolean().optional(),
 		personalFor: id.optional(),
 		historyThrough,
 		prompt,
