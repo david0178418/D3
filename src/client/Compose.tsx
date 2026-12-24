@@ -1,3 +1,4 @@
+import { useModelPause } from "./connection"
 import { PlanUsage } from "./ChatGPT"
 import { destination, isCloud } from "../providers"
 import { ModelOptions, selectedModel } from "./Providers"
@@ -87,6 +88,7 @@ type Props = Panel & {
 }
 
 export const Compose = function ({ w, send, source, app, personalFor, data, task, busy, draft }: Props) {
+	const pause = useModelPause()
 	const [building, setBuilding] = useState(!!data)
 	const [inputs, setInputs] = useState<Reference[]>(() => {
 		const initial = data ?? source
@@ -135,14 +137,13 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 	}
 	const requestScope = JSON.stringify(request)
 	const approveApp = async function (selectSkills: boolean) {
-		if (review !== requestScope) return
-		if (await send({ ...request, selectSkills })) {
-			setReview(undefined)
-			setPrompt("")
-		}
+		if (pause || review !== requestScope) return
+		const result = await send({ ...request, selectSkills })
+		setReview(undefined)
+		if (result) setPrompt("")
 	}
 	const run = async function (permission: "once" | "remember" | "granted") {
-		if (busy || appMode || !selected || !prompt.trim()) return
+		if (pause || busy || appMode || !selected || !prompt.trim()) return
 		if (permission === "granted" ? !allowed : approve !== scope) return
 		const result = await send({
 			op: "run",
@@ -155,8 +156,8 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 				? { via: "cloud", providerSession: w.providerSession, historyThrough, temporary, model: selected, permission: "once" }
 				: { via: "ollama", historyThrough, temporary, model: selected, permission },
 		})
+		setApprove(undefined)
 		if (result) {
-			setApprove(undefined)
 			setImages(undefined)
 			setPrompt("")
 			setRemember(false)
@@ -170,7 +171,7 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 			setPrompt("")
 			return
 		}
-		if (!selected) return
+		if (pause || !selected) return
 		if (appMode) return setReview(requestScope)
 		if (allowed) return run("granted")
 		setApprove(scope)
@@ -268,7 +269,7 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 					</div>
 					<button
 						className="primary submit"
-						disabled={busy || !prompt.trim() || (!selected && !command)}
+						disabled={busy || (!!pause && !command) || !prompt.trim() || (!selected && !command)}
 						onClick={ask}
 					>
 						{command ? (
@@ -293,7 +294,8 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 					the next reply in this task only
 				</label>
 			)}
-			{!w.models.length && (
+			{pause && <small>{pause}</small>}
+			{!pause && !w.models.length && (
 				<small>
 					Try the examples without a model. For custom requests, open Settings → Providers.
 				</small>
@@ -329,6 +331,7 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 					}
 					close={() => setReview(undefined)}
 				>
+					{pause && <small>{pause}</small>}
 					{appMode && review === requestScope ? (
 						<AppReview
 							w={w}
@@ -336,7 +339,7 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 							request={request}
 							history={history}
 							approve={approveApp}
-							busy={busy}
+							busy={busy || !!pause}
 						/>
 					) : (
 						<p className="danger">The request or workspace changed. Close and review again.</p>
@@ -351,6 +354,7 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 						setApprove(undefined)
 					}}
 				>
+					{pause && <small>{pause}</small>}
 					{appMode || !selected || approve !== scope ? (
 						<p className="danger">The request or conversation changed. Close and review again.</p>
 					) : (
@@ -380,7 +384,7 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 									replies and selected content. Revoke in Settings.
 								</label>
 							)}
-							<button className="primary" disabled={busy} onClick={() => run(!online && remember ? "remember" : "once")}>
+							<button className="primary" disabled={busy || !!pause} onClick={() => run(!online && remember ? "remember" : "once")}>
 								<ShieldCheck /> {!online && remember ? "Allow for this task" : "Allow once"}
 							</button>
 						</>

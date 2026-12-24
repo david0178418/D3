@@ -1,3 +1,4 @@
+import { useModelPause } from "./connection"
 import { PlanUsage } from "./ChatGPT"
 import { destination, isCloud } from "../providers"
 import { ModelOptions, selectedModel } from "./Providers"
@@ -77,7 +78,8 @@ export const SidePanel = function ({ task, w, busy, send, side, add }: Props) {
 	const preferred = last?.model ?? task.model ?? task.grant
 	const choice = override || preferred
 	const model = selectedModel(w.models, choice)
-	const ready = !busy && !working && !!prompt.trim() && prompt.length <= 8000 && !!model
+	const pause = useModelPause()
+	const ready = !pause && !busy && !working && !!prompt.trim() && prompt.length <= 8000 && !!model
 	const transcript = useRef<HTMLDivElement>(null)
 	const editor = useRef<HTMLTextAreaElement>(null)
 	const version = chat?.turns.length ?? 0
@@ -247,7 +249,7 @@ export const SidePanel = function ({ task, w, busy, send, side, add }: Props) {
 							<small className="danger">Shorten the question to 8,000 characters.</small>
 						)}
 						<PlanUsage w={w} model={model} />
-						{w.models.length ? (
+						{pause ? <small>{pause}</small> : w.models.length ? (
 							<div className="row controls">
 								<Bot />
 								<select className="grow" value={model} onChange={(e) => setOverride(e.target.value)}>
@@ -271,7 +273,8 @@ export const SidePanel = function ({ task, w, busy, send, side, add }: Props) {
 						<PlanUsage w={w} model={review.request.model} />
 					)}
 					<Preview review={review} />
-					<button className="primary" disabled={busy || settled || !!working || stale} onClick={approve}>
+					{pause && <small>{pause}</small>}
+					<button className="primary" disabled={!!pause || busy || settled || !!working || stale} onClick={approve}>
 						<ShieldCheck /> Allow once
 					</button>
 				</Modal>

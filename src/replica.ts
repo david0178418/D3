@@ -134,6 +134,10 @@ const remapInsert = function (
 	local: string,
 	row: Pick<AppRow, "id" | "version">,
 ) {
+	// A paired device may still be retrying the original desktop receipt.
+	// Its follow-up operations can refer to the original temporary row ID.
+	replica.aliases ??= []
+	replica.aliases.push({ local, assigned: row.id })
 	for (const change of data.history) {
 		if (change.removed === local) change.removed = row.id
 		for (const item of change.rows) if (item.id === local) item.id = row.id

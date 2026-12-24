@@ -2,10 +2,15 @@ import { useEffect, useRef, useState, type ReactNode } from "react"
 import { flushSync } from "react-dom"
 import type { AppInput, AppRow, Mutation, Program, ViewPath } from "../applications"
 import { AuthError, call, RecordConflict, RequestDenied } from "./api"
+import { readInputs } from "../grants"
+import type { Workspace } from "../shared"
+import { enqueueMutation, hasCopy, isLocal } from "./offline"
+import { pruneExpired } from "./expiration"
 import { Isolated } from "./Isolated"
 import { inputsSchema, subscribe, type Invitation } from "./subscriptions"
 
 type FrameProps = {
+	workspace?: Workspace
 	path: ViewPath
 	guest?: Invitation
 	preview?: boolean
@@ -22,7 +27,56 @@ type Decision = {
 	resolve: (retry: boolean) => void
 }
 
+// Project every local view from the same workspace transaction. A live
+// /changes response would overwrite optimistic rows until acknowledgement.
+const LocalRuntime = function (props: FrameProps & { workspace: Workspace }) {
+	const { workspace, path, preview } = props
+	const [failure, setFailure] = useState("")
+	const queue = useRef(Promise.resolve())
+	let inputs: AppInput[]
+	try {
+		inputs = readInputs(pruneExpired(workspace).items, path)
+		if (preview) inputs = inputs.map(input => ({ ...input, writable: false }))
+	} catch (error) {
+		return <p className="danger">{error instanceof Error ? error.message : "View unavailable."}</p>
+	}
+	const missing = inputs.filter(input => input.error)
+	if (missing.length) return (
+		<p className="danger">
+			{missing.map(input => input.name).join(", ")} unavailable · reconnect to check access.
+		</p>
+	)
+	const mutate = function (mutation: Mutation) {
+		const result = queue.current.then(async () => {
+			if (preview || !inputs.some(i => i.name === mutation.name && i.writable))
+				throw Error("This input is read-only.")
+			await enqueueMutation(workspace, path, mutation)
+			setFailure("")
+		})
+		queue.current = result.catch(error => {
+			setFailure(error instanceof Error ? error.message : "Change not saved.")
+		})
+		return result
+	}
+	return (
+		<>
+			{"render" in props ? props.render(inputs, mutate) : (
+				<Isolated program={props.program} inputs={inputs} mutate={mutate} onClosed={props.onClosed} />
+			)}
+			{failure && <p className="danger">{failure}</p>}
+		</>
+	)
+}
+
 export const Runtime = function (props: FrameProps) {
+	const { workspace } = props
+	if (!props.guest && workspace && !workspace.desktop && hasCopy(workspace) &&
+		(isLocal(workspace) || navigator.serviceWorker?.controller))
+		return <LocalRuntime {...props} workspace={workspace} />
+	return <ConnectedRuntime {...props} />
+}
+
+const ConnectedRuntime = function (props: FrameProps) {
 	// Parent keys include invitation, code version and binding scope.
 	const [{ path, guest, preview }] = useState(props)
 	const [inputs, setInputs] = useState<AppInput[]>()

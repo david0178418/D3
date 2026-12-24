@@ -16,25 +16,7 @@ export class RecordConflict extends Denied {
 	}
 }
 
-// Old views have positional rows. Assign identities on first binding, then
-// maintain them through edits by the existing renderer and guest invitations.
-export const indexView = function (resource: Resource, previous?: AppRow[]) {
-	const version = resource.history.length
-	const view = latest(resource)
-	// The original preview UI saves Undo as an edit of the preceding view.
-	// Restore its identities, including deleted rows, with fresh revisions.
-	const restored =
-		JSON.stringify(view) === JSON.stringify(resource.history.at(-3)) ? resource.rowHistory?.at(-2) : undefined
-	const rows = legacyValues(view).map((values, index) => {
-		const original = restored?.[index]
-		const prior = original ? previous?.find((r) => r.id === original.id) : previous?.[index]
-		const id = original?.id ?? prior?.id ?? crypto.randomUUID()
-		const unchanged = prior && JSON.stringify(values) === JSON.stringify(prior.values)
-		return { id, version: unchanged ? prior.version : version }
-	})
-	resource.rowHistory ??= []
-	resource.rowHistory.push(rows)
-}
+export { indexView } from "./view-edits"
 
 // Accept an older patch only when its exact base exists and none of its
 // fields changed since then. A delete or an undo across deletion must conflict.

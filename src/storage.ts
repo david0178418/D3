@@ -30,6 +30,8 @@ const empty: State = {
 	detailed: false,
 }
 
+export type OwnerCommit = { operation: string; digest: string; result: string }
+
 // A single-writer desktop workspace. Write immutable attachments first, then
 // atomically publish all references and metadata in one SQLite transaction.
 export const storage = function (root: string) {
@@ -41,6 +43,25 @@ export const storage = function (root: string) {
 	db.exec(
 		"PRAGMA locking_mode=EXCLUSIVE; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON; CREATE TABLE IF NOT EXISTS workspace(id INTEGER PRIMARY KEY, content TEXT NOT NULL); BEGIN EXCLUSIVE; COMMIT",
 	)
+	// Keep identity and acknowledgement history out of workspace exports.
+	// Checkpoints are append-only so an old backup cannot recognize a later
+	// snapshot. Never expire an operation while a browser could still retry it.
+	db.exec(`
+		CREATE TABLE IF NOT EXISTS owner_identity(singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL);
+		CREATE TABLE IF NOT EXISTS owner_checkpoints(id TEXT PRIMARY KEY) WITHOUT ROWID;
+		CREATE TABLE IF NOT EXISTS owner_receipts(operation TEXT PRIMARY KEY, digest TEXT NOT NULL, result TEXT NOT NULL) WITHOUT ROWID;
+	`)
+	db.run("INSERT OR IGNORE INTO owner_identity VALUES(1,?)", [crypto.randomUUID()])
+	const identity = db.query<{ id: string }, []>("SELECT id FROM owner_identity WHERE singleton=1").get()
+	if (!identity) throw Error("Workspace identity unavailable.")
+	const hasCheckpoint = db.query<{ id: string }, [string]>("SELECT id FROM owner_checkpoints WHERE id=?")
+	const receipt = db.query<OwnerCommit, [string]>("SELECT * FROM owner_receipts WHERE operation=?")
+	let checkpoint = ""
+	const publish = db.transaction((content: string, next: string, owner?: OwnerCommit) => {
+		db.run("INSERT OR REPLACE INTO workspace VALUES (1,?)", [content])
+		db.run("INSERT INTO owner_checkpoints VALUES (?)", [next])
+		if (owner) db.run("INSERT INTO owner_receipts VALUES (?,?,?)", [owner.operation, owner.digest, owner.result])
+	})
 	const row = db.query<{ content: string }, []>("SELECT content FROM workspace WHERE id=1").get()
 	let owned = new Set<string>()
 	const state = row
@@ -58,7 +79,7 @@ export const storage = function (root: string) {
 			)
 		: structuredClone(empty)
 	let ownedTasks = new Set(state.items.filter((i) => i.kind === "task").map((i) => i.id))
-	const save = function (next: State) {
+	const save = function (next: State, owner?: OwnerCommit) {
 		const used = new Set<string>()
 		const work = new Set<string>()
 		for (const item of next.items)
@@ -88,7 +109,9 @@ export const storage = function (root: string) {
 				closeSync(fd)
 			}
 		}
-		db.run("INSERT OR REPLACE INTO workspace VALUES (1,?)", [content])
+		const nextCheckpoint = crypto.randomUUID()
+		publish(content, nextCheckpoint, owner)
+		checkpoint = nextCheckpoint
 		// Remove only files from the previous commit and only empty task folders.
 		for (const file of owned)
 			if (!used.has(file)) {
@@ -109,5 +132,11 @@ export const storage = function (root: string) {
 		owned = used
 		ownedTasks = work
 	}
-	return { state, save, close: () => db.close() }
+	return {
+		state, save, close: () => db.close(),
+		workspaceId: identity.id,
+		get checkpoint() { return checkpoint },
+		recognizes: (id: string) => !!hasCheckpoint.get(id),
+		receipt: (operation: string) => receipt.get(operation),
+	}
 }

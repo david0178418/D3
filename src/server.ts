@@ -23,7 +23,9 @@ import { finishBuild } from "./app-domain"
 import { answerSide, generate, localModels } from "./agent"
 import { finishSide } from "./side-chat"
 import { sandboxStatus } from "./sandbox"
-import { digest, storage } from "./storage"
+import { saveOwnerChange } from "./owner-host"
+import { indexView } from "./view-edits"
+import { digest, storage, type OwnerCommit } from "./storage"
 import { actionSchema, guestActionSchema, runningTurn, type State, type Task, type Workspace } from "./shared"
 import { guestGrant, change, Denied, finish, maintain, respond, secret, sharedView, type Job } from "./domain"
 
@@ -47,11 +49,15 @@ const desktopKey = secret()
 const jobs = new Map<string, AbortController>()
 let revision = crypto.randomUUID()
 let state = store.state
-const commit = function <T>(fn: (draft: State) => T) {
+const commit = function <T>(fn: (draft: State) => T, owner?: Pick<OwnerCommit, "operation" | "digest">) {
 	const copy = structuredClone(state)
 	const result = fn(copy)
 	maintain(copy, Date.now())
-	store.save(copy)
+	for (const item of copy.items) {
+		if (item.kind === "resource" && !item.rowHistory && item.history.at(-1)?.kind !== "compare")
+			indexView(item)
+	}
+	store.save(copy, owner && { ...owner, result: JSON.stringify(result) })
 	state = copy
 	// Revocation may interrupt a view request while keeping its conversation.
 	// Stop the old job before the same task accepts another request.
@@ -202,7 +208,7 @@ const headers = function (frame = false) {
 			csp +
 			(frame
 				? "sandbox allow-scripts; frame-ancestors 'self'"
-				: "manifest-src 'self'; frame-src 'self'; connect-src 'self'; frame-ancestors 'none'"),
+				: "worker-src 'self'; manifest-src 'self'; frame-src 'self'; connect-src 'self'; frame-ancestors 'none'"),
 	}
 }
 const json = function (data: unknown, status = 200) {
@@ -286,6 +292,10 @@ const api = async function (path: string, body: unknown, key: string, isLocal: b
 	const device = state.devices.find((d) => d.state === "active" && d.hash === digest(key))
 	if (!desktop && !device)
 		return json({ error: "Open D3 or pair this browser from Settings on the desktop." }, 401)
+	const deviceId = desktop ? store.workspaceId : device?.id
+	if (!deviceId) throw new Denied("Pair this browser again.")
+	if (path === "/owner-write" || path === "/owner-action")
+		return json(saveOwnerChange(path, body, store, deviceId, state, now, commit))
 	if (path === "/record-prompt") return json(await recordPrompt(body, {
 		revision, providerSession, commit, signal: AbortSignal.any([signal, shutdown.signal]),
 		current: () => {
@@ -367,13 +377,19 @@ const api = async function (path: string, body: unknown, key: string, isLocal: b
 		return json(readInputs(state.items, request.path))
 	}
 	if (path === "/workspace") {
-		if (z.object({ revision: z.string() }).safeParse(body).data?.revision === revision)
+		const known = z.object({ knownCheckpoint: z.uuid() }).safeParse(body)
+		const historyMissing = known.success && !store.recognizes(known.data.knownCheckpoint)
+		if (!historyMissing && z.object({ revision: z.string() }).safeParse(body).data?.revision === revision)
 			return new Response(null, { status: 204, headers: headers() })
 		const supportsPlan = z.object({ chatgptPlan: z.literal(true) }).safeParse(body).success
 		const supportsClaude = z.object({ claudeCode: z.literal(true) }).safeParse(body).success
 		const { connections, endedShares, ...visible } = state
 		const workspace: Workspace = {
 			...visible,
+			workspaceId: store.workspaceId,
+			checkpoint: store.checkpoint,
+			historyMissing: historyMissing || undefined,
+			deviceId,
 			base,
 			revision,
 			desktop,
@@ -425,6 +441,7 @@ const files = new Set([
 	"frame.css",
 	"frame.js",
 	"manifest.webmanifest",
+	"worker.js",
 	"icon-192.png",
 	"icon-512.png",
 	"notices.txt",
@@ -462,7 +479,10 @@ const server = Bun.serve({
 				req.signal,
 			)
 		} catch (err) {
-			if (err instanceof RecordConflict) return json({ error: err.message, conflict: true }, 409)
+			if (err instanceof RecordConflict) {
+				const details = path === "/owner-write" ? { latest: err.latest, fields: err.fields } : {}
+				return json({ error: err.message, conflict: true, ...details }, 409)
+			}
 			if (err instanceof Denied) return json({ error: err.message }, 409)
 			if (err instanceof z.ZodError || err instanceof SyntaxError)
 				return json({ error: "Check the input, length and file size." }, 400)

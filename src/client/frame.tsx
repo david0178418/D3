@@ -131,8 +131,8 @@ const Editor = function ({
 	)
 }
 
-const Checklist = function ({ view, busy, revision, editable, reply = send }: RenderProps) {
-	const [edit, setEdit] = useState<{ index: number; original: Row }>()
+const Checklist = function ({ view, rowIds, busy, revision, editable, reply = send }: RenderProps) {
+	const [edit, setEdit] = useState<{ index: number; original: Row; id?: string }>()
 	if (view.kind !== "list") return null
 	const { rows } = view
 	const groups = new Map<string, number[]>()
@@ -147,7 +147,9 @@ const Checklist = function ({ view, busy, revision, editable, reply = send }: Re
 		reply({ type: "item", index, row, revision })
 		setEdit(undefined)
 	}
-	const conflict = edit && JSON.stringify(edit.original) !== JSON.stringify(rows[edit.index])
+	const conflict =
+		edit &&
+		(edit.id !== rowIds?.[edit.index] || JSON.stringify(edit.original) !== JSON.stringify(rows[edit.index]))
 
 	return (
 		<>
@@ -193,8 +195,21 @@ const Checklist = function ({ view, busy, revision, editable, reply = send }: Re
 									<span>{row.done && <Check />}</span>
 									{row.label}
 								</button>
+								{editable && rowIds && (
+									<button
+										disabled={busy}
+										title="Remove item"
+										onClick={() => reply({ type: "remove", index, revision })}
+									>
+										×
+									</button>
+								)}
 								{editable && (
-									<button disabled={busy} title="Edit item" onClick={() => setEdit({ index, original: row })}>
+									<button
+										disabled={busy}
+										title="Edit item"
+										onClick={() => setEdit({ index, original: row, id: rowIds?.[index] })}
+									>
 										<Pencil />
 									</button>
 								)}

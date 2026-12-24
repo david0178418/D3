@@ -29,6 +29,7 @@ const builtin = z.enum(["document", "list", "chart"]).optional()
 export const replicaSchema = z.object({
 	builtin,
 	clock: z.int().nonnegative(),
+	aliases: z.array(z.object({ local: id, assigned: id })).optional(),
 	access: accessSchema,
 	expires: z.number(),
 	online: z.boolean(),

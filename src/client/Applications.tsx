@@ -33,7 +33,7 @@ const LiveView = function ({ apps, w, reload }: Pick<Props, "w" | "reload"> & { 
 					{name} unavailable · Access was removed.
 				</p>
 			))}
-			<Runtime path={pathOf(apps)} program={currentProgram(app)} reload={reload} onClosed={setClosed} />
+			<Runtime workspace={w} path={pathOf(apps)} program={currentProgram(app)} reload={reload} onClosed={setClosed} />
 			{!closed &&
 				app.bindings
 					.filter((b) => b.access === "view")
@@ -243,7 +243,7 @@ export const ApplicationViewer = function ({
 					</div>
 					<small>Preview with current records · saving disabled</small>
 					{history !== version && <RevisionImpact app={app} w={w} />}
-					<Runtime key={scopeKey([app]) + history} path={pathOf([app])} program={past} preview />
+					<Runtime workspace={w} key={scopeKey([app]) + history} path={pathOf([app])} program={past} preview />
 					<Code program={past} />
 					{history !== version && (
 						<button
@@ -276,6 +276,7 @@ export const ReviewRevision = function ({ task, w, send }: Panel & { task: Task 
 				<>
 					<small>Preview with current records · saving disabled</small>
 					<Runtime
+						workspace={w}
 						key={scopeKey([app]) + proposal.id}
 						path={pathOf([app])}
 						program={proposal.program}

@@ -1,3 +1,4 @@
+import { useModelPause } from "./connection"
 import { useEffect, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import { Bot, ShieldCheck } from "lucide-react"
@@ -63,6 +64,7 @@ const Changes = function ({ selection, input }: { selection: Selection; input: R
 }
 
 const PromptDialog = function ({ item, w, reload, close }: Props & { close: () => void }) {
+	const pause = useModelPause()
 	const [prompt, setPrompt] = useState("")
 	const [choice, setChoice] = useState("")
 	const [edit, setEdit] = useState(false)
@@ -117,7 +119,7 @@ const PromptDialog = function ({ item, w, reload, close }: Props & { close: () =
 			if (!controller.signal.aborted) {
 				setReview(undefined)
 				setError(
-					e instanceof RequestDenied ? e.message : "The model request failed. No records were changed.",
+					e instanceof RequestDenied ? e.message : "No response received. The provider may have processed your request. No records were changed.",
 				)
 			}
 		} finally {
@@ -172,7 +174,7 @@ const PromptDialog = function ({ item, w, reload, close }: Props & { close: () =
 							edit ? "What should change in these records?" : "Ask about all records, including hidden items…"
 						}
 					/>
-					{w.models.length ? (
+					{pause ? null : w.models.length ? (
 						<div className="row controls">
 							<Bot />
 							<select className="grow" value={model} onChange={(event) => setChoice(event.target.value)}>
@@ -211,7 +213,7 @@ const PromptDialog = function ({ item, w, reload, close }: Props & { close: () =
 					)}
 					<div className="row">
 						{selection && !saved && writable && (
-							<button disabled={busy} className="primary" onClick={apply}>
+							<button disabled={busy || !!pause} className="primary" onClick={apply}>
 								{busy ? "Saving…" : "Apply changes"}
 							</button>
 						)}
@@ -247,7 +249,7 @@ const PromptDialog = function ({ item, w, reload, close }: Props & { close: () =
 					</small>
 					{stale && <p className="danger">The workspace or provider changed. Go back and review again.</p>}
 					<div className="row">
-						<button className="primary" disabled={stale} onClick={ask}>
+						<button className="primary" disabled={!!pause || stale} onClick={ask}>
 							<ShieldCheck /> Allow once
 						</button>
 						<button onClick={reset}>Back</button>
@@ -255,6 +257,7 @@ const PromptDialog = function ({ item, w, reload, close }: Props & { close: () =
 					</div>
 				</>
 			)}
+			{pause && <small>{pause}</small>}
 			{error && <p className="danger">{error}</p>}
 		</Modal>
 	)

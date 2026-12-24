@@ -1,11 +1,13 @@
+import { useShellStatus } from "./connection"
 import { Providers } from "./Providers"
-import { useState } from "react"
+import { useState, type ReactNode } from "react"
 import { Check, Download, Smartphone } from "lucide-react"
 import { policySchema, subjects, type Result } from "../shared"
 import { refresh } from "../lifecycle"
 import { call, date, download, type Panel } from "./api"
 
-export const Settings = function ({ w, send, reload }: Panel & { reload: () => Promise<void> }) {
+export const Settings = function ({ w, send, reload, children }: Panel & { children?: ReactNode; reload: () => Promise<void> }) {
+	const shell = useShellStatus()
 	const [minutes, setMinutes] = useState("90")
 	const [invite, setInvite] = useState<Result>()
 	const [archive, setArchive] = useState(String(w.policy.archiveDays))
@@ -24,6 +26,21 @@ export const Settings = function ({ w, send, reload }: Panel & { reload: () => P
 	return (
 		<div className="stack">
 			<h1>Settings</h1>
+			{!children && <small>{shell}</small>}
+			{!w.desktop && (
+				<section className="card stack">
+					<h2>Paired owner</h2>
+					<p>
+						To invite or revoke a device, open Settings → Owner devices on your desktop.
+						Only the desktop can stop the host.
+					</p>
+					<p>
+						Sign in or change the ChatGPT model under Providers on your desktop.
+						Return here to see updated connections and choose a model in your draft.
+					</p>
+					<button onClick={reload}>Refresh connections</button>
+				</section>
+			)}
 			<Providers w={w} reload={reload} />
 			{w.background && (
 				<section className="card stack">
@@ -274,6 +291,7 @@ export const Settings = function ({ w, send, reload }: Panel & { reload: () => P
 					))}
 				</section>
 			)}
+			{children}
 			<section className="card stack">
 				<h2>Workspace data</h2>
 				<p>

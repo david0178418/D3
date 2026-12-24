@@ -340,6 +340,10 @@ export const guestSchema = z.object({
 })
 export type Guest = z.infer<typeof guestSchema>
 export const workspaceSchema = stateSchema.omit({ connections: true, endedShares: true }).extend({
+	workspaceId: id.optional(),
+	deviceId: id.optional(),
+	checkpoint: id.optional(),
+	historyMissing: z.boolean().optional(),
 	devices: z.array(deviceSchema.omit({ hash: true })),
 	shares: z.array(shareSchema.omit({ codeHash: true })),
 	revision: z.string(),

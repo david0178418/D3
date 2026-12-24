@@ -28,14 +28,29 @@ import {
 	resolveResource,
 	resultSchema,
 	runningTurn,
-	workspaceSchema,
 	type Action,
 	type Item,
 	type Workspace,
 } from "../shared"
-import { records } from "../bindings"
+import { records, sourceFields } from "../bindings"
 import { section } from "../lifecycle"
-import { AuthError, call, date, params } from "./api"
+import { PendingContext, OfflineContext, markUncertain, checkSubmission, clearSubmission } from "./connection"
+import { SubmissionStatus } from "./SubmissionStatus"
+import { Sync, Recovery } from "./Sync"
+import {
+	snapshot,
+	readCopy,
+	refreshCopy,
+	project,
+	queueAction,
+	queueRow,
+	hasCopy,
+	forgetCopy,
+	type Copy,
+} from "./offline"
+import type { Mutation } from "../applications"
+import { ownerReceiptSchema } from "../owner-protocol"
+import { AuthError, call, date, params, RequestDenied } from "./api"
 import { Compose, Examples } from "./Compose"
 import { RecordPrompt } from "./RecordPrompt"
 import { ReceiveResource } from "./ResourceSharing"
@@ -60,6 +75,7 @@ const Pair = function ({ invitation }: { invitation?: string }) {
 			const { token, code } = z
 				.object({ token: z.string(), code: z.string() })
 				.parse(await call("/pair", { invitation, name }))
+			forgetCopy()
 			localStorage.setItem("desktop", token)
 			sessionStorage.setItem("number", code)
 			setNumber(code)
@@ -97,7 +113,10 @@ const Pair = function ({ invitation }: { invitation?: string }) {
 					</button>
 				</>
 			) : (
-				<p>Open D3 on your computer. To pair this browser, go to Settings → Owner devices in D3.</p>
+				<p>
+					{localStorage.getItem("desktop") && "Owner access expired or was revoked. This copy is locked. "}
+					Open D3 on your computer. To pair this browser, go to Settings → Owner devices in D3.
+				</p>
 			)}
 			{error}
 		</div>
@@ -150,45 +169,166 @@ const App = function () {
 	const [error, setError] = useState("")
 	const [now, setNow] = useState(Date.now())
 	const revision = useRef("")
-	const seq = useRef(0)
+	const confirmed = useRef<Workspace | undefined>(undefined)
+	const [copy, setCopy] = useState<Copy>()
+	const [storage, setStorage] = useState("")
+	const [draft, setDraft] = useState<{ source: string; mutation: Mutation }>()
 	const sending = useRef(false)
 	const invitation = params.get("pair") ?? undefined
-	const load = async function () {
-		const id = ++seq.current
-		try {
-			const data = await call("/workspace", { revision: revision.current, onlineProviders: true, claudeCode: true, chatgptPlan: true })
-			if (id !== seq.current) return
-			if (data) {
-				const workspace = workspaceSchema.parse(data)
-				setW(workspace)
-				revision.current = workspace.revision
+	const load = async function (force = true) {
+		const token = localStorage.getItem("desktop")
+		if (params.has("pair")) {
+			setLocked(true)
+			return
+		}
+		if (!token) {
+			forgetCopy()
+			setLocked(true)
+			return
+		}
+		const run = async function () {
+			if (token !== localStorage.getItem("desktop")) return
+			let live: Workspace | undefined
+			try {
+				live = await snapshot(force ? "" : revision.current)
+				if (token !== localStorage.getItem("desktop")) return
+				if (!live) {
+					setNow(Date.now())
+					return
+				}
+				if (live.historyMissing)
+					setError("Desktop history changed. Review restored work before making further edits.")
+				checkSubmission(live)
+				if (live.workspaceId && live.deviceId && live.checkpoint && navigator.locks) {
+					const result = await refreshCopy(live)
+					if (token !== localStorage.getItem("desktop")) return
+					setCopy(result.copy)
+					setStorage("")
+					live = result.w
+					confirmed.current = live
+					setW(project(result.copy, live))
+				} else {
+					forgetCopy()
+					setCopy(undefined)
+					setW(live)
+				}
+				revision.current = live.revision
 				setLocked(false)
 				sessionStorage.removeItem("number")
-			}
-			setOffline(false)
-			setNow(Date.now())
-		} catch (e) {
-			if (id !== seq.current) return
-			if (e instanceof AuthError) {
-				setLocked(true)
-				setW(undefined)
+				setOffline(false)
+				setNow(Date.now())
+			} catch (e) {
 				revision.current = ""
-			} else setOffline(true)
+				if (token !== localStorage.getItem("desktop")) return
+				if (e instanceof AuthError || e instanceof RequestDenied) {
+					confirmed.current = undefined
+					forgetCopy()
+					clearSubmission()
+					setLocked(true)
+					setW(undefined)
+					setCopy(undefined)
+					setDraft(undefined)
+					return
+				}
+				if (
+					live &&
+					(e instanceof z.ZodError ||
+						(e instanceof DOMException && e.name !== "TimeoutError" && e.name !== "AbortError"))
+				) {
+					confirmed.current = undefined
+					try {
+						localStorage.setItem("d3-incomplete", live.workspaceId + "/" + live.deviceId)
+					} catch {
+						forgetCopy()
+					}
+					setW(live)
+					setOffline(false)
+					setCopy(undefined)
+					setLocked(false)
+					setStorage(
+						"Offline copy incomplete. Check browser storage and free space. The previous copy was preserved.",
+					)
+					return
+				}
+				confirmed.current = undefined
+				setOffline(true)
+				try {
+					const saved = await readCopy()
+					if (saved && token === localStorage.getItem("desktop")) {
+						setW(project(saved))
+						setCopy(saved)
+						setNow(Date.now())
+					}
+				} catch {
+					setStorage("Cannot read this offline copy. Reconnect to rebuild it.")
+				}
+			}
 		}
+		if (navigator.locks) await navigator.locks.request("d3-sync", run)
+		else await run()
 	}
 	useEffect(() => {
 		let stopped = false
 		let timer: number
 		const repeat = async function () {
-			await load()
+			await load(false)
 			if (!stopped) timer = window.setTimeout(repeat, 1100)
 		}
+		const retry = function () {
+			void load()
+		}
+		const changed = function (e: StorageEvent) {
+			if (!e.key || e.key === "desktop" || e.key === "d3-owner-key") location.reload()
+			else if (e.key === "d3-change") retry()
+		}
+		const saved = async function () {
+			try {
+				const latest = await readCopy()
+				if (latest) {
+					setCopy(latest)
+					const live = confirmed.current
+					if (
+						!live ||
+						(live.workspaceId === latest.confirmed.workspaceId && live.deviceId === latest.confirmed.deviceId)
+					)
+						setW(project(latest, live))
+				}
+				localStorage.setItem("d3-change", crypto.randomUUID())
+			} catch {
+				setStorage("Could not refresh the local preview.")
+			} finally {
+				retry()
+			}
+		}
+		window.addEventListener("online", retry)
+		window.addEventListener("storage", changed)
+		window.addEventListener("d3-saved", saved)
+		document.addEventListener("visibilitychange", retry)
 		void repeat()
 		return () => {
 			stopped = true
 			clearTimeout(timer)
+			window.removeEventListener("online", retry)
+			window.removeEventListener("storage", changed)
+			window.removeEventListener("d3-saved", saved)
+			document.removeEventListener("visibilitychange", retry)
 		}
 	}, [])
+	useEffect(() => {
+		if (!copy) return
+		const expiry = Math.min(
+			...copy.confirmed.items.flatMap((i) => (i.kind === "data" && i.replica ? [i.replica.expires] : [])),
+		)
+		if (!Number.isFinite(expiry)) return
+		const timer = window.setTimeout(
+			() => {
+				setW((previous) => (previous ? project(copy, confirmed.current) : previous))
+				void load()
+			},
+			Math.min(2147483647, Math.max(0, expiry - Date.now())),
+		)
+		return () => clearTimeout(timer)
+	}, [copy])
 	const open = function (id: string, page = "Today", chat?: string) {
 		sessionStorage.setItem("item", id)
 		setInitialChat(chat)
@@ -200,16 +340,21 @@ const App = function () {
 		window.scrollTo(0, 0)
 	}
 	const send = async function (action: Action) {
-		if (sending.current || offline) return
+		if (sending.current || !w) return
 		sending.current = true
 		setError("")
 		setBusy(true)
 		try {
-			const result = resultSchema.parse(await call("/action", action))
+			if (copy?.pending.length && action.op === "life" && action.action === "delete")
+				throw new RequestDenied("Finish syncing edits before permanent deletion.")
+			const result = offline
+				? await queueAction(w, action)
+				: resultSchema.parse(await call("/action", action))
 			await load()
 			if (result.open && result.open !== selected) open(result.open)
 			return result
 		} catch (e) {
+			if (!offline && !(e instanceof RequestDenied) && !(e instanceof AuthError)) markUncertain(action, w)
 			setError(
 				e instanceof TypeError
 					? "Connection lost. Check for changes before retrying."
@@ -227,7 +372,13 @@ const App = function () {
 	if (!w)
 		return (
 			<div className="guest">
-				<h2>{offline ? "Desktop unreachable. Reconnecting…" : "Opening your workspace…"}</h2>
+				<h2>
+					{offline
+						? "Desktop unreachable. No complete local copy here. Reconnect to finish setup."
+						: "Opening your workspace…"}
+				</h2>
+				{storage}
+				<button onClick={() => void load()}>Retry</button>
 			</div>
 		)
 	const attached = new Set(
@@ -278,8 +429,13 @@ const App = function () {
 											: "Resource"
 					const data = i.kind === "application" && w.items.find((d) => d.id === i.data)
 					const copy = data && data.kind === "data" && data.replica
-					const description =
-						match ? "Side chat" : status === "active" ? (i.kind === "task" ? "Task" : info) : status
+					const description = match
+						? "Side chat"
+						: status === "active"
+							? i.kind === "task"
+								? "Task"
+								: info
+							: status
 					const access = copy && (copy.access === "read" ? "View only" : "Shared")
 					const sync = copy && (copy.error ? "Sync paused" : copy.online ? access : "Offline")
 					return (
@@ -291,7 +447,8 @@ const App = function () {
 								<span className="grow">
 									<b>{i.title}</b>
 									<small>
-										{sync || description} · {copy && copy.pending.length > 0 && `${copy.pending.length} pending · `}
+										{sync || description} ·{" "}
+										{copy && copy.pending.length > 0 && `${copy.pending.length} pending · `}
 										{date(status === "snoozed" ? i.life.snoozeUntil : i.updated)}
 									</small>
 								</span>
@@ -312,153 +469,217 @@ const App = function () {
 			</div>
 		)
 	}
-	const props = { w, send, busy: busy || offline, open, reload: load }
+	const changeRow = async function (source: string, mutation: Mutation) {
+		if (sending.current || !w) return
+		sending.current = true
+		setBusy(true)
+		setError("")
+		try {
+			if (hasCopy(w)) await queueRow(w, source, mutation)
+			else {
+				const item = w.items.find((i) => i.id === source)
+				if (item?.kind !== "resource") throw Error("Missing resource.")
+				ownerReceiptSchema.parse(
+					await call("/owner-write", {
+						source,
+						mutation,
+						fields: sourceFields(item),
+						operation: crypto.randomUUID(),
+						workspaceId: w.workspaceId,
+						deviceId: w.deviceId,
+						checkpoint: w.checkpoint,
+					}),
+				)
+			}
+			setDraft(undefined)
+			if (!hasCopy(w)) await load()
+		} catch (e) {
+			setError("Not saved. " + String(e))
+			if (hasCopy(w)) setDraft({ source, mutation })
+		} finally {
+			sending.current = false
+			setBusy(false)
+		}
+	}
+	const props = {
+		w,
+		send,
+		busy: busy || !!draft,
+		open,
+		reload: load,
+		changeRow: w.workspaceId ? changeRow : undefined,
+	}
 	const dashboard = tab === "Today" && !search
 	return (
-		<div className="app">
-			<header>
-				<button onClick={() => setMenu(true)}>
-					<Menu /> D3
-				</button>
-				<button onClick={() => open("", "New task")}>
-					<Plus /> New task
-				</button>
-			</header>
-			{menu && <div className="shade" onClick={() => setMenu(false)} />}
-			<aside className={menu ? "shown" : ""}>
-				<div className="brand">
-					<img src="/icon-192.png" />
-					<b>Workspace</b>
-					<button onClick={() => setMenu(false)}>
-						<X />
-					</button>
-				</div>
-				<button className="primary" onClick={() => open("", "New task")}>
-					<Plus /> New task
-				</button>
-				<label className="search">
-					<Search />
-					<input
-						placeholder="Search all work"
-						value={search}
-						onChange={(e) => {
-							setSelected("")
-							setSearch(e.target.value)
-							setTab("Today")
-						}}
-						onKeyDown={(e) => {
-							if (e.key === "Enter") setMenu(false)
-						}}
-					/>
-				</label>
-				{search && <button onClick={() => setMenu(false)}>Show {visible.length} results</button>}
-				<nav>
-					{tabs.map(({ icon: Icon, name }) => (
-						<button
-							className={!item && !search && tab === name ? "active" : ""}
-							key={name}
-							onClick={() => open("", name)}
-						>
-							<Icon />
-							{name}
+		<OfflineContext value={offline}>
+			<PendingContext value={!!copy?.pending.length}>
+				<div className="app">
+					<header>
+						<button onClick={() => setMenu(true)}>
+							<Menu /> D3
 						</button>
-					))}
-				</nav>
-				{pins.length > 0 && (
-					<nav>
-						<small className="eyebrow">Pinned</small>
-						{pins.map((i) => (
-							<button key={i.id} onClick={() => open(i.id)}>
-								<Pin />
-								<span>{i.title}</span>
+						<button onClick={() => open("", "New task")}>
+							<Plus /> New task
+						</button>
+					</header>
+					{menu && <div className="shade" onClick={() => setMenu(false)} />}
+					<aside className={menu ? "shown" : ""}>
+						<div className="brand">
+							<img src="/icon-192.png" />
+							<b>Workspace</b>
+							<button onClick={() => setMenu(false)}>
+								<X />
 							</button>
-						))}
-					</nav>
-				)}
-				{(!w.background || offline || busy) && (
-					<div className="connection">
-						<i className={offline ? "off" : ""} />
-						{offline ? "Disconnected · retrying" : busy ? "Saving…" : "Desktop connected"}
-					</div>
-				)}
-			</aside>
-			<main>
-				{offline && (
-					<div className="warning">Desktop unreachable. Changes are paused until reconnection.</div>
-				)}
-				{error && (
-					<button className="toast" onClick={() => setError("")}>
-						{error}
-						<X />
-					</button>
-				)}
-				{w.notices?.map((n) => (
-					<div key={n.id} className="card row resource-notice">
-						<span className="grow">
-							<b>{n.title}</b> ·{" "}
-							{n.reason === "deleted"
-								? "The owner deleted this resource"
-								: n.reason === "expired"
-									? "The invitation expired"
-									: "The owner revoked access"}
-							. D3 removed the shared copy, personal views and pending edits. Conversations, independent work
-							and copies outside D3 remain. Data sent to providers cannot be recalled.
-						</span>
-						<button onClick={() => send({ op: "dismissNotice", id: n.id })}>Dismiss</button>
-					</div>
-				))}
-				{item ? (
-					<Work key={item.id} item={item} initialChat={initialChat} {...props} />
-				) : tab === "Settings" ? (
-					<Settings {...props} />
-				) : (
-					<div className="stack page">
-						<div>
-							<small className="eyebrow">
-								{search
-									? "All conversations and resources"
-									: new Date(now).toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" })}
-							</small>
-							<h1>{search ? "Search results" : dashboard ? "Your workspace" : tab}</h1>
 						</div>
-						{tab === "Resources" && <ReceiveResource {...props} />}
-						{(dashboard || tab === "New task") && <Compose {...props} />}
-						{dashboard && pins.length > 0 && (
-							<section>
-								<h2>Pinned</h2>
-								{rows(pins)}
-							</section>
+						<button className="primary" onClick={() => open("", "New task")}>
+							<Plus /> New task
+						</button>
+						<label className="search">
+							<Search />
+							<input
+								placeholder="Search all work"
+								value={search}
+								onChange={(e) => {
+									setSelected("")
+									setSearch(e.target.value)
+									setTab("Today")
+								}}
+								onKeyDown={(e) => {
+									if (e.key === "Enter") setMenu(false)
+								}}
+							/>
+						</label>
+						{search && <button onClick={() => setMenu(false)}>Show {visible.length} results</button>}
+						<nav>
+							{tabs.map(({ icon: Icon, name }) => (
+								<button
+									className={!item && !search && tab === name ? "active" : ""}
+									key={name}
+									onClick={() => open("", name)}
+								>
+									<Icon />
+									{name}
+								</button>
+							))}
+						</nav>
+						{pins.length > 0 && (
+							<nav>
+								<small className="eyebrow">Pinned</small>
+								{pins.map((i) => (
+									<button key={i.id} onClick={() => open(i.id)}>
+										<Pin />
+										<span>{i.title}</span>
+									</button>
+								))}
+							</nav>
 						)}
-						{tab !== "New task" && visible.length > 0 && (
-							<section>
-								{dashboard && <h2>Current work</h2>}
-								{rows(visible)}
-							</section>
+						{(!w.background || offline || busy) && (
+							<div className="connection">
+								<i className={offline ? "off" : ""} />
+								{offline
+									? "Disconnected · retrying"
+									: busy
+										? "Saving…"
+										: copy?.pending.length
+											? "Saved locally · pending"
+											: copy
+												? "Synced with desktop"
+												: "Desktop connected"}
+							</div>
 						)}
-						{(dashboard || tab === "New task") && (
-							<>
-								{!items.length && (
-									<p className="welcome">
-										Start with an example. Make a choice or edit an item, then pin what you want to keep.
-										Settle the conversation when you’re done.
+					</aside>
+					<main>
+						<SubmissionStatus />
+						{storage && <p className="danger">{storage}</p>}
+						{draft && (
+							<div className="card">
+								Unsaved · {JSON.stringify(draft.mutation)}
+								<button onClick={() => changeRow(draft.source, draft.mutation)}>Try saving again</button>
+								<button onClick={() => setDraft(undefined)}>Discard</button>
+							</div>
+						)}
+						{copy && (offline || copy.pending.length > 0) && (
+							<Sync copy={copy} reload={load} offline={offline} />
+						)}
+						{error && (
+							<button className="toast" onClick={() => setError("")}>
+								{error}
+								<X />
+							</button>
+						)}
+						{w.notices?.map((n) => (
+							<div key={n.id} className="card row resource-notice">
+								<span className="grow">
+									<b>{n.title}</b> ·{" "}
+									{n.reason === "deleted"
+										? "The owner deleted this resource"
+										: n.reason === "expired"
+											? "The invitation expired"
+											: "The owner revoked access"}
+									. D3 removed the shared copy, personal views and pending edits. Conversations, independent
+									work and copies outside D3 remain. Data sent to providers cannot be recalled.
+								</span>
+								<button onClick={() => send({ op: "dismissNotice", id: n.id })}>Dismiss</button>
+							</div>
+						))}
+						{item ? (
+							<Work key={item.id} item={item} initialChat={initialChat} {...props} />
+						) : tab === "Settings" ? (
+							<Settings {...props}>{copy && <Recovery copy={copy} reload={load} />}</Settings>
+						) : (
+							<div className="stack page">
+								<div>
+									<small className="eyebrow">
+										{search
+											? "All conversations and resources"
+											: new Date(now).toLocaleDateString([], {
+													weekday: "long",
+													month: "long",
+													day: "numeric",
+												})}
+									</small>
+									<h1>{search ? "Search results" : dashboard ? "Your workspace" : tab}</h1>
+								</div>
+								{tab === "Resources" && <ReceiveResource {...props} />}
+								{(dashboard || tab === "New task") && <Compose {...props} />}
+								{dashboard && pins.length > 0 && (
+									<section>
+										<h2>Pinned</h2>
+										{rows(pins)}
+									</section>
+								)}
+								{tab !== "New task" && visible.length > 0 && (
+									<section>
+										{dashboard && <h2>Current work</h2>}
+										{rows(visible)}
+									</section>
+								)}
+								{(dashboard || tab === "New task") && (
+									<>
+										{!items.length && (
+											<p className="welcome">
+												Start with an example. Make a choice or edit an item, then pin what you want to keep.
+												Settle the conversation when you’re done.
+											</p>
+										)}
+										<Examples send={send} busy={busy} />
+									</>
+								)}
+								{!visible.length && !dashboard && tab !== "New task" && (
+									<p className="muted">
+										{search
+											? "No matches. Search includes snoozed and archived work."
+											: tab === "Settled"
+												? "Settled work moves straight to Archive unless you set a delay."
+												: "Nothing here yet."}
 									</p>
 								)}
-								<Examples send={send} busy={busy || offline} />
-							</>
+							</div>
 						)}
-						{!visible.length && !dashboard && tab !== "New task" && (
-							<p className="muted">
-								{search
-									? "No matches. Search includes snoozed and archived work."
-									: tab === "Settled"
-										? "Settled work moves straight to Archive unless you set a delay."
-										: "Nothing here yet."}
-							</p>
-						)}
-					</div>
-				)}
-			</main>
-		</div>
+					</main>
+				</div>
+			</PendingContext>
+		</OfflineContext>
 	)
 }
 const root = document.getElementById("root")

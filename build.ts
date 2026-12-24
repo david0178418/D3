@@ -1,3 +1,5 @@
+import { isolationHeaders } from "./src/isolation"
+import { createHash } from "node:crypto"
 import { $ } from "bun"
 import { copyFile, mkdir, rm } from "node:fs/promises"
 import { dependencies, devDependencies, version, name } from "./package.json"
@@ -61,6 +63,22 @@ await Bun.write(`${output}/isolated.html`, `<!doctype html>
 <style>body { margin: 0; display: flow-root; font: 15px/1.5 system-ui, sans-serif; color: #193434 }</style>
 </head><body><script>${script}</script></body></html>`)
 
+// React may emit a literal closing tag. Escape before hashing so that
+// the inline offline editor and its CSP hash agree across Bun versions.
+const editorPath = `${output}/frame.js`
+const editor = await Bun.file(editorPath).text()
+await Bun.write(editorPath, editor.replace(/<\/script/gi, "<\\/script"))
+
+const shellFiles = [...assets, ...stylesAndFrame, "main.js", "frame.js", "isolated.html", "notices.txt"]
+const hashes = await Promise.all(shellFiles.map(async function (name) {
+	const content = await Bun.file(`${output}/${name}`).arrayBuffer()
+	return ["/" + name, "sha256-" + createHash("sha256").update(new Uint8Array(content)).digest("base64")]
+}))
+const worker = "const isolation = " + JSON.stringify(isolationHeaders) + "\nconst assets = " + JSON.stringify(Object.fromEntries(hashes)) + "\n" +
+	await Bun.file("public/worker.js").text()
+const cacheId = createHash("sha256").update(worker).digest("hex")
+await Bun.write(`${output}/worker.js`, `const shell = "d3-shell-${cacheId}"\n${worker}`)
+
 if (process.argv.includes("--desktop") || process.argv.includes("--start")) {
 	await rm("dist/app", { recursive: true, force: true })
 	await Bun.write("dist/app/package.json", JSON.stringify({
@@ -90,7 +108,7 @@ if (process.argv.includes("--desktop") || process.argv.includes("--start")) {
 			files: ["main.cjs", "!node_modules/**"],
 			extraResources: [
 				{ from: "dist", filter: [host, "server.js"] },
-				{ from: output, to: "public", filter: [...assets, ...stylesAndFrame, "main.js", "frame.js", "isolated.html", "notices.txt"] },
+				{ from: output, to: "public", filter: [...shellFiles, "worker.js"] },
 				{ from: "packaging", filter: ["Read-me.txt", "third-party/**"] },
 				"README.md",
 			],

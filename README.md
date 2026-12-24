@@ -1,6 +1,6 @@
 # D3
 
-Turn a request into a tool you can use again. Compare two images, ask someone to choose one, or keep an editable list for your next trip. D3 opens in its own Electron window on Windows and Linux. Your conversations, files and decisions stay on the host unless you share them or approve sending content to an online provider.
+Turn a request into a tool you can use again. Compare two images, ask someone to choose one, or keep an editable list for your next trip. D3 opens in its own Electron window on Windows and Linux. Your workspace is stored on the desktop and in browsers you pair. You control sharing and requests to online providers.
 
 This is a development preview for small personal workspaces. Pushing a matching [release tag](#desktop-releases) triggers checks and publishes both x64 packages on [Releases](https://github.com/david0178418/D3/releases) after they pass.
 
@@ -166,9 +166,17 @@ From the desktop, use **Settings → Owner devices**. Open the five-minute invit
 
 Guests need the private network, a browser, the link and a separate access code. Anyone with both has the stated access until expiry or revocation. Use one invitation per recipient. D3 verifies possession of both secrets. It does not check the recipient’s identity. Review the exact content before sharing. Decisions apply once to the displayed version. Live lists allow viewing or individual edits. Tool copies contain example or empty data. Conversation snapshots include only selected message text. **Settings → Shared links** revokes access. Downloaded copies remain with their recipients.
 
-For browser guests and paired devices, the desktop must stay awake and connected. Generated views use long polling for authorized inputs. Keep the proxy timeout above 10 seconds. Each commit wakes waiting clients. After interruption, the desktop checks access again and returns current records. Owner workspace and invitation metadata refresh separately.
+Browser guests need a reachable desktop. Keep the proxy timeout above 10 seconds for live view updates. Owner browsers also need a connection for model requests, sharing, permanent workspace deletion and changes to desktop settings. D3 never sends an offline prompt on reconnect. If a reply was interrupted, check the task history before trying again.
 
-Independent records and patches to different fields can save together. If the same field changes, compare the latest record with your proposed change and choose **Keep latest** or **Apply my change**. Deleted records cannot be overwritten. If a save loses its confirmation, D3 retries with the original operation ID. Use **Retry save** if confirmation still fails. Closing the view discards pending retries. Check the latest state before submitting a new change. Only a separate recipient D3 workspace queues saved edits while the owner is offline.
+### Working offline as an owner
+
+Open D3 while connected and check **Settings → Offline copy** in the browser profile you intend to use. The secure origin needs service workers, IndexedDB and Web Locks. Keep that profile private. The browser stores conversations, histories, images and application data locally. A separate installed profile may need its own setup. A device that stays disconnected cannot receive revocation immediately.
+
+Reopen the same address to search, open past versions, organize tasks and edit saved work. Generated apps require the same browser isolation support as online. Keep D3 open while the browser and desktop are both connected to deliver pending edits. Use **Retry connection** after an interruption. For received resources, a second delivery from the desktop to the resource owner may still be pending.
+
+Independent fields can merge. For a conflict, compare the original, proposed and current values. **Keep latest** drops contested fields. **Apply mine** checks the row version you reviewed. An unavailable record or changed binding can require a fresh edit. Check pending changes before clearing browser storage.
+
+**Download private recovery file** saves owner data, inline attachments and pending changes. Keep this file private. If site storage is cleared or evicted, you need a connection to load D3 again. Pair again to download confirmed data, then use **Review recovery file** in that same workspace to inspect earlier items and restore pending edits. D3 preserves operation IDs across retries. Recovery leaves current desktop history intact. Unconfirmed edits lost from the browser cannot be recovered from the desktop alone. An ordinary JSON export remains a separate readable archive.
 
 ## Storage and current limits
 
