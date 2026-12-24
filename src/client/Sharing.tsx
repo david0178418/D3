@@ -1,3 +1,4 @@
+import { CopyField } from "./CopyField"
 import { useEffect, useMemo, useState } from "react"
 import { z } from "zod"
 import {
@@ -85,32 +86,6 @@ const Content = function ({
 				/>
 			)}
 		</div>
-	)
-}
-
-const CopyField = function ({ label, value }: { label: string; value: string }) {
-	const [status, setStatus] = useState("Copy")
-	const copy = async function () {
-		try {
-			await navigator.clipboard.writeText(value)
-			setStatus("Copied")
-		} catch {
-			setStatus("Select and copy manually")
-		}
-	}
-	return (
-		<label>
-			{label}
-			<div className="row">
-				<input
-					style={{ flex: 1, minWidth: 100 }}
-					readOnly
-					value={value}
-					onClick={(e) => e.currentTarget.select()}
-				/>
-				<button onClick={copy}>{status}</button>
-			</div>
-		</label>
 	)
 }
 

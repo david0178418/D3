@@ -69,7 +69,7 @@ const clear = async function () {
 	await rm(home, { recursive: true, force: true, maxRetries: 3 })
 }
 
-export const claudeLogin = async function (method: string, signal: AbortSignal, apiKey?: string) {
+export const claudeLogin = async function (method: string, signal: AbortSignal, onLink: (url: string) => void, apiKey?: string) {
 	const account = profile.parse(method === "key" ? { method, apiKey } : { method })
 	if (existsSync(connection)) throw Error("Disconnect Claude first.")
 	await clear()
@@ -77,7 +77,7 @@ export const claudeLogin = async function (method: string, signal: AbortSignal, 
 		await mkdir(join(home, ".claude"), { recursive: true, mode: 0o700 })
 		if (account.method !== "key") {
 			const flag = account.method === "console" ? "--console" : "--claudeai"
-			await runCLI("Claude", ["auth", "login", flag], signal, { browser: true })
+			await runCLI("Claude", ["auth", "login", flag], signal, { onLink })
 		}
 		await verify(account, signal)
 		await writeFile(connection, JSON.stringify(account), { mode: 0o600 })

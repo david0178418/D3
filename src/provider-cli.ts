@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, rm } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
 import { delimiter, isAbsolute, join, resolve } from "node:path"
 import { stripVTControlCharacters } from "node:util"
@@ -9,19 +9,10 @@ export const providerHome = function (provider: CLI | "ChatGPT") {
 	return resolve(process.env.D3_HOME ?? join(homedir(), ".local/share/d3"), "providers", provider)
 }
 
-// Allow the native login flow to launch the desktop browser. Inference has
-// its own home and never inherits browser access, API keys or CLI settings.
-const environment = async function (provider: CLI, cwd: string, browser: boolean, apiKey?: string) {
+const environment = function (provider: CLI, browser: boolean, apiKey?: string) {
 	const env = process.env
 	const home = providerHome(provider)
 	const user = browser && provider === "Codex" ? homedir() : home
-	let opener = process.platform === "linux" && browser ? "xdg-open" : undefined
-	if (provider === "Claude" && opener) {
-		// Keep Claude's machine-level Console credentials isolated. Only the
-		// desktop browser should use the real home and browser preferences.
-		opener = join(cwd, "xdg-open")
-		await writeFile(opener, '#!/bin/sh\nexport HOME="$D3_BROWSER_HOME"\nexec xdg-open "$@"\n', { mode: 0o700 })
-	}
 	return {
 		HOME: user,
 		USERPROFILE: user,
@@ -34,8 +25,8 @@ const environment = async function (provider: CLI, cwd: string, browser: boolean
 		TEMP: tmpdir(),
 		TMP: tmpdir(),
 		...(browser && {
-			BROWSER: opener,
-			D3_BROWSER_HOME: provider === "Claude" ? homedir() : undefined,
+			// The host opens the URL outside the isolated CLI environment on Linux.
+			BROWSER: process.platform === "linux" ? "/bin/true" : undefined,
 			DISPLAY: env.DISPLAY,
 			XAUTHORITY: env.XAUTHORITY,
 			WAYLAND_DISPLAY: env.WAYLAND_DISPLAY,
@@ -47,8 +38,22 @@ const environment = async function (provider: CLI, cwd: string, browser: boolean
 	}
 }
 
-// Only the short-lived, manually entered code belongs in the desktop UI.
-// Never forward the raw CLI output or authentication URLs.
+// Read complete lines only. Codex uses stderr and Claude uses stdout.
+// The host validates the endpoint before displaying or opening a candidate.
+const readLinks = async function (stream: ReadableStream<Uint8Array>, onLink: (url: string) => void) {
+	const decoder = new TextDecoder()
+	let partial = ""
+	const scan = function (line: string) {
+		for (const match of stripVTControlCharacters(line).matchAll(/https:\/\/[^\s]+/g)) onLink(match[0])
+	}
+	for await (const chunk of stream) {
+		const lines = (partial + decoder.decode(chunk, { stream: true })).split("\n")
+		partial = lines.pop() ?? ""
+		for (const line of lines) scan(line)
+	}
+	scan(partial + decoder.decode())
+}
+
 const readOutput = async function (stdout: ReadableStream<Uint8Array>, onDeviceCode?: OnDeviceCode) {
 	if (!onDeviceCode) return new Response(stdout).text()
 	let text = ""
@@ -71,27 +76,31 @@ export const runCLI = async function (
 	provider: CLI,
 	args: string[],
 	signal: AbortSignal,
-	{ input, browser = false, apiKey, onDeviceCode }: { apiKey?: string; input?: string; browser?: boolean; onDeviceCode?: OnDeviceCode } = {},
+	{ input, onLink, apiKey, onDeviceCode }: { apiKey?: string; input?: string; onLink?: (url: string) => void; onDeviceCode?: OnDeviceCode } = {},
 ) {
 	const cwd = await mkdtemp(join(tmpdir(), "d3-request-"))
 	try {
-		const env = await environment(provider, cwd, browser, apiKey)
+		const env = environment(provider, !!onLink, apiKey)
 		signal.throwIfAborted()
 		const child = Bun.spawn([executable(provider), ...args], {
 			cwd,
 			env,
 			stdin: input === undefined ? "ignore" : Buffer.from(input),
 			stdout: "pipe",
-			stderr: "ignore",
+			stderr: onLink ? "pipe" : "ignore",
 			signal,
 			killSignal: "SIGTERM",
 			maxBuffer: 4 * 1024 * 1024,
 			windowsHide: true,
 		})
-		const [status, output] = await Promise.all([child.exited, readOutput(child.stdout, onDeviceCode)])
+		const [status, output] = await Promise.all([
+			child.exited,
+			onLink ? readLinks(child.stdout, onLink) : readOutput(child.stdout, onDeviceCode),
+			onLink && child.stderr ? readLinks(child.stderr, onLink) : undefined,
+		])
 		signal.throwIfAborted()
 		if (status !== 0) throw Error("Provider failed.")
-		return output.trim()
+		return output?.trim() ?? ""
 	} finally {
 		await rm(cwd, { recursive: true, force: true })
 	}

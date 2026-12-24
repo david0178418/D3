@@ -1,3 +1,4 @@
+import { LoginLink } from "./CopyField"
 import { useEffect, useRef, useState } from "react"
 import { z } from "zod"
 import { call, type Panel } from "./api"
@@ -56,6 +57,7 @@ export const ChatGPT = function ({ w, reload }: WorkspaceProps & { reload: () =>
 	const [welcome, setWelcome] = useState(false)
 	const [pending, setPending] = useState<Change["action"]>()
 	const [error, setError] = useState("")
+	const [attempt, setAttempt] = useState("")
 	const running = useRef<AbortController>(undefined)
 	useEffect(() => () => running.current?.abort(), [])
 
@@ -63,12 +65,14 @@ export const ChatGPT = function ({ w, reload }: WorkspaceProps & { reload: () =>
 		if (running.current) return
 		const controller = new AbortController()
 		running.current = controller
+		const id = crypto.randomUUID()
+		setAttempt(id)
 		setPending(request.action)
 		setError("")
 		try {
 			const response = await call(
 				"/provider",
-				{ provider: "ChatGPT", ...request },
+				{ provider: "ChatGPT", ...request, attempt: request.action === "login" ? id : undefined },
 				AbortSignal.any([controller.signal, AbortSignal.timeout(610000)]),
 			)
 			const { welcome, warning } = result.parse(response)
@@ -120,6 +124,7 @@ export const ChatGPT = function ({ w, reload }: WorkspaceProps & { reload: () =>
 							</button>
 						)}
 					</div>
+					{pending === "login" && <LoginLink url={w.loginLinks?.[attempt]} />}
 				</>
 			)}
 			{account && (

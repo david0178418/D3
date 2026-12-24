@@ -54,6 +54,7 @@ export const logout = async function (provider: Cloud) {
 
 const signIn = async function (
 	signal: AbortSignal,
+	onLink: (url: string) => void,
 	method: string,
 	apiKey?: string,
 	onDeviceCode?: OnDeviceCode,
@@ -64,7 +65,7 @@ const signIn = async function (
 	} else if (method === "device" && onDeviceCode) {
 		await runCLI("Codex", [...args, "--device-auth"], signal, { onDeviceCode })
 	} else if (method === "browser") {
-		await runCLI("Codex", args, signal, { browser: true })
+		await runCLI("Codex", args, signal, { onLink })
 	} else throw Error("Unknown Codex sign-in method.")
 	await runCLI("Codex", [...args, "status"], AbortSignal.any([signal, AbortSignal.timeout(15_000)]))
 }
@@ -72,6 +73,7 @@ const signIn = async function (
 export const login = async function (
 	provider: Exclude<Cloud, "ChatGPT">,
 	signal: AbortSignal,
+	onLink: (url: string) => void,
 	method = "browser",
 	apiKey?: string,
 	onDeviceCode?: OnDeviceCode,
@@ -79,11 +81,11 @@ export const login = async function (
 	if (changing.has(provider) || available().includes(provider)) throw Error("Already connecting or signed in.")
 	changing.add(provider)
 	try {
-		if (provider === "Claude") return await claudeLogin(method, signal, apiKey)
-		if (provider === "Grok") return await grokLogin(signal, method === "key" ? apiKey : undefined)
+		if (provider === "Claude") return await claudeLogin(method, signal, onLink, apiKey)
+		if (provider === "Grok") return await grokLogin(signal, onLink, method === "key" ? apiKey : undefined)
 		await clearProfile()
 		await mkdir(codexHome, { recursive: true, mode: 0o700 })
-		await signIn(signal, method, apiKey, onDeviceCode)
+		await signIn(signal, onLink, method, apiKey, onDeviceCode)
 		signal.throwIfAborted()
 		await writeFile(marker, "", { mode: 0o600 })
 	} catch {
