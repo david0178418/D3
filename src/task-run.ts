@@ -1,0 +1,183 @@
+import { destination } from "./providers"
+import { reviewedHistory } from "./conversation"
+import { Denied, legacyValues } from "./bindings"
+import {
+	latest,
+	sampleView,
+	type Action,
+	type State,
+	type Item,
+	type Resource,
+	type View,
+	type Task,
+} from "./shared"
+import type { Job } from "./domain"
+
+type Run = Extract<Action, { op: "run" }>
+type Creation = { task: string; resource: string; rows: string[] }
+
+export const requireItem = function (state: Pick<State, "items">, id: string) {
+	const item = state.items.find((i) => i.id === id)
+	if (!item) throw new Denied("This item is no longer available.")
+	return item
+}
+const conflict = "This has changed. Review the latest version and try again."
+export const current = function (item: Item, version?: number) {
+	if (item.kind !== "resource" || item.history.length !== version) throw new Denied(conflict)
+	return item
+}
+
+export const record = function (title: string, now: number) {
+	return { id: crypto.randomUUID(), title, updated: now, life: { pinned: false } }
+}
+export const resource = function (title: string, view: View, now: number): Resource {
+	return { ...record(title, now), kind: "resource", history: [view], fixed: false }
+}
+
+export const finish = function (
+	state: Pick<State, "items">,
+	task: Task,
+	output: { title: string; view: View; reply: string },
+	now: number,
+	temporary = false,
+	creation?: Creation,
+) {
+	const result = resource(output.title, output.view, now)
+	if (creation) {
+		result.id = creation.resource
+		if (output.view.kind !== "compare") {
+			if (
+				creation.rows.length !== legacyValues(output.view).length ||
+				new Set(creation.rows).size !== creation.rows.length
+			)
+				throw new Denied("Missing or repeated row IDs in the new resource.")
+			result.rowHistory = [creation.rows.map((id) => ({ id, version: 1 }))]
+		}
+	}
+	result.task = task.id
+	result.temporary = temporary
+	state.items.push(result)
+	if (task.messages.length === 1) task.title = output.title
+	task.messages.push({ role: "assistant", text: output.reply, resource: result.id })
+	task.activity.push("Saved " + output.view.kind + " · version 1")
+	task.updated = now
+	task.status = "finished"
+}
+
+export const begin = function (
+	state: Pick<State, "items">,
+	a: Run,
+	now: number,
+	creation?: Creation,
+): { open: string; job?: Job } {
+	const { request, images, prompt } = a
+	if (
+		creation &&
+		(creation.task === creation.resource ||
+			state.items.some((i) => i.id === creation.task || i.id === creation.resource))
+	)
+		throw new Denied("An item already uses this identifier.")
+	const task: Item = a.task
+		? requireItem(state, a.task)
+		: {
+				...record(prompt.slice(0, 70), now),
+				kind: "task",
+				messages: [],
+				activity: [],
+				status: "finished",
+				source: a.source,
+			}
+	if (task.kind !== "task" || task.status === "working" || task.proposal || task.life.settledAt !== undefined)
+		throw new Denied("Open an idle, active task first.")
+	const source = a.source ? current(requireItem(state, a.source), a.version) : undefined
+	if (source?.temporary && source.task !== task.id) throw new Denied("Keep the reply as a resource first.")
+	if (source && task.source !== source.id && !task.messages.some((m) => m.resource === source.id))
+		throw new Denied("Start a new task for this resource.")
+	const history =
+		request.via === "ollama" || request.via === "cloud"
+			? reviewedHistory(task, request.historyThrough)
+			: undefined
+	if (request.via === "ollama" && request.permission === "granted") {
+		if (task.grant !== request.model) throw new Denied("Approve this model first.")
+		if (request.historyThrough !== undefined && !task.grantIncludesHistory)
+			throw new Denied("Review and approve conversation history first.")
+	}
+	if (!a.task) {
+		if (creation) task.id = creation.task
+		state.items.push(task)
+	}
+	task.messages.push({ role: "you", text: prompt, images })
+	task.updated = now
+	const input = source ? latest(source) : undefined
+	const open = task.id
+	if (request.via === "ollama" || request.via === "cloud") {
+		if (request.permission === "remember") {
+			task.grant = request.model
+			task.grantIncludesHistory = request.historyThrough !== undefined ? true : undefined
+		}
+		task.model = request.model
+		task.status = "working"
+		task.activity.push("Approved · request to " + destination(request.model))
+		return {
+			open,
+			job: {
+				id: open,
+				prompt,
+				history,
+				temporary: request.temporary,
+				model: request.model,
+				images,
+				source: input,
+			},
+		}
+	}
+	if (request.via === "reuse") {
+		if (!source || !input) throw new Denied("Select a resource first.")
+		if (input.kind === "compare" && images) {
+			finish(
+				state,
+				task,
+				{
+					title: "New comparison",
+					view: { kind: "compare", images },
+					reply: "Compare the new pair. The original is unchanged.",
+				},
+				now,
+				false,
+				creation,
+			)
+		} else {
+			task.status = "finished"
+			task.messages.push({
+				role: "assistant",
+				text: source.fixed
+					? "Here is a fixed snapshot. Changes to the original stay separate."
+					: "Here is the live resource. Changes carry over to every live view.",
+				resource: source.id,
+			})
+		}
+	} else {
+		if (request.example === "compare" && !images) throw new Denied("Select both images.")
+		const title = { compare: "Two color studies", list: "Household list", chart: "Monthly budget" }[
+			request.example
+		]
+		task.activity.push("Opened a built-in example")
+		finish(
+			state,
+			task,
+			{
+				title,
+				view: sampleView(request.example, images),
+				reply: {
+					compare: "Move the divider to compare both versions, then choose one.",
+					list: "Coffee needs an aisle. You can correct any group here.",
+					chart: "Here is the monthly breakdown.",
+				}[request.example],
+			},
+			now,
+			false,
+			creation,
+		)
+	}
+	return { open }
+}

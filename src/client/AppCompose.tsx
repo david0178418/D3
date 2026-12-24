@@ -1,3 +1,4 @@
+import { useModelPause } from "./connection"
 import { PlanUsage } from "./ChatGPT"
 import { destination } from "../providers"
 import { Plus, ShieldCheck, X } from "lucide-react"
@@ -70,6 +71,7 @@ const Suggestions = function ({
 	request: Build
 	add: (item: Item) => void
 }) {
+	const pause = useModelPause()
 	const [selected, setSelected] = useState<string[]>([])
 	const [busy, setBusy] = useState(false)
 	const [error, setError] = useState("")
@@ -162,7 +164,7 @@ const Suggestions = function ({
 					{busy ? (
 						<button onClick={() => running.current?.abort()}>Stop search</button>
 					) : (
-						<button disabled={!ids.length} onClick={suggest}>
+						<button disabled={!!pause || !ids.length} onClick={suggest}>
 							Allow once and suggest
 						</button>
 					)}

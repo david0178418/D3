@@ -154,7 +154,7 @@ export const ChatGPT = function ({ w, reload }: WorkspaceProps & { reload: () =>
 					<small>
 						{w.models.includes("ChatGPT")
 							? "Using ChatGPT plan · " + (w.desktop ? "Sign out to switch accounts" : models[0]?.name ?? selected)
-							: models.length ? "Choose a ChatGPT model above" : "Refresh models and choose a model on the desktop"}
+							: models.length && w.desktop ? "Choose a ChatGPT model above" : "Refresh models and choose a model on the desktop"}
 						{" · "}<ManageUsage />
 					</small>
 				</>

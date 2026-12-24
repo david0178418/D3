@@ -1,3 +1,5 @@
+import { ContentEditor } from "./ContentEditor"
+import { isLocal } from "./offline"
 import { useRef, useState } from "react"
 import {
 	ArrowUpRight,
@@ -40,12 +42,14 @@ const Viewer = function ({
 	busy,
 	open,
 	inline = false,
+	changeRow,
 }: { r: Resource; inline?: boolean } & Props) {
 	const [preview, setPreview] = useState<{ view: View; base: number }>()
 	const [error, setError] = useState("")
 	const view = latest(r)
 	const version = r.history.length
 	const previous = r.history.at(-2)
+	const [editing, setEditing] = useState(false)
 	const [copy, setCopy] = useState(false)
 	const [name, setName] = useState(r.title + " copy")
 	const [share, setShare] = useState(false)
@@ -73,6 +77,12 @@ const Viewer = function ({
 				choice={r.choice}
 				busy={busy}
 				onChoose={editable ? (choice) => send({ op: "choose", id: r.id, version, choice }) : undefined}
+				index={editable && !r.temporary && changeRow ? r.rowHistory?.at(-1) : undefined}
+				mutate={
+					editable && !r.temporary && changeRow && r.rowHistory?.length
+						? (mutation) => changeRow(r.id, mutation)
+						: undefined
+				}
 				onEdit={editable ? (view) => send({ op: "edit", id: r.id, version, view }) : undefined}
 			/>
 			<div className="row controls">
@@ -94,6 +104,21 @@ const Viewer = function ({
 						<button onClick={() => setCopy(true)}>
 							<Copy /> Keep view
 						</button>
+					</>
+				)}
+				{editable && (view.kind === "chart" || view.kind === "document") && (
+					<>
+						<button onClick={() => setEditing(true)}>Edit {view.kind}</button>
+						{editing && (
+							<ContentEditor
+								id={r.id}
+								version={version}
+								view={view}
+								busy={busy}
+								send={send}
+								close={() => setEditing(false)}
+							/>
+						)}
 					</>
 				)}
 				{previous && (
@@ -513,7 +538,9 @@ export const Work = function ({ item, initialChat, ...props }: Props & { item: I
 				<Modal title="Permanently delete?" close={close}>
 					<b>{item.title}</b>
 					<p>
-						This removes its history and ends {shares.length} shared links.{" "}
+						{isLocal(w)
+							? "Reconnect to check active shares and confirm permanent deletion."
+							: "This removes its history and ends " + shares.length + " shared links."}{" "}
 						{item.kind === "task"
 							? "Saved resources remain available. Task-only replies will be removed."
 							: ""}
@@ -544,7 +571,7 @@ export const Work = function ({ item, initialChat, ...props }: Props & { item: I
 					{w.revision !== deletion && <p>Work changed. Close this preview and review the latest details.</p>}
 					<button
 						className="danger"
-						disabled={!!dependencies.length || w.revision !== deletion}
+						disabled={isLocal(w) || !!dependencies.length || w.revision !== deletion}
 						onClick={() => life("delete")}
 					>
 						Delete permanently

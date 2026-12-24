@@ -1,12 +1,12 @@
-import { destination } from "./providers"
+import { begin, record, resource, requireItem, current } from "./task-run"
 import { randomBytes } from "node:crypto"
 import { beginBuild, manageApp, type BuildJob } from "./app-domain"
-import { Denied, sourceRows } from "./bindings"
-import { reviewedHistory, type History } from "./conversation"
+import { Denied } from "./bindings"
+import type { History } from "./conversation"
 import { endShare, grantResource } from "./resource-host"
 import { forgetViews } from "./replica"
 import { directFrame, currentGrant, guestFrames, reviewGrant } from "./grants"
-import { indexView } from "./records"
+import { mutate } from "./view-edits"
 import { askSide, manageSide, type SideJob } from "./side-chat"
 import { digest } from "./storage"
 import { refresh, reopen, settle, type Policy } from "./lifecycle"
@@ -14,7 +14,6 @@ import {
 	covers,
 	latest,
 	pending,
-	sampleView,
 	subjects,
 	template,
 	type Action,
@@ -33,16 +32,8 @@ export { Denied }
 export const secret = function () {
 	return randomBytes(32).toString("base64url")
 }
-export const requireItem = function (state: State, id: string) {
-	const item = state.items.find((i) => i.id === id)
-	if (!item) throw new Denied("This item is no longer available.")
-	return item
-}
+export { requireItem } from "./task-run"
 const conflict = "This has changed. Review the latest version and try again."
-const current = function (item: Item, version?: number) {
-	if (item.kind !== "resource" || item.history.length !== version) throw new Denied(conflict)
-	return item
-}
 
 export const maintain = function (state: State, now: number, policy?: Policy) {
 	for (const item of state.items) {
@@ -73,32 +64,7 @@ export const maintain = function (state: State, now: number, policy?: Policy) {
 	if (state.items.length < count) maintain(state, now)
 }
 
-const record = function (title: string, now: number) {
-	return { id: crypto.randomUUID(), title, updated: now, life: { pinned: false } }
-}
-const resource = function (title: string, view: View, now: number): Resource {
-	return { ...record(title, now), kind: "resource", history: [view], fixed: false }
-}
-
-export const finish = function (
-	state: State,
-	task: Task,
-	output: { title: string; view: View; reply: string },
-	now: number,
-	temporary = false,
-) {
-	const result = resource(output.title, output.view, now)
-	result.task = task.id
-	result.temporary = temporary
-	state.items.push(result)
-	if (task.messages.length === 1) task.title = output.title
-	task.messages.push({ role: "assistant", text: output.reply, resource: result.id })
-	task.activity.push("Saved " + output.view.kind + " · version 1")
-	task.updated = now
-	task.status = "finished"
-}
-
-type Run = Extract<Action, { op: "run" }>
+export { finish } from "./task-run"
 export type Job =
 	| BuildJob
 	| SideJob
@@ -111,147 +77,6 @@ export type Job =
 			images?: [string, string]
 			source?: View
 	  }
-const begin = function (state: State, a: Run, now: number): { open: string; job?: Job } {
-	const { request, images, prompt } = a
-	const task: Item = a.task
-		? requireItem(state, a.task)
-		: {
-				...record(prompt.slice(0, 70), now),
-				kind: "task",
-				messages: [],
-				activity: [],
-				status: "finished",
-				source: a.source,
-			}
-	if (task.kind !== "task" || task.status === "working" || task.proposal || task.life.settledAt !== undefined)
-		throw new Denied("Open an idle, active task first.")
-	const source = a.source ? current(requireItem(state, a.source), a.version) : undefined
-	if (source?.temporary && source.task !== task.id) throw new Denied("Keep the reply as a resource first.")
-	if (source && task.source !== source.id && !task.messages.some((m) => m.resource === source.id))
-		throw new Denied("Start a new task for this resource.")
-	const history = request.via === "ollama" || request.via === "cloud" ? reviewedHistory(task, request.historyThrough) : undefined
-	if (request.via === "ollama" && request.permission === "granted") {
-		if (task.grant !== request.model) throw new Denied("Approve this model first.")
-		if (request.historyThrough !== undefined && !task.grantIncludesHistory)
-			throw new Denied("Review and approve conversation history first.")
-	}
-	if (!a.task) state.items.push(task)
-	task.messages.push({ role: "you", text: prompt, images })
-	task.updated = now
-	const input = source ? latest(source) : undefined
-	const open = task.id
-	if (request.via === "ollama" || request.via === "cloud") {
-		if (request.permission === "remember") {
-			task.grant = request.model
-			task.grantIncludesHistory = request.historyThrough !== undefined ? true : undefined
-		}
-		task.model = request.model
-		task.status = "working"
-		task.activity.push("Approved · request to " + destination(request.model))
-		return {
-			open,
-			job: {
-				id: open,
-				prompt,
-				history,
-				temporary: request.temporary,
-				model: request.model,
-				images,
-				source: input,
-			},
-		}
-	}
-	if (request.via === "reuse") {
-		if (!source || !input) throw new Denied("Select a resource first.")
-		if (input.kind === "compare" && images) {
-			finish(
-				state,
-				task,
-				{
-					title: "New comparison",
-					view: { kind: "compare", images },
-					reply: "Compare the new pair. The original is unchanged.",
-				},
-				now,
-			)
-		} else {
-			task.status = "finished"
-			task.messages.push({
-				role: "assistant",
-				text: source.fixed
-					? "Here is a fixed snapshot. Changes to the original stay separate."
-					: "Here is the live resource. Changes carry over to every live view.",
-				resource: source.id,
-			})
-		}
-	} else {
-		if (request.example === "compare" && !images) throw new Denied("Select both images.")
-		const title = { compare: "Two color studies", list: "Household list", chart: "Monthly budget" }[
-			request.example
-		]
-		task.activity.push("Opened a built-in example on this desktop")
-		finish(
-			state,
-			task,
-			{
-				title,
-				view: sampleView(request.example, images),
-				reply: {
-					compare: "Move the divider to compare both versions, then choose one.",
-					list: "Coffee needs an aisle. You can correct any group here.",
-					chart: "Here is the monthly breakdown.",
-				}[request.example],
-			},
-			now,
-		)
-	}
-	return { open }
-}
-
-const mutate = function (state: State, item: Resource, a: GuestAction, now: number, guest?: string) {
-	if (item.fixed || item.history.length !== a.version) throw new Denied(conflict)
-	const before = latest(item)
-	if (a.op === "choose") {
-		if (before.kind !== "compare" || item.choice)
-			throw new Denied("A decision is already recorded or unavailable.")
-		const origin = state.items.find((i) => i.id === item.task)
-		if (guest && origin?.kind !== "task") throw new Denied("The original task is no longer available.")
-		item.decisionShare = guest
-		item.choice = a.choice
-		item.choiceVersion = a.version
-		if (origin?.kind === "task") {
-			const note = a.choice.note.trim()
-			origin.messages.push({
-				role: guest ? "guest" : "you",
-				text:
-					"Chose " +
-					(a.choice.index ? "B" : "A") +
-					" · " +
-					item.title +
-					" v" +
-					a.version +
-					(note ? " — " + note : ""),
-			})
-			origin.updated = now
-		}
-	} else {
-		if (a.view.kind !== before.kind) throw new Denied("The interface type has changed.")
-		if (guest) {
-			if (before.kind !== "list" || a.view.kind !== "list")
-				throw new Denied("Only list items can be changed.")
-			const rows = a.view.rows
-			const changed = before.rows.filter((row, i) => JSON.stringify(row) !== JSON.stringify(rows[i])).length
-			if (rows.length < before.rows.length || changed + rows.length - before.rows.length !== 1)
-				throw new Denied("Change one item at a time.")
-		}
-		if (item.choice) throw new Denied("Start a fresh comparison to keep the recorded decision.")
-		const rows = item.rowHistory ? sourceRows(item) : undefined
-		item.history.push(a.view)
-		if (rows) indexView(item, rows)
-	}
-	item.updated = now
-}
-
 export const guestGrant = function (state: State, id: string, code: string, now: number) {
 	const share = state.shares.find((s) => s.id === id && s.expires > now && s.codeHash === digest(code))
 	if (!share || !currentGrant(state.items, share))

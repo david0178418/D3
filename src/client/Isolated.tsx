@@ -24,6 +24,10 @@ const send = function (port: MessagePort, data: ToApplication) {
 
 const Running = function (props: Props & { stop: (reason: string) => void }) {
 	const frame = useRef<HTMLIFrameElement>(null)
+	// An iframe sandbox on the initial request bypasses the service worker.
+	// Its cache-only route requires CSP sandbox allow-scripts from the start.
+	// Reinstate the attribute before sending data to cover later navigations.
+	const [cached] = useState(() => !!navigator.serviceWorker?.controller)
 	const loaded = useRef(false)
 	const stopped = useRef(false)
 	const latest = useRef(props)
@@ -63,6 +67,7 @@ const Running = function (props: Props & { stop: (reason: string) => void }) {
 			const port = event.ports[0]
 			if (event.data !== "d3-app-ready" || event.ports.length !== 1 || !port) return
 			window.removeEventListener("message", connect)
+			frame.current?.setAttribute("sandbox", "allow-scripts")
 			channel.current = port
 			port.onmessage = async function (event: MessageEvent<unknown>) {
 				if (channel.current !== port) return
@@ -120,9 +125,9 @@ const Running = function (props: Props & { stop: (reason: string) => void }) {
 			<iframe
 				ref={frame}
 				title="Generated application"
-				sandbox="allow-scripts"
+				sandbox={cached ? undefined : "allow-scripts"}
 				referrerPolicy="no-referrer"
-				src="/isolated.html"
+				src={cached ? "/offline-isolated.html" : "/isolated.html"}
 				style={{ display: "block", border: 0, width: "100%", height }}
 				onLoad={() => {
 					if (loaded.current) stop("The application tried to navigate away.")

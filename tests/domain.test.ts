@@ -391,3 +391,35 @@ test("an interrupted save preserves the last committed task and its private pend
 		}
 	})
 })
+
+test("a failed receipt write rolls back the workspace and leaves the last sync checkpoint usable", () => {
+	onDisk((dir) => {
+		const store = storage(dir)
+		const first = sample("list")
+		const receipt = { operation: crypto.randomUUID(), digest: "original", result: "{}" }
+		const identity = store.workspaceId
+		try {
+			store.save(first.state, receipt)
+		} finally {
+			store.close()
+		}
+		// Simulate a second commit racing a retry of the same operation. The
+		// unique receipt insert fails after staging the new workspace content.
+		const retry = storage(dir)
+		try {
+			expect(retry.receipt(receipt.operation)).toEqual(receipt)
+			expect(() => retry.save(workspace(), { ...receipt, digest: "different" })).toThrow()
+		} finally {
+			retry.close()
+		}
+		const reopened = storage(dir)
+		try {
+			expect(reopened.workspaceId).toBe(identity)
+			expect(reopened.recognizes(store.checkpoint)).toBe(true)
+			expect(reopened.receipt(receipt.operation)).toEqual(receipt)
+			expect(reopened.state.items.map((item) => item.id)).toEqual(first.state.items.map((item) => item.id))
+		} finally {
+			reopened.close()
+		}
+	})
+})

@@ -4,7 +4,7 @@
 	"scope": "/",
 	"name": "D3 Workspace",
 	"short_name": "D3",
-	"description": "Pick up a task, share a list or make a decision.",
+	"description": "Open your workspace online or offline. Model requests need a connected desktop.",
 	"display": "standalone",
 	"theme_color": "#105550",
 	"background_color": "#f8f7f2",

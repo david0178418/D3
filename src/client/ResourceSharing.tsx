@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useContext, useState } from "react"
 import { Link2, RefreshCw, Share2, Table2 } from "lucide-react"
 import type { AppInput, AppRow, Field, Mutation, Values } from "../applications"
 import { canEdit } from "../bindings"
@@ -7,6 +7,7 @@ import { latest, type Application, type Resource } from "../shared"
 import { date, type Panel } from "./api"
 import { Modal } from "./Compose"
 import { Runtime } from "./Runtime"
+import { OfflineContext } from "./connection"
 import { Sharing } from "./Sharing"
 
 export const ReceiveResource = function ({ w, send }: Panel) {
@@ -20,7 +21,16 @@ export const ReceiveResource = function ({ w, send }: Panel) {
 		setLink("")
 		setCode("")
 	}
-	if (!w.desktop) return <small>Open shared resources on your D3 desktop first.</small>
+	if (!w.desktop) return (
+		<details className="card">
+			<summary>Open shared resource</summary>
+			<p>
+				On your desktop, choose Resources → Open shared resource. Check the owner’s address and enter
+				the invitation link and code there. Once accepted, the resource appears here automatically
+				when connected.
+			</p>
+		</details>
+	)
 	return (
 		<div className="row">
 			<button onClick={() => setOpen(true)}>
@@ -80,7 +90,9 @@ export const ReceiveResource = function ({ w, send }: Panel) {
 }
 
 const SyncStatus = function ({ id, replica, send }: Pick<Panel, "send"> & { id: string; replica: Replica }) {
-	const { online, access, pending, conflict, error, expires } = replica
+	const offline = useContext(OfflineContext)
+	const { access, pending, conflict, error, expires } = replica
+	const online = replica.online && !offline
 	const writable = access === "edit"
 	const latestValues = conflict?.latest?.values
 	const patch = conflict?.mutation.op === "update" ? conflict.mutation.values : undefined
@@ -102,13 +114,17 @@ const SyncStatus = function ({ id, replica, send }: Pick<Panel, "send"> & { id: 
 			</div>
 			<div className="row controls">
 				<span className="grow">
-					{error ? "Sync paused" : online ? "Owner connected" : "Owner offline · using local copy"}
-					{pending.length > 0 ? " · " + pending.length + " pending" : online && !error && " · Up to date"}
+					{offline ? "Desktop unreachable · using local copy" : error ? "Sync paused" : online ? "Owner connected" : "Owner offline · using local copy"}
+					{pending.length > 0 ? " · " + pending.length + " saved on desktop, pending with owner" : online && !error && " · Up to date"}
 				</span>
-				<button onClick={() => send({ op: "sync", id })}>
+				<button disabled={offline} onClick={() => send({ op: "sync", id })}>
 					<RefreshCw /> Sync now
 				</button>
 			</div>
+			<small>
+				Changes travel through your desktop to the owner. Disconnected copies cannot be recalled
+				immediately. Expiry or confirmed removal clears this copy and its pending edits.
+			</small>
 			{error && <p className="danger">{error}</p>}
 			{!writable && pending.length > 0 && (
 				<div>
@@ -376,6 +392,7 @@ export const ResourceSharing = function ({ w, send, item, reload }: SharingProps
 			{dialog === "records" && data && (
 				<Modal title={item.title} close={close}>
 					<Runtime
+						workspace={w}
 						key={item.history.length}
 						path={[{ id: item.id, version: item.history.length }]}
 						reload={reload}

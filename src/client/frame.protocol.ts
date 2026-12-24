@@ -7,12 +7,14 @@ export const inputSchema = z.strictObject({
 	view: viewSchema,
 	choice: choiceSchema.optional(),
 	editable: z.boolean(),
+	rowIds: z.array(z.uuid()).optional(),
 	decidable: z.boolean(),
 	busy: z.boolean(),
 })
 export type Input = z.infer<typeof inputSchema>
 
 export const replySchema = z.discriminatedUnion("type", [
+	z.strictObject({ type: z.literal("remove"), revision: z.int(), index: z.int().nonnegative().lt(500) }),
 	z.strictObject({ type: z.literal("height"), height: z.number().int().positive() }),
 	z.strictObject({ type: z.literal("choose"), revision: z.number().int(), choice: choiceSchema }),
 	z.strictObject({
