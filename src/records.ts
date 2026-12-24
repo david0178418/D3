@@ -1,11 +1,20 @@
-import { type AppRequest, type AppRow, matches, type Mutation } from "./applications"
-import { Denied, legacyValues, sourceFields, sourceRows } from "./bindings"
+import { type AppRequest, type AppRow, type ViewPath, matches, type Mutation } from "./applications"
+import type { Delivery } from "./resource-protocol"
+import { canEdit, Denied, legacyValues, sourceFields, sourceRows } from "./bindings"
 import { latest, type DataResource, type Share, type Item, type Resource, viewSchema } from "./shared"
 import { resolvePath } from "./grants"
 import { digest } from "./storage"
 
 export { readInputs } from "./grants"
-export class RecordConflict extends Denied {}
+export class RecordConflict extends Denied {
+	constructor(
+		message: string,
+		readonly latest?: AppRow,
+		readonly fields: string[] = [],
+	) {
+		super(message)
+	}
+}
 
 // Old views have positional rows. Assign identities on first binding, then
 // maintain them through edits by the existing renderer and guest invitations.
@@ -57,14 +66,39 @@ const independentPatch = function (source: DataResource | Resource, row: AppRow,
 	return false
 }
 
-const changedRows = function (source: DataResource | Resource, rows: AppRow[], mutation: Mutation) {
+const changedRows = function (
+	source: DataResource | Resource,
+	rows: AppRow[],
+	mutation: Mutation,
+	bases: Delivery["bases"],
+) {
 	if (mutation.op === "insert") {
 		if (rows.length >= 500) throw new Denied("This resource already contains 500 records.")
 		return [...rows, { id: crypto.randomUUID(), version: 1, values: mutation.values }]
 	}
 	const row = rows.find((r) => r.id === mutation.id)
-	if (!row || (row.version !== mutation.version && !independentPatch(source, row, mutation)))
-		throw new RecordConflict("Conflict. This record changed or was removed. Review the latest value and retry.")
+	if (!row)
+		throw new RecordConflict(
+			"Conflict. This record changed or was removed. Review the latest value and retry.",
+		)
+	if (mutation.op === "remove" && mutation.version !== row.version)
+		throw new RecordConflict("Conflict. Review the latest record before deleting.", row)
+	if (mutation.op === "update") {
+		const conflicts = Object.entries(mutation.values)
+			.filter(([key, value]) => {
+				const version = bases.find((b) => b.field === key)?.version ?? mutation.version
+				return (
+					version !== row.version &&
+					!independentPatch(source, row, {
+						...mutation,
+						version,
+						values: { [key]: value },
+					})
+				)
+			})
+			.map(([key]) => key)
+		if (conflicts.length) throw new RecordConflict("Conflict. Review the latest values.", row, conflicts)
+	}
 	if (mutation.op === "remove") return rows.filter((r) => r !== row)
 	if (!Object.keys(mutation.values).length) throw new Denied("Supply at least one changed field.")
 	if (Object.entries(mutation.values).every(([key, value]) => row.values[key] === value)) return rows
@@ -73,8 +107,7 @@ const changedRows = function (source: DataResource | Resource, rows: AppRow[], m
 	)
 }
 
-const replaceView = function (resource: Resource, rows: AppRow[]) {
-	const { kind } = latest(resource)
+const validatedView = function (kind: string, rows: AppRow[]) {
 	const values = rows.map((r) => r.values)
 	const next = viewSchema.safeParse(
 		kind === "list"
@@ -86,7 +119,11 @@ const replaceView = function (resource: Resource, rows: AppRow[]) {
 					: undefined,
 	)
 	if (!next.success) throw new Denied("This change is incompatible with the original resource.")
-	resource.history.push(next.data)
+	return next.data
+}
+
+const replaceView = function (resource: Resource, rows: AppRow[]) {
+	resource.history.push(validatedView(latest(resource).kind, rows))
 	resource.rowHistory?.push(rows.map(({ id, version }) => ({ id, version })))
 }
 
@@ -98,15 +135,28 @@ export const writeRecord = function (items: Item[], request: AppRequest, now: nu
 	const { operation, mutation } = write
 	const target = resolvePath(items, path, share).find((b) => b.name === mutation.name)
 	if (!target?.writable || !target.source) throw new Denied("Write access denied for this resource.")
-	const source = target.source
-	const fingerprint = digest(JSON.stringify([path, mutation]))
+	writeSource(target.source, operation, mutation, now, path)
+}
+
+export const writeSource = function (
+	source: DataResource | Resource,
+	operation: string,
+	mutation: Mutation,
+	now: number,
+	scope: ViewPath | string,
+	bases: Delivery["bases"] = [],
+) {
+	if (!canEdit(source)) throw new Denied("Write access denied for this resource.")
+	// Keep the original view-path receipt format for existing applications.
+	const fingerprint = digest(JSON.stringify(bases.length ? [scope, mutation, bases] : [scope, mutation]))
 	const prior = source.receipts?.find((r) => r.operation === operation)
 	if (prior) {
 		if (prior.digest !== fingerprint) throw new Denied("Conflict. This operation ID was already used.")
-		return
+		return prior.row
 	}
 	const before = sourceRows(source)
-	const next = changedRows(source, before, mutation)
+	const next = changedRows(source, before, mutation, bases)
+	if (source.kind === "data" && source.replica?.builtin) validatedView(source.replica.builtin, next)
 	const fields = sourceFields(source)
 	if (!next.every((r) => matches(fields, r.values)))
 		throw new Denied("Invalid record. Check the field names and value types.")
@@ -122,5 +172,22 @@ export const writeRecord = function (items: Item[], request: AppRequest, now: nu
 	} else if (next !== before && source.kind === "resource") replaceView(source, next)
 	source.updated = now
 	source.receipts ??= []
-	source.receipts.push({ operation, digest: fingerprint })
+	const changed = mutation.op === "insert" ? next.at(-1) : next.find((r) => r.id === mutation.id)
+	const row = changed && { id: changed.id, version: changed.version, changed: next !== before }
+	source.receipts.push({ operation, digest: fingerprint, row })
+	if (source.kind === "data" && source.replica && next !== before) {
+		// Enqueue only after validating the local version. The receipt, optimistic
+		// change and intent go into the same SQLite workspace transaction.
+		const replica = source.replica
+		if (row) replica.clock = Math.max(replica.clock, row.version)
+		const localId = mutation.op === "insert" ? row?.id : undefined
+		let target = mutation
+		if (mutation.op !== "insert") {
+			const base = replica.versions.find((v) => v.id === mutation.id)
+			const prior = base?.previous?.find((b) => mutation.version <= b.through)
+			target = { ...mutation, version: prior?.version ?? base?.version ?? 1 }
+		}
+		replica.pending.push({ operation, mutation: target, localId })
+	}
+	return row
 }

@@ -1,3 +1,6 @@
+import { serveResource } from "./resource-host"
+import { recordPrompt, applyRecordPrompt } from "./record-prompt"
+import { synchronize } from "./synchronization"
 import { loginLink, openLogin } from "./browser-login"
 import { ChatGPTAuthError, onInvalidated } from "./chatgpt-auth"
 import { chatgptStatus, clearModels, connectChatGPT, onPlanLimit, refreshModels, selectModel } from "./chatgpt"
@@ -50,6 +53,11 @@ const commit = function <T>(fn: (draft: State) => T) {
 	maintain(copy, Date.now())
 	store.save(copy)
 	state = copy
+	// Revocation may interrupt a view request while keeping its conversation.
+	// Stop the old job before the same task accepts another request.
+	for (const item of state.items) {
+		if (item.kind === "task" && item.status === "interrupted") jobs.get(item.id)?.abort()
+	}
 	revision = crypto.randomUUID()
 	notifySubscribers()
 	return result
@@ -69,6 +77,7 @@ commit((draft) => {
 	}
 })
 const shutdown = new AbortController()
+const sync = synchronize(() => state, commit, shutdown.signal)
 let providerSession = crypto.randomUUID()
 const connecting = new Set<Cloud>()
 const loginLinks = new Map<string, string>()
@@ -135,7 +144,7 @@ const launch = async function (job: Job) {
 	const ctl = new AbortController()
 	jobs.set(job.id, ctl)
 	const update = function (fn: (task: Task, draft: State) => void) {
-		if (ctl.signal.aborted) return
+		if (ctl.signal.aborted || jobs.get(job.id) !== ctl) return
 		commit((draft) => {
 			const t = draft.items.find((i) => i.id === job.id)
 			if (t?.kind === "task" && t.status === "working") fn(t, draft)
@@ -205,6 +214,7 @@ const search = z.strictObject({
 })
 const api = async function (path: string, body: unknown, key: string, isLocal: boolean, signal: AbortSignal) {
 	const now = Date.now()
+	if (path === "/guest/resource") return json(serveResource(state, body, now, commit))
 	if (path === "/guest/application" || path === "/guest/changes") {
 		const { id, code } = guestInput.parse(body)
 		const grant = function (s: State) {
@@ -267,6 +277,15 @@ const api = async function (path: string, body: unknown, key: string, isLocal: b
 	const device = state.devices.find((d) => d.state === "active" && d.hash === digest(key))
 	if (!desktop && !device)
 		return json({ error: "Open D3 or pair this browser from Settings on the desktop." }, 401)
+	if (path === "/record-prompt") return json(await recordPrompt(body, {
+		revision, providerSession, commit, signal: AbortSignal.any([signal, shutdown.signal]),
+		current: () => {
+			if (!desktop && !state.devices.some(d => d.state === "active" && d.hash === digest(key)))
+				throw new Denied("Device access revoked.")
+			return state
+		},
+	}))
+	if (path === "/record-apply") return json(commit(draft => applyRecordPrompt(draft, body, now)))
 	if (path === "/provider") {
 		if (!desktop) throw new Denied("Manage provider sign-ins on the desktop.")
 		const request = providerAction.parse(body)
@@ -343,8 +362,9 @@ const api = async function (path: string, body: unknown, key: string, isLocal: b
 			return new Response(null, { status: 204, headers: headers() })
 		const supportsPlan = z.object({ chatgptPlan: z.literal(true) }).safeParse(body).success
 		const supportsClaude = z.object({ claudeCode: z.literal(true) }).safeParse(body).success
+		const { connections, endedShares, ...visible } = state
 		const workspace: Workspace = {
-			...state,
+			...visible,
 			base,
 			revision,
 			desktop,
@@ -370,12 +390,15 @@ const api = async function (path: string, body: unknown, key: string, isLocal: b
 	}
 	if (path !== "/action") throw new Denied("Unknown command.")
 	const action = actionSchema.parse(body)
+	if (action.op === "receive" || action.op === "sync" || action.op === "resolveSync") {
+		if (action.op === "receive" && !desktop) throw new Denied("Open the invitation on the desktop.")
+		return json(await sync(action))
+	}
 	const approval = action.op === "run" && action.request.via === "cloud" ? action.request
 		: action.op === "askSide" && isCloud(action.model) ? action : undefined
 	if (approval && approval.providerSession !== providerSession)
 		throw new Denied("Provider sign-in changed. Review the request again.")
 	const { job, ...result } = commit((draft) => change(draft, action, now, desktop, base, revision))
-	if (action.op === "stop") jobs.get(action.id)?.abort()
 	if (action.op === "stopSide") jobs.get(action.chat)?.abort()
 	if (job)
 		void launch(job).catch(() =>
@@ -420,7 +443,7 @@ const server = Bun.serve({
 			return json({ error: "Request blocked." }, 403)
 		try {
 			const body: unknown = await req.json()
-			if (path === "/discover" || path === "/provider") service.timeout(req, 0)
+			if (path === "/discover" || path === "/provider" || path === "/record-prompt" || path === "/action") service.timeout(req, 0)
 			if (path.endsWith("/changes")) service.timeout(req, 15)
 			return await api(
 				path,

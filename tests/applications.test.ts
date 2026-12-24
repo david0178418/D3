@@ -7,7 +7,7 @@ import type { AppOutput, Mutation, Reference } from "../src/applications"
 import { catalog, modelContext, records } from "../src/bindings"
 import { change, guestGrant, maintain, sharedView } from "../src/domain"
 import { readInputs, writeRecord } from "../src/records"
-import { type Application, type State } from "../src/shared"
+import { stateSchema, type Application, type State } from "../src/shared"
 import { storage } from "../src/storage"
 
 const empty = function (): State {
@@ -314,4 +314,80 @@ test("nested invitations cannot reveal private records or outlive revocation, ex
 	manageApp(state, { op: "restore", id: child.app.id, from: 1, version: 1 }, 6)
 	maintain(state, 6)
 	expect(() => other(7)).toThrow("revoked")
+})
+
+test("a preferred view shares all rows without inheriting private inputs or changing legacy invitations", () => {
+	const state = empty()
+	const { data: privateData } = build(state, { ...output, records: [{ asset: "Confidential", pages: 8 }] })
+	const binding = { id: privateData.id, name: "source1", access: "edit" } as const
+	const checklist = { ...output.program, js: "d3.read('self').filter(row => row.values.pages > 20)" }
+	const { app, data } = build(state, { ...output, program: checklist }, [binding])
+	const invitation = change(
+		state,
+		{
+			op: "share",
+			mode: "application",
+			id: app.id,
+			version: 1,
+			recipient: "Reader",
+			selected: [],
+			hours: 1,
+			revision: "r",
+			permissions: [{ id: data.id, access: "read" }],
+		},
+		3,
+		true,
+		"",
+		"r",
+	)
+	const share = state.shares[0]
+	if (!share || !invitation.code) throw Error("Missing invitation")
+	const request = {
+		op: "build",
+		model: "local",
+		prompt: "Board",
+		revision: "r",
+		personalFor: app.id,
+	} as const
+	const create = function (target?: Application) {
+		const { job } = beginBuild(state, { ...request, references: [], app: target?.id }, 4)
+		const task = state.items.find((i) => i.id === job.id)
+		if (task?.kind !== "task") throw Error("Missing task")
+		expect(job.sources.map((s) => s.records)).toEqual([output.records])
+		expect(job.previous?.program).toEqual(target?.history[0])
+		const program = { ...output.program, html: target ? "<h1>Revised</h1>" : "<h1>Board</h1>" }
+		finishBuild(state, task, job, { ...output, title: "Board", records: [], program }, 5)
+		return task
+	}
+	expect(() => beginBuild(state, { ...request, references: [binding] }, 4)).toThrow("permissions")
+	const id = create().messages.at(-1)?.resource
+	const board = state.items.find((i) => i.id === id)
+	if (board?.kind !== "application") throw Error("Missing board")
+	manageApp(state, { op: "preferView", id: app.id, view: board.id }, 6)
+	const revision = create(board)
+	if (!revision.proposal) throw Error("Missing revision")
+	manageApp(state, { op: "review", proposal: revision.proposal.id, task: revision.id, apply: true }, 7)
+	maintain(state, 7)
+	const saved = stateSchema.parse(JSON.parse(JSON.stringify(state)))
+	const root = saved.items.find((i) => i.id === app.id)
+	expect(root).toMatchObject({ preferredView: board.id, bindings: [binding], history: [checklist] })
+	expect(board.history).toHaveLength(2)
+	const guest = guestGrant(saved, share.id, invitation.code, 8)
+	expect(() => readInputs(saved.items, pathOf(board), guest)).toThrow("outside")
+	const inputs = readInputs(saved.items, pathOf(board))
+	expect(inputs.map((input) => input.name)).toEqual(["self"])
+	const row = inputs[0]?.rows[1]
+	if (!row) throw Error("Missing hidden row")
+	const edit = {
+		op: "update",
+		name: "self",
+		id: row.id,
+		version: row.version,
+		values: { pages: 60 },
+	} as const
+	expect(() => writeRecord(saved.items, write(edit, app), 8, guest)).toThrow("denied")
+	writeRecord(saved.items, write(edit, board), 8)
+	const shared = readInputs(saved.items, pathOf(app), guest)
+	expect(shared[0]?.rows[1]?.values.pages).toBe(60)
+	expect(shared[1]?.rows).toEqual([])
 })

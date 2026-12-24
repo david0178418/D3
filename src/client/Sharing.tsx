@@ -1,6 +1,8 @@
 import { CopyField } from "./CopyField"
 import { useEffect, useMemo, useState } from "react"
 import { z } from "zod"
+import { canEdit, legacyValues, resourceSource, sourceRows } from "../bindings"
+import { directFrame } from "../grants"
 import {
 	guestSchema,
 	latest,
@@ -19,10 +21,13 @@ import {
 	type Workspace,
 } from "../shared"
 import { AppReview, GuestApplications, reviewFrames } from "./AppSharing"
+import { Code } from "./Applications"
+import { Isolated } from "./Isolated"
 import { Tool } from "./Tool"
 
 const titles = {
 	application: "Application",
+	resource: "Shared resource",
 	decision: "Request a decision",
 	read: "View only",
 	edit: "Edit the list",
@@ -32,6 +37,7 @@ const titles = {
 
 const rights = {
 	application: "Use the shared application and approved live records.",
+	resource: "Use the owner's default view and all current records.",
 	decision:
 		"Choose one version and send an optional note. Everyone with this link will see the final choice and note.",
 	read: "View this resource, including any future changes.",
@@ -93,23 +99,101 @@ type SharingProps = {
 	workspace: Workspace
 	item: Task | Resource | Application
 	send: (action: Action) => Promise<Result | undefined>
+	direct?: boolean
 }
 
 const versionOf = function (item: Task | Resource | Application) {
 	return item.kind === "task" ? item.messages.length : item.history.length
 }
 
-export const Sharing = function ({ workspace, item, send }: SharingProps) {
+type Access = "read" | "edit"
+
+const reviewResource = function (workspace: Workspace, item: string, access: Access) {
+	try {
+		const frame = directFrame(workspace.items, { mode: "resource", item, access })
+		const source = resourceSource(workspace.items, item)
+		// Built-ins receive permanent row IDs only when the invitation is created.
+		const rows = source.kind === "resource" && !source.rowHistory
+			? legacyValues(latest(source)).map((values, index) => ({
+					id: String(index), version: source.history.length, values,
+				}))
+			: sourceRows(source)
+		return { ...frame, rows, canEdit: canEdit(source) }
+	} catch {
+		return undefined
+	}
+}
+
+const ResourceReview = function ({
+	preview,
+	access,
+	change,
+}: {
+	preview: ReturnType<typeof reviewResource>
+	access: Access
+	change: (value: Access) => void
+}) {
+	if (!preview) return <p className="danger">The resource is unavailable.</p>
+	const { program, rows, title, missing } = preview
+	return (
+		<>
+			<label className="row">
+				Access
+				<select value={access} onChange={(e) => change(e.target.value === "edit" ? "edit" : "read")}>
+					<option value="read">View</option>
+					{preview.canEdit && <option value="edit">Edit</option>}
+				</select>
+			</label>
+			<p>
+				Share <b>every record</b> in <b>{title}</b>, including hidden items and all future changes
+				to the records and default view.
+				{access === "edit" && " Editors can add, change and delete records for everyone."}
+			</p>
+			<p>
+				Browser guests use the default view. Recipients with D3 can keep an offline copy, create personal
+				views and send data to an external provider. Only invite people you trust.
+			</p>
+			<small>
+				Your conversations, history, credentials, personal views and other resources stay private.
+				Check the default view’s code for copied details. Revocation removes the D3 copy on reconnect.
+				It cannot recall outside copies or data already sent to providers.
+			</small>
+			{missing.length > 0 && (
+				<p className="danger">Connected resources are excluded. Some parts of the view may be unavailable.</p>
+			)}
+			<section className="stack card">
+				<h3>Default view · saving disabled</h3>
+				<details>
+					<summary>Review all records · {rows.length}</summary>
+					<pre className="app-payload">{JSON.stringify(rows.map((row) => row.values), null, 2)}</pre>
+				</details>
+				<Code program={program} />
+				<Isolated
+					key={access}
+					program={program}
+					inputs={[{ name: "self", rows, writable: false }]}
+					mutate={async () => {
+						throw Error("Saving disabled in previews.")
+					}}
+				/>
+			</section>
+		</>
+	)
+}
+
+export const Sharing = function ({ workspace, item, send, direct }: SharingProps) {
 	const [review, setReview] = useState(item)
 	const [revision, setRevision] = useState(workspace.revision)
 	const [recipient, setRecipient] = useState("")
+	const [access, setAccess] = useState<Access>("read")
 	const [permissions, setPermissions] = useState<Permission[]>([])
 	const [hours, setHours] = useState(24)
 	const [selected, setSelected] = useState<number[]>([])
 	const [created, setCreated] = useState<Result>()
 	const [busy, setBusy] = useState(false)
 	const modes: ShareKind[] = []
-	if (review.kind === "application") modes.push("application")
+	if (direct) modes.push("resource")
+	else if (review.kind === "application") modes.push("application")
 	else if (review.kind === "task") modes.push("conversation")
 	else {
 		if (pending(workspace.items, review) && workspace.items.some((i) => i.id === review.task))
@@ -122,7 +206,7 @@ export const Sharing = function ({ workspace, item, send }: SharingProps) {
 	const version = versionOf(review)
 	const stale =
 		item.id !== review.id ||
-		(review.kind === "application" && revision !== workspace.revision) ||
+		((direct || review.kind === "application") && revision !== workspace.revision) ||
 		version !== versionOf(item) ||
 		!modes.includes(mode) ||
 		(item.kind === "resource" && review.kind === "resource" && item.choice?.index !== review.choice?.index)
@@ -135,10 +219,16 @@ export const Sharing = function ({ workspace, item, send }: SharingProps) {
 				? "Reusable " + view?.kind
 				: review.title
 	const frames = useMemo(() => {
-		if (review.kind === "application" && !stale && !created)
+		if (!direct && review.kind === "application" && !stale && !created)
 			return reviewFrames(workspace.items, review, permissions)
-	}, [review, stale, created, permissions, workspace.items])
-	const links = workspace.shares.filter((share) => share.item === item.id)
+	}, [review, stale, created, permissions, workspace.items, direct])
+	const preview = useMemo(() => {
+		if (direct && !stale && !created) return reviewResource(workspace, review.id, access)
+	}, [direct, stale, created, workspace, review.id, access])
+	const links = workspace.shares.filter(
+		(share) => share.item === item.id && (share.mode === "resource") === !!direct,
+	)
+	const needsRecipient = direct || mode === "application"
 	const create = async function () {
 		setBusy(true)
 		try {
@@ -151,6 +241,7 @@ export const Sharing = function ({ workspace, item, send }: SharingProps) {
 				hours,
 				revision: workspace.revision,
 				...(mode === "application" ? { permissions, recipient: recipient.trim() } : {}),
+				...(direct ? { access, recipient: recipient.trim() } : {}),
 			})
 			if (result?.link && result.code) setCreated(result)
 		} finally {
@@ -167,12 +258,16 @@ export const Sharing = function ({ workspace, item, send }: SharingProps) {
 					</p>
 					<CopyField label="Link" value={created.link} />
 					<CopyField label="Access code" value={created.code} />
+					{direct && (
+						<p>Open the link in a browser or go to Resources → Open shared resource in D3 and paste both.</p>
+					)}
 					<button
 						onClick={() => {
 							setCreated(undefined)
 							setRecipient("")
 							setPermissions([])
-							if (item.kind === "application") {
+							setAccess("read")
+							if (direct || item.kind === "application") {
 								setReview(item)
 								setRevision(workspace.revision)
 							}
@@ -184,7 +279,7 @@ export const Sharing = function ({ workspace, item, send }: SharingProps) {
 			) : (
 				<>
 					<div className="row">
-						{mode === "application" ? (
+						{needsRecipient ? (
 							<label>
 								Recipient
 								<input
@@ -249,13 +344,7 @@ export const Sharing = function ({ workspace, item, send }: SharingProps) {
 									setSelected([])
 									setPermissions([])
 									setRevision(workspace.revision)
-									setMode(
-										item.kind === "application"
-											? "application"
-											: item.kind === "task"
-												? "conversation"
-												: "read",
-									)
+									if (!direct && item.kind === "resource") setMode("read")
 								}}
 							>
 								Refresh preview
@@ -263,7 +352,9 @@ export const Sharing = function ({ workspace, item, send }: SharingProps) {
 						</div>
 					) : (
 						<>
-							{review.kind === "application" && frames !== undefined ? (
+							{direct ? (
+								<ResourceReview preview={preview} access={access} change={setAccess} />
+							) : review.kind === "application" && frames !== undefined ? (
 								<AppReview
 									items={workspace.items}
 									app={review}
@@ -286,7 +377,7 @@ export const Sharing = function ({ workspace, item, send }: SharingProps) {
 									/>
 								</>
 							)}
-							{mode === "application" && (
+							{needsRecipient && (
 								<p>The recipient name is a private label. D3 does not verify identity.</p>
 							)}
 							<p>
@@ -297,8 +388,10 @@ export const Sharing = function ({ workspace, item, send }: SharingProps) {
 								className="primary"
 								disabled={
 									busy ||
+									(needsRecipient && !recipient.trim()) ||
+									(direct && !preview) ||
 									snapshot?.length === 0 ||
-									(mode === "application" && (!recipient.trim() || !Array.isArray(frames)))
+									(mode === "application" && !Array.isArray(frames))
 								}
 								onClick={create}
 							>
@@ -316,11 +409,18 @@ export const Sharing = function ({ workspace, item, send }: SharingProps) {
 				<p className="muted">Guests need access to {workspace.base}.</p>
 			)}
 			{links.length > 0 && <h3>Active invitations</h3>}
+			{direct && links.length > 0 && (
+				<small>
+					Revoke to remove the recipient’s D3 copy, personal views and pending edits on reconnect.
+					To keep read access, change Edit to View in Settings → Shared links.
+				</small>
+			)}
 			{links.map((link) => (
 				<div className="row" key={link.id}>
 					<div className="grow">
 						{link.recipient ?? titles[link.mode]} · {link.id.slice(-6)} · expires{" "}
 						{new Date(link.expires).toLocaleString()}
+						{link.mode === "resource" && (link.access === "edit" ? " · Edit" : " · View")}
 						{link.permissions && (
 							<details>
 								<summary>Shared resources · {link.permissions.length}</summary>
@@ -556,7 +656,13 @@ const Invitation = function ({ id }: { id: string }) {
 					)}
 					{guest && (
 						<>
-							{guest.mode === "application" ? (
+							{guest.mode === "resource" && (
+								<p className="muted">
+									Using the owner’s default view. For offline access and personal views, enter the invitation
+									link and code in your own D3 under Resources → Open shared resource.
+								</p>
+							)}
+							{guest.mode === "application" || guest.mode === "resource" ? (
 								<GuestApplications frames={guest.frames ?? []} guest={invitation} />
 							) : (
 								<Content

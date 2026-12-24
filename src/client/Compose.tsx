@@ -74,6 +74,7 @@ export const readImages = async function (files: FileList | null): Promise<[stri
 type Props = Panel & {
 	source?: Resource
 	app?: Application
+	personalFor?: string
 	data?: DataResource
 	task?: Task
 	busy: boolean
@@ -85,7 +86,7 @@ type Props = Panel & {
 	}
 }
 
-export const Compose = function ({ w, send, source, app, data, task, busy, draft }: Props) {
+export const Compose = function ({ w, send, source, app, personalFor, data, task, busy, draft }: Props) {
 	const [building, setBuilding] = useState(!!data)
 	const [inputs, setInputs] = useState<Reference[]>(() => {
 		const initial = data ?? source
@@ -93,7 +94,7 @@ export const Compose = function ({ w, send, source, app, data, task, busy, draft
 	})
 	const [review, setReview] = useState<string>()
 	const revising = building ? undefined : app
-	const appMode = building || !!revising
+	const appMode = building || !!revising || !!personalFor
 	const [localPrompt, setLocalPrompt] = useState("")
 	const prompt = draft?.text ?? localPrompt
 	const setPrompt = draft?.change ?? setLocalPrompt
@@ -128,6 +129,7 @@ export const Compose = function ({ w, send, source, app, data, task, busy, draft
 		model: selected ?? "",
 		task: task?.id,
 		app: revising?.id,
+		personalFor: personalFor ?? revising?.personalFor,
 		revision: w.revision,
 		references: revising?.bindings ?? inputs,
 	}
@@ -176,10 +178,10 @@ export const Compose = function ({ w, send, source, app, data, task, busy, draft
 	return (
 		<div className="stack">
 			<div className="composer">
-				{!data && (
+				{!data && !personalFor && (
 					<div className="compose-modes">
 						<button className={!building ? "chosen" : ""} onClick={() => setBuilding(false)}>
-							{app ? "Revise app" : "Ask"}
+							{app?.personalFor ? "Revise view" : app ? "Revise app" : "Ask"}
 						</button>
 						<button className={building ? "chosen" : ""} onClick={() => setBuilding(true)}>
 							<PanelsTopLeft /> Build app
@@ -204,13 +206,15 @@ export const Compose = function ({ w, send, source, app, data, task, busy, draft
 					maxLength={8000}
 					value={prompt}
 					placeholder={
-						revising
-							? "What would you like to change about this app?"
-							: building
-								? "Describe an app and how you want to use it…"
-								: task
-									? "Continue this task…"
-									: "What would you like to work on?"
+						personalFor
+							? "Describe a view, such as a board grouped by category…"
+							: revising
+								? "What would you like to change about this view?"
+								: building
+									? "Describe an app and how you want to use it…"
+									: task
+										? "Continue this task…"
+										: "What would you like to work on?"
 					}
 					onChange={(e) => setPrompt(e.target.value)}
 					onKeyDown={(e) => {
@@ -319,7 +323,12 @@ export const Compose = function ({ w, send, source, app, data, task, busy, draft
 				</button>
 			)}
 			{review && (
-				<Modal title={revising ? "Review app revision" : "Review new app"} close={() => setReview(undefined)}>
+				<Modal
+					title={
+						request.personalFor ? "Review personal view" : revising ? "Review app revision" : "Review new app"
+					}
+					close={() => setReview(undefined)}
+				>
 					{appMode && review === requestScope ? (
 						<AppReview
 							w={w}

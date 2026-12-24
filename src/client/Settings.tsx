@@ -215,10 +215,23 @@ export const Settings = function ({ w, send, reload }: Panel & { reload: () => P
 				)}
 				<h3>Shared links</h3>
 				{!w.shares.length && <p className="muted">No active links.</p>}
+				{w.shares.some((s) => s.mode === "resource") && (
+					<small>
+						Changing Edit to View blocks pending edits. Revoking a resource removes its copy, personal
+						views and pending edits when the recipient’s D3 connects. Outside copies and data sent to
+						providers cannot be recalled.
+					</small>
+				)}
 				{w.shares.map((s) => (
 					<div key={s.id} className="row">
-						{w.items.find((i) => i.id === s.item)?.title} · {s.recipient ?? s.mode} · {s.id.slice(-6)} until{" "}
-						{date(s.expires)}
+						<div className="grow">
+							{w.items.find((i) => i.id === s.item)?.title} · {s.recipient ?? s.mode}
+							{s.mode === "resource" && (s.access === "edit" ? " · Edit" : " · View")}
+							<small style={{ display: "block" }}>{s.id.slice(-6)} until {date(s.expires)}</small>
+						</div>
+						{s.mode === "resource" && s.access === "edit" && (
+							<button onClick={() => send({ op: "downgrade", id: s.id })}>Change to View</button>
+						)}
 						<button onClick={() => send({ op: "revoke", id: s.id })}>Revoke</button>
 					</div>
 				))}

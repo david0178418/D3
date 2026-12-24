@@ -6,6 +6,7 @@ import { z } from "zod"
 import { call } from "./api"
 import type { Reference } from "../applications"
 import { canBind, canEdit, catalog, modelContext } from "../bindings"
+import { personalContext } from "../personal-views"
 import { latest, type Action, type Application, type Item, type Workspace } from "../shared"
 import type { History } from "../conversation"
 import { HistoryPreview } from "./HistoryPreview"
@@ -269,7 +270,9 @@ type Review = {
 export const AppReview = function ({ w, request, history, app, approve, busy }: Review) {
 	let context: ReturnType<typeof modelContext>
 	try {
-		context = modelContext(w.items, request.references, app)
+		context = request.personalFor
+			? personalContext(w.items, request.personalFor, app)
+			: modelContext(w.items, request.references, app)
 	} catch (e) {
 		return <p className="danger">{e instanceof Error ? e.message : "Check your inputs before continuing."}</p>
 	}
@@ -291,7 +294,11 @@ export const AppReview = function ({ w, request, history, app, approve, busy }: 
 			)}
 			{!!sources.length && (
 				<section className="app-preview">
-					<h3>Model inputs and app access</h3>
+					<h3>
+						{request.personalFor
+							? "All current records, including hidden items"
+							: "Model inputs and app access"}
+					</h3>
 					<small>
 						Expand each input to review what the model receives. Live access includes future changes.
 					</small>
@@ -305,7 +312,7 @@ export const AppReview = function ({ w, request, history, app, approve, busy }: 
 					))}
 				</section>
 			)}
-			{request.references.some((r) => r.access === "edit") && (
+			{(request.personalFor ? sources : request.references).some((r) => r.access === "edit") && (
 				<p className="danger">
 					Edit access lets generated code change the original records whenever the app runs.
 				</p>
@@ -325,11 +332,13 @@ export const AppReview = function ({ w, request, history, app, approve, busy }: 
 			<p>
 				{previous
 					? "You’ll review the proposed revision before applying it. Saved records stay in place."
-					: "D3 saves the app and its own editable records separately."}
+					: request.personalFor
+						? "D3 saves this view for your workspace. It uses the same records and leaves the default view in place."
+						: "D3 saves the app and its own editable records separately."}
 			</p>
 			<small>Image attachments and side chats stay out. This model approval covers one request.</small>
 			<button className="primary" disabled={busy} onClick={approve}>
-				<ShieldCheck /> Allow once
+				<ShieldCheck /> {request.personalFor && !previous ? "Allow once and save view" : "Allow once"}
 			</button>
 		</>
 	)

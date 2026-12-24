@@ -1,0 +1,396 @@
+import { useState } from "react"
+import { Link2, RefreshCw, Share2, Table2 } from "lucide-react"
+import type { AppInput, AppRow, Field, Mutation, Values } from "../applications"
+import { canEdit } from "../bindings"
+import type { Replica } from "../resource-protocol"
+import { latest, type Application, type Resource } from "../shared"
+import { date, type Panel } from "./api"
+import { Modal } from "./Compose"
+import { Runtime } from "./Runtime"
+import { Sharing } from "./Sharing"
+
+export const ReceiveResource = function ({ w, send }: Panel) {
+	const [open, setOpen] = useState(false)
+	const [link, setLink] = useState("")
+	const [code, setCode] = useState("")
+	const [busy, setBusy] = useState(false)
+	const close = function () {
+		if (busy) return
+		setOpen(false)
+		setLink("")
+		setCode("")
+	}
+	if (!w.desktop) return <small>Open shared resources on your D3 desktop first.</small>
+	return (
+		<div className="row">
+			<button onClick={() => setOpen(true)}>
+				<Link2 /> Open shared resource
+			</button>
+			{open && (
+				<Modal title="Open shared resource" close={close}>
+					<p>
+						Use a resource invitation from someone you trust. Check the owner’s address before connecting.
+					</p>
+					<label>
+						Invitation link
+						<input
+							type="url"
+							autoComplete="off"
+							value={link}
+							onChange={(e) => setLink(e.target.value)}
+							placeholder="https://desktop.example/#guest=…"
+						/>
+					</label>
+					<label>
+						Access code
+						<input
+							type="password"
+							autoComplete="off"
+							maxLength={64}
+							value={code}
+							onChange={(e) => setCode(e.target.value)}
+						/>
+					</label>
+					<p>
+						D3 saves the owner’s default view and all records here for offline use. Your personal views and
+						provider choices stay here. Edits sync back when the owner is reachable.
+					</p>
+					<small>
+						When D3 confirms expiry, removal or revocation, it deletes this copy, its personal views and
+						pending edits. Conversations, separate work and data already sent to providers remain.
+					</small>
+					<button
+						className="primary"
+						disabled={busy || !link.trim() || !code.trim()}
+						onClick={async () => {
+							setBusy(true)
+							try {
+								if (await send({ op: "receive", link: link.trim(), code: code.trim() })) close()
+							} finally {
+								setBusy(false)
+							}
+						}}
+					>
+						{busy ? "Connecting…" : "Add to Resources"}
+					</button>
+				</Modal>
+			)}
+		</div>
+	)
+}
+
+const SyncStatus = function ({ id, replica, send }: Pick<Panel, "send"> & { id: string; replica: Replica }) {
+	const { online, access, pending, conflict, error, expires } = replica
+	const writable = access === "edit"
+	const latestValues = conflict?.latest?.values
+	const patch = conflict?.mutation.op === "update" ? conflict.mutation.values : undefined
+	const resolve = function (apply: boolean) {
+		if (!conflict) return
+		return send({
+			op: "resolveSync",
+			id,
+			operation: conflict.operation,
+			version: conflict.latest?.version,
+			apply,
+		})
+	}
+	return (
+		<section className="card stack" style={{ width: "100%" }}>
+			<div className="row between">
+				<strong>Shared with you · {writable ? "Edit" : "View only"}</strong>
+				<small>Expires {date(expires)}</small>
+			</div>
+			<div className="row controls">
+				<span className="grow">
+					{error ? "Sync paused" : online ? "Owner connected" : "Owner offline · using local copy"}
+					{pending.length > 0 ? " · " + pending.length + " pending" : online && !error && " · Up to date"}
+				</span>
+				<button onClick={() => send({ op: "sync", id })}>
+					<RefreshCw /> Sync now
+				</button>
+			</div>
+			{error && <p className="danger">{error}</p>}
+			{!writable && pending.length > 0 && (
+				<div>
+					<p className="danger">
+						The owner changed access to View. Your pending edits are blocked and will stay local.
+					</p>
+					<details>
+						<summary>Review blocked edits</summary>
+						<pre className="app-payload">
+							{JSON.stringify(
+								pending.map((entry) => entry.mutation),
+								null,
+								2,
+							)}
+						</pre>
+					</details>
+				</div>
+			)}
+			{writable && conflict?.rejected && (
+				<div className="stack">
+					<h3>The owner could not save this edit</h3>
+					<p>{conflict.rejected}</p>
+					<pre className="app-payload">{JSON.stringify(conflict.mutation, null, 2)}</pre>
+					{conflict.mutation.op === "insert" && (
+						<small>Discarding this new record also drops its later edits.</small>
+					)}
+					<div className="row">
+						<button disabled={!online} onClick={() => resolve(true)}>
+							Retry edit
+						</button>
+						<button disabled={!online} onClick={() => resolve(false)}>
+							Discard edit
+						</button>
+					</div>
+				</div>
+			)}
+			{writable && conflict && !conflict.rejected && (
+				<div className="stack">
+					<h3>{conflict.latest ? "Resolve a conflicting edit" : "This record was deleted"}</h3>
+					{!conflict.latest && <small>Keeping the deletion discards all pending edits to this record.</small>}
+					{latestValues && (
+						<details>
+							<summary>Latest record</summary>
+							<pre className="app-payload">{JSON.stringify(latestValues, null, 2)}</pre>
+						</details>
+					)}
+					{latestValues && patch ? (
+						<>
+							<div className="data-table">
+								<table>
+									<thead>
+										<tr>
+											<th>Field</th>
+											<th>Latest</th>
+											<th>Your change</th>
+										</tr>
+									</thead>
+									<tbody>
+										{conflict.fields.map((name) => (
+											<tr key={name}>
+												<th>{name}</th>
+												<td>{JSON.stringify(latestValues[name])}</td>
+												<td>{JSON.stringify(patch[name])}</td>
+											</tr>
+										))}
+									</tbody>
+								</table>
+							</div>
+							<small>Your other changes will still sync.</small>
+						</>
+					) : (
+						<pre className="app-payload">
+							Your change ·{" "}
+							{conflict.mutation.op === "remove" ? "Delete record" : JSON.stringify(conflict.mutation.values)}
+						</pre>
+					)}
+					{!online && <small>Reconnect to the owner before resolving this edit.</small>}
+					<div className="row controls">
+						<button disabled={!online} onClick={() => resolve(false)}>
+							Keep latest
+						</button>
+						{conflict.latest && (
+							<button disabled={!online} onClick={() => resolve(true)}>
+								Apply my change
+							</button>
+						)}
+					</div>
+				</div>
+			)}
+		</section>
+	)
+}
+
+type EditorProps = {
+	fields: Field[]
+	input: AppInput
+	mutate: (change: Mutation) => Promise<void>
+	builtin?: Replica["builtin"]
+}
+
+// Use the original row version and only changed fields. Runtime owns the
+// operation ID, retry and conflict flow, just as it does for generated views.
+const Records = function ({ fields, input, mutate, builtin }: EditorProps) {
+	const [draft, setDraft] = useState<AppRow | "new">()
+	const [busy, setBusy] = useState(false)
+	const single = builtin === "document"
+	const labeled = builtin === "list" || builtin === "chart"
+	const save = async function (change: Mutation) {
+		setBusy(true)
+		try {
+			await mutate(change)
+			setDraft(undefined)
+		} catch {
+			// Runtime displays denials and unconfirmed writes alongside the draft.
+		} finally {
+			setBusy(false)
+		}
+	}
+	if (input.writable && draft) {
+		const before = draft === "new" ? undefined : draft
+		const submit = function (form: FormData) {
+			const values: Values = {}
+			for (const { name, type } of fields) {
+				const key = "field_" + name
+				const raw = form.get(key)
+				const value = type === "boolean" ? form.has(key) : type === "number" ? Number(raw) : String(raw)
+				const current = before?.values[name]
+				// Textareas normalize line endings, even for untouched fields.
+				if (typeof current === "string" && current.replace(/\r\n?/g, "\n") === value) continue
+				if (current !== value) values[name] = value
+			}
+			if (!before) return save({ op: "insert", name: "self", values })
+			if (!Object.keys(values).length) return setDraft(undefined)
+			return save({ op: "update", name: "self", id: before.id, version: before.version, values })
+		}
+		return (
+			<form
+				className="stack"
+				onSubmit={(event) => {
+					event.preventDefault()
+					void submit(new FormData(event.currentTarget))
+				}}
+			>
+				{fields.map(({ name, type }) => (
+					<label key={name}>
+						{name}{" "}
+						{type === "boolean" ? (
+							<input type="checkbox" name={"field_" + name} defaultChecked={before?.values[name] === true} />
+						) : type === "number" ? (
+							<input
+								name={"field_" + name}
+								type="number"
+								step="any"
+								required
+								defaultValue={String(before?.values[name] ?? "")}
+							/>
+						) : (
+							<textarea
+								name={"field_" + name}
+								maxLength={labeled ? 200 : 100_000}
+								required={labeled && name === "label"}
+								rows={single ? 10 : 2}
+								defaultValue={String(before?.values[name] ?? "")}
+							/>
+						)}
+					</label>
+				))}
+				<div className="row controls">
+					<button className="primary" disabled={busy}>
+						Save changes
+					</button>
+					<button type="button" disabled={busy} onClick={() => setDraft(undefined)}>
+						Cancel
+					</button>
+					{before && !single && (
+						<button
+							className="danger"
+							type="button"
+							disabled={busy}
+							onClick={() => {
+								if (confirm("Delete this record for everyone?"))
+									void save({ op: "remove", name: "self", id: before.id, version: before.version })
+							}}
+						>
+							Delete record
+						</button>
+					)}
+				</div>
+			</form>
+		)
+	}
+	return (
+		<>
+			<div className="row between">
+				<small>
+					{input.rows.length} {input.rows.length === 1 ? "record" : "records"}
+				</small>
+				{input.writable && !single && (
+					<button disabled={input.rows.length >= 500} onClick={() => setDraft("new")}>
+						Add record
+					</button>
+				)}
+			</div>
+			<div className="data-table">
+				<table>
+					<thead>
+						<tr>
+							{input.writable && <th />}
+							{fields.map((f) => (
+								<th key={f.name}>{f.name}</th>
+							))}
+						</tr>
+					</thead>
+					<tbody>
+						{input.rows.map((row) => (
+							<tr key={row.id}>
+								{input.writable && (
+									<td>
+										<button onClick={() => setDraft(row)}>Edit</button>
+									</td>
+								)}
+								{fields.map((f) => (
+									<td key={f.name}>{String(row.values[f.name])}</td>
+								))}
+							</tr>
+						))}
+					</tbody>
+				</table>
+			</div>
+		</>
+	)
+}
+
+type SharingProps = Panel & { item: Application | Resource; reload: () => Promise<void> }
+
+export const ResourceSharing = function ({ w, send, item, reload }: SharingProps) {
+	const [dialog, setDialog] = useState<"share" | "records">()
+	const close = function () {
+		setDialog(undefined)
+	}
+	if (item.kind === "resource" && (item.temporary || latest(item).kind === "compare")) return null
+	if (item.kind === "application" && item.personalFor) return null
+	const source = item.kind === "application" && w.items.find((i) => i.id === item.data)
+	const data = source && source.kind === "data" ? source : undefined
+	const replica = data?.replica
+	if (item.kind === "application" && (!data || (item.received && !replica))) return null
+	return (
+		<>
+			{replica && <SyncStatus id={item.id} replica={replica} send={send} />}
+			{!replica && (
+				<button onClick={() => setDialog("share")}>
+					<Share2 /> Share resource
+				</button>
+			)}
+			{data && (
+				<button onClick={() => setDialog("records")}>
+					<Table2 /> {canEdit(data) ? "Manage records" : "View records"}
+				</button>
+			)}
+			{!replica && dialog === "share" && (
+				<Modal title="Share resource" close={close}>
+					<Sharing direct workspace={w} item={item} send={send} />
+				</Modal>
+			)}
+			{dialog === "records" && data && (
+				<Modal title={item.title} close={close}>
+					<Runtime
+						key={item.history.length}
+						path={[{ id: item.id, version: item.history.length }]}
+						reload={reload}
+						render={(inputs, mutate) => {
+							const input = inputs.find((entry) => entry.name === "self")
+							return (
+								input &&
+								!input.error && (
+									<Records fields={data.fields} input={input} mutate={mutate} builtin={replica?.builtin} />
+								)
+							)
+						}}
+					/>
+				</Modal>
+			)}
+		</>
+	)
+}

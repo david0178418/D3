@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
 import { flushSync } from "react-dom"
 import type { AppInput, AppRow, Mutation, Program, ViewPath } from "../applications"
 import { AuthError, call, RecordConflict, RequestDenied } from "./api"
@@ -7,12 +7,14 @@ import { inputsSchema, subscribe, type Invitation } from "./subscriptions"
 
 type FrameProps = {
 	path: ViewPath
-	program: Program
 	guest?: Invitation
 	preview?: boolean
 	onClosed?: (closed: boolean) => void
 	reload?: () => Promise<void>
-}
+} & (
+	| { program: Program }
+	| { render: (inputs: AppInput[], mutate: (mutation: Mutation) => Promise<void>) => ReactNode }
+)
 type Decision = {
 	mutation: Mutation
 	latest?: AppRow
@@ -147,7 +149,11 @@ export const Runtime = function (props: FrameProps) {
 						</p>
 					),
 			)}
-			<Isolated program={props.program} inputs={inputs} mutate={mutate} onClosed={changeClosed} />
+			{"render" in props ? (
+				props.render(inputs, mutate)
+			) : (
+				<Isolated program={props.program} inputs={inputs} mutate={mutate} onClosed={changeClosed} />
+			)}
 			{status && <small>{status}</small>}
 			{decision && (
 				<section className="card stack">

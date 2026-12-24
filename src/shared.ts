@@ -1,3 +1,4 @@
+import { accessSchema, connection, endedReason, replicaSchema } from "./resource-protocol"
 import { clouds, isCloud } from "./providers"
 import { z } from "zod"
 import { pathSchema, fieldsSchema, matches, programSchema, referenceSchema, rowSchema } from "./applications"
@@ -85,10 +86,15 @@ const taskSchema = z.object({
 		})
 		.optional(),
 })
-const receipt = z.object({ operation: id, digest: z.string() })
+const receipt = z.object({
+	operation: id,
+	digest: z.string(),
+	row: z.object({ id, version, changed: z.boolean() }).optional(),
+})
 const resourceSchema = z.object({
 	...common,
 	kind: z.literal("resource"),
+	preferredView: id.optional(),
 	temporary: z.boolean().optional(),
 	history: z.array(viewSchema).min(1),
 	task: id.optional(),
@@ -104,6 +110,9 @@ const references = z.array(referenceSchema).max(12)
 const applicationSchema = z.object({
 	...common,
 	kind: z.literal("application"),
+	preferredView: id.optional(),
+	personalFor: id.optional(),
+	received: z.literal(true).optional(),
 	history: z.array(programSchema).min(1),
 	task: id.optional(),
 	data: id,
@@ -114,6 +123,7 @@ const dataSchema = z
 	.object({
 		...common,
 		kind: z.literal("data"),
+		replica: replicaSchema.optional(),
 		fields: fieldsSchema,
 		history: z.array(z.object({ rows: z.array(rowSchema).max(500), removed: id.optional() })).min(1),
 		receipts: z.array(receipt),
@@ -168,9 +178,10 @@ const guestFrame = z.object({
 	editable: z.array(z.string()),
 })
 export type GuestFrame = z.infer<typeof guestFrame>
-const shareKind = z.enum(["application", "decision", "read", "edit", "template", "conversation"])
+const shareKind = z.enum(["resource", "application", "decision", "read", "edit", "template", "conversation"])
 export type ShareKind = z.infer<typeof shareKind>
 const shareSchema = z.object({
+	access: accessSchema.optional(),
 	...applicationAccess,
 	views: z.array(z.object({ id, version })).optional(),
 	id,
@@ -192,6 +203,9 @@ const deviceSchema = z.object({
 })
 const preset = z.int().min(1).max(525600)
 export const stateSchema = z.object({
+	connections: z.array(connection).optional(),
+	endedShares: z.array(z.object({ id, codeHash: z.string(), reason: endedReason })).optional(),
+	notices: z.array(z.object({ id, title: z.string(), reason: endedReason })).optional(),
 	items: z.array(itemSchema),
 	policy: policySchema,
 	detailed: z.boolean(),
@@ -224,6 +238,22 @@ const request = z.discriminatedUnion("via", [
 const expected = z.object({ id, version })
 const existingChat = z.strictObject({ chat: id, version })
 export const actionSchema = z.discriminatedUnion("op", [
+	z.strictObject({ op: z.literal("preferView"), id, view: id.optional() }),
+	z.strictObject({
+		op: z.literal("receive"),
+		link: z.string().trim().max(2048),
+		code: z.string().trim().max(64),
+	}),
+	z.strictObject({ op: z.literal("downgrade"), id }),
+	z.strictObject({ op: z.literal("sync"), id }),
+	z.strictObject({
+		op: z.literal("resolveSync"),
+		id,
+		operation: id,
+		version: version.optional(),
+		apply: z.boolean(),
+	}),
+	z.strictObject({ op: z.literal("dismissNotice"), id }),
 	z.strictObject({
 		op: z.literal("askSide"),
 		providerSession: z.uuid().optional(),
@@ -236,6 +266,7 @@ export const actionSchema = z.discriminatedUnion("op", [
 	existingChat.extend({ op: z.literal("deleteSide"), task: id }),
 	z.strictObject({
 		op: z.literal("build"),
+		personalFor: id.optional(),
 		historyThrough,
 		prompt,
 		model: label,
@@ -278,6 +309,7 @@ export const actionSchema = z.discriminatedUnion("op", [
 	expected.extend({ op: z.literal("copy"), live: z.boolean(), title: label }),
 	expected.extend({
 		op: z.literal("share"),
+		access: accessSchema.optional(),
 		...applicationAccess,
 		mode: shareKind,
 		hours: z.int().min(1).max(720),
@@ -306,7 +338,7 @@ export const guestSchema = z.object({
 	stale: z.boolean(),
 })
 export type Guest = z.infer<typeof guestSchema>
-export const workspaceSchema = stateSchema.extend({
+export const workspaceSchema = stateSchema.omit({ connections: true, endedShares: true }).extend({
 	devices: z.array(deviceSchema.omit({ hash: true })),
 	shares: z.array(shareSchema.omit({ codeHash: true })),
 	revision: z.string(),
@@ -365,7 +397,11 @@ export const subjects = function (state: Pick<Workspace, "items" | "shares">, no
 	return state.items.map((item) => ({
 		id: item.id,
 		life: item.life,
-		pending: pending(state.items, item),
+		pending:
+			pending(state.items, item) ||
+			(item.kind === "application" &&
+				!!item.received &&
+				state.items.some((i) => i.kind === "data" && i.id === item.data && !!i.replica?.pending.length)),
 		shared: state.shares.some((s) => covers(state.items, s, item.id) && s.expires > now),
 		requires:
 			item.kind === "live"
@@ -377,7 +413,9 @@ export const subjects = function (state: Pick<Workspace, "items" | "shares">, no
 							...item.messages.flatMap((m) => (m.resource ? [m.resource] : [])),
 						]
 					: item.kind === "application"
-						? [item.data, ...item.bindings.map((b) => b.id)]
+						? item.personalFor
+							? []
+							: [item.data, ...item.bindings.map((b) => b.id)]
 						: [],
 		running: item.kind === "task" && (item.status === "working" || !!item.sideChats?.some(runningTurn)),
 	}))
