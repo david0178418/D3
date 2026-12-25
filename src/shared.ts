@@ -322,6 +322,15 @@ export const actionSchema = z.discriminatedUnion("op", [
 	z.object({ op: z.literal("device"), id, approve: z.boolean() }),
 ])
 export type Action = z.infer<typeof actionSchema>
+export const modelAction = function (action: Action) {
+	return action.op === "askSide" || action.op === "build" ||
+		(action.op === "run" && (action.request.via === "cloud" || action.request.via === "ollama"))
+}
+export const submissionSchema = z.strictObject({ workspaceId: id, deviceId: id, id })
+export const submissionStatusSchema = z.object({
+	status: z.enum(["working", "finished", "failed", "interrupted", "not received"]),
+	task: id.nullable(),
+})
 export const guestActionSchema = z.discriminatedUnion("op", [
 	z.object({ op: z.literal("edit"), version, view: viewSchema }),
 	z.object({ op: z.literal("choose"), version, choice: choiceSchema }),
@@ -344,6 +353,7 @@ export const workspaceSchema = stateSchema.omit({ connections: true, endedShares
 	deviceId: id.optional(),
 	checkpoint: id.optional(),
 	historyMissing: z.boolean().optional(),
+	trackedPrompts: z.boolean().optional(),
 	devices: z.array(deviceSchema.omit({ hash: true })),
 	shares: z.array(shareSchema.omit({ codeHash: true })),
 	revision: z.string(),

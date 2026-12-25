@@ -1,10 +1,9 @@
-import { useModelPause } from "./connection"
+import { submitModel, useModelPause } from "./connection"
 import { PlanUsage } from "./ChatGPT"
 import { destination } from "../providers"
 import { Plus, ShieldCheck, X } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import { z } from "zod"
-import { call } from "./api"
 import type { Reference } from "../applications"
 import { canBind, canEdit, catalog, modelContext } from "../bindings"
 import { personalContext } from "../personal-views"
@@ -86,7 +85,8 @@ const Suggestions = function ({
 		setBusy(true)
 		setError("")
 		try {
-			const response = await call(
+			const response = await submitModel(
+				w,
 				"/discover",
 				{ prompt, model, revision, ids },
 				AbortSignal.any([controller.signal, AbortSignal.timeout(610000)]),

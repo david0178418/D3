@@ -1,0 +1,208 @@
+// bun run build && bun tests/offline-recovery.ts
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { z } from "zod"
+import { type Page } from "playwright-core"
+import { browserHost, launchChromium } from "./browser-host"
+import { latest } from "../src/shared"
+
+const host = browserHost(Number(process.env.D3_RECOVERY_PORT ?? 52063))
+const browser = await launchChromium()
+const settings = async function (page: Page) {
+	await page.locator("header button").first().click()
+	await page.locator("aside").getByText("Settings", { exact: true }).click()
+	await page.getByText("Download private recovery file").waitFor()
+}
+const image =
+	"data:image/png;base64," +
+	readFileSync(new URL("../public/icon-192.png", import.meta.url)).toString("base64")
+try {
+	await host.start()
+	await host.action({ op: "run", prompt: "Groceries", request: { via: "sample", example: "list" } })
+	await host.action({
+		op: "run",
+		prompt: "Compare",
+		images: [image, image],
+		request: { via: "sample", example: "compare" },
+	})
+	const w = await host.workspace()
+	const list = w.items.find((i) => i.kind === "resource" && latest(i).kind === "list")
+	assert(list?.kind === "resource" && w.deviceId && w.workspaceId && w.checkpoint)
+	const { workspaceId, checkpoint, revision, items, detailed, presets, policy } = w
+	const restore = { workspaceId, checkpoint, revision, items, detailed, presets, policy, settings: false }
+	await assert.rejects(
+		host.call("/restore-owner", { ...restore, workspaceId: crypto.randomUUID() }),
+		/original workspace/,
+	)
+	await assert.rejects(host.call("/restore-owner", { ...restore, revision: "stale" }), /Workspace changed/)
+	assert.equal((await host.workspace()).revision, revision)
+	const ctx = await browser.newContext({ viewport: { width: 390, height: 820 } })
+	const page = await ctx.newPage()
+	page.setDefaultTimeout(8000)
+	await page.goto(host.origin)
+	await page.evaluate(
+		({ id, token }) => {
+			localStorage.setItem("desktop", token)
+			sessionStorage.setItem("item", id)
+		},
+		{ id: list.id, token: host.token },
+	)
+	await page.reload()
+	const frame = page.frameLocator("iframe").first()
+	await frame.getByText("Milk", { exact: true }).waitFor()
+	await page.evaluate(async () => {
+		await navigator.serviceWorker.ready
+	})
+	await ctx.route("**/workspace", (route) => route.fulfill({ contentType: "application/json", body: "{" }))
+	await page.reload()
+	await page
+		.getByText(/Incomplete workspace download/)
+		.first()
+		.waitFor()
+	await frame.getByText("Milk", { exact: true }).waitFor()
+	await ctx.unroute("**/workspace")
+	await ctx.setOffline(true)
+	await page.reload()
+	// Maintain pressure through multiple failed writes and then allow the
+	// exact retained draft to commit. Do not clear the last good snapshot.
+	await page.evaluate(() => {
+		const original = IDBObjectStore.prototype.put
+		let fails = 2
+		IDBObjectStore.prototype.put = function (...args) {
+			if (this.name === "outbox" && fails-- > 0) {
+				if (!fails) IDBObjectStore.prototype.put = original
+				throw new DOMException("Storage full", "QuotaExceededError")
+			}
+			return original.apply(this, args)
+		}
+	})
+	await frame.getByPlaceholder("New item").fill("Jam")
+	await frame.getByText("Add", { exact: true }).click()
+	for (let attempt = 0; attempt < 2; attempt++) {
+		await page.getByText(/Not saved.*QuotaExceededError/).click()
+		await page.getByText("Try saving again").click()
+	}
+	await page.getByText(/1 pending on this device/).waitFor()
+	await settings(page)
+	const download = page.waitForEvent("download")
+	await page.getByText("Download private recovery file").click()
+	const file = await (await download).path()
+	const raw = readFileSync(file, "utf8")
+	assert(!raw.includes(host.token))
+	const envelope = z.object({ payload: z.string(), checksum: z.string() }).parse(JSON.parse(raw))
+	// Recreate the previous on-disk layout, interrupt an upgrade and verify
+	// the next launch still has the original operation and the attachments.
+	const dbName = "d3-owner"
+	await page.evaluate(
+		async ({ dbName, payload }) => {
+			const key = localStorage.getItem("d3-owner-key")
+			if (!key) throw Error("No owner session")
+			const request = indexedDB.deleteDatabase(dbName)
+			await new Promise<void>((resolve, reject) => {
+				request.onsuccess = () => resolve()
+				request.onerror = () => reject(request.error)
+			})
+			await new Promise<void>((resolve, reject) => {
+				const req = indexedDB.open(dbName, 1)
+				req.onupgradeneeded = () => req.result.createObjectStore("copies").put(JSON.parse(payload), key)
+				req.onsuccess = () => {
+					req.result.close()
+					resolve()
+				}
+				req.onerror = () => reject(req.error)
+			})
+			await new Promise<void>((resolve, reject) => {
+				const req = indexedDB.open(dbName, 2)
+				req.onupgradeneeded = () => req.transaction?.abort()
+				req.onerror = () => resolve()
+				req.onsuccess = () => reject(Error("Expected interrupted upgrade"))
+			})
+		},
+		{ dbName, payload: envelope.payload },
+	)
+	await page.evaluate((id) => sessionStorage.setItem("item", id), list.id)
+	await page.reload()
+	await frame.getByText("Jam").waitFor()
+	// Commit the insert but interrupt the subsequent snapshot download.
+	let saved = false
+	await ctx.route("**/owner-write", async (route) => {
+		const response = await route.fetch()
+		assert(response.ok())
+		saved = true
+		await route.fulfill({ response })
+	})
+	await ctx.route("**/workspace", async (route) => {
+		if (saved) await route.abort()
+		else await route.continue()
+	})
+	await ctx.setOffline(false)
+	await Promise.all([
+		page.waitForEvent("requestfailed", { predicate: (r) => saved && r.url().endsWith("/workspace") }),
+		page.getByText("Retry connection").click(),
+	])
+	await ctx.close()
+	await host.stop()
+	await host.start()
+	const desktop = await browser.newPage({ viewport: { width: 390, height: 820 } })
+	desktop.setDefaultTimeout(8000)
+	await desktop.goto(host.desktopUrl)
+	await settings(desktop)
+	const input = desktop.locator('input[accept=".json"]')
+	await input.setInputFiles({
+		name: "broken.json",
+		mimeType: "application/json",
+		buffer: Buffer.from(raw.replace("Jam", "Ham")),
+	})
+	await desktop.getByText(/Invalid, incomplete/).waitFor()
+	// Corrupt the inline image itself and recompute the transport checksum.
+	const payload = envelope.payload.replaceAll(image, "data:image/png;base64,AAAA")
+	const checksum = new Bun.CryptoHasher("sha256").update(payload).digest("hex")
+	await input.setInputFiles({
+		name: "bad-image.json",
+		mimeType: "application/json",
+		buffer: Buffer.from(JSON.stringify({ payload, checksum })),
+	})
+	await desktop.locator('input[accept=".json"]:enabled').waitFor()
+	assert.equal(await desktop.getByText("Recover confirmed copies").count(), 0)
+	await desktop.locator('input[accept=".json"]:enabled').waitFor()
+	await input.setInputFiles({ name: "D3.json", mimeType: "application/json", buffer: Buffer.from(raw) })
+	const receipt = desktop.waitForResponse((response) => response.url().endsWith("/owner-write"))
+	await desktop.getByText("Restore 1 pending edits").click()
+	assert((await receipt).ok())
+	await desktop.getByText("Restore 1 pending edits").waitFor({ state: "hidden" })
+	await desktop.getByText(/pending on this device/).waitFor({ state: "hidden" })
+	await desktop.getByText("Synced with desktop").waitFor({ state: "attached" })
+	const current = (await host.workspace()).items.find((i) => i.id === list.id)
+	assert(current?.kind === "resource")
+	const v = latest(current)
+	assert(v.kind === "list")
+	assert.equal(v.rows.filter((r) => r.label === "Jam").length, 1)
+	await desktop.locator('input[accept=".json"]:enabled').waitFor()
+	await input.setInputFiles({ name: "D3.json", mimeType: "application/json", buffer: Buffer.from(raw) })
+
+	await desktop.getByText("Recover confirmed copies").click()
+	await desktop.getByText(/Recovered 4 items/).waitFor()
+	const after = await host.workspace()
+	assert.equal(after.items.length, 8)
+	const restored = after.items.filter((i) => !w.items.some((original) => original.id === i.id))
+	const task = restored.find((i) => i.kind === "task" && i.messages.some((m) => m.images))
+	assert(task?.kind === "task")
+	assert.equal(task.messages[0]?.images?.[0], image)
+	assert(
+		restored.some(
+			(i) => i.kind === "resource" && i.task === task.id && task.messages.some((m) => m.resource === i.id),
+		),
+	)
+	await desktop.locator('input[accept=".json"]:enabled').waitFor()
+	await input.setInputFiles({ name: "D3.json", mimeType: "application/json", buffer: Buffer.from(raw) })
+
+	await desktop.getByText("Recover confirmed copies").click()
+	await desktop.getByText(/already recovered/).waitFor()
+	assert.equal((await host.workspace()).items.length, 8)
+	console.log(
+		"Interrupted migration, cold launch, lost acknowledgement snapshot, backup retry and isolated graph recovery passed.",
+	)
+} finally {
+	await browser.close()
+	await host.dispose()
+}

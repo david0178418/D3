@@ -6,6 +6,7 @@
 	"scripts": {
 		"check": "tsc --noEmit",
 		"test": "bun test",
+		"test:offline": "bun run build && bun tests/offline-recovery.ts && bun tests/offline-reconciliation.ts && bun tests/offline-applications.ts",
 		"build": "bun build.ts",
 		"start": "bun build.ts --start",
 		"host": "bun run build && bun src/server.ts",

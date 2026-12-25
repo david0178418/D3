@@ -166,7 +166,7 @@ From the desktop, use **Settings → Owner devices**. Open the five-minute invit
 
 Guests need the private network, a browser, the link and a separate access code. Anyone with both has the stated access until expiry or revocation. Use one invitation per recipient. D3 verifies possession of both secrets. It does not check the recipient’s identity. Review the exact content before sharing. Decisions apply once to the displayed version. Live lists allow viewing or individual edits. Tool copies contain example or empty data. Conversation snapshots include only selected message text. **Settings → Shared links** revokes access. Downloaded copies remain with their recipients.
 
-Browser guests need a reachable desktop. Keep the proxy timeout above 10 seconds for live view updates. Owner browsers also need a connection for model requests, sharing, permanent workspace deletion and changes to desktop settings. D3 never sends an offline prompt on reconnect. If a reply was interrupted, check the task history before trying again.
+Browser guests need a reachable desktop. Keep the proxy timeout above 10 seconds for live view updates. Owner browsers also need a connection for model requests, sharing, permanent workspace deletion and changes to desktop settings. D3 never sends an offline prompt on reconnect. If a reply was interrupted, **Previous model request** checks its status with the desktop after reconnecting. Check the linked task before starting a new request. Provider sign-in, device administration, accepting incoming resources, confirmed recovery and shutdown remain on the desktop.
 
 ### Working offline as an owner
 
@@ -174,13 +174,29 @@ Open D3 while connected and check **Settings → Offline copy** in the browser p
 
 Reopen the same address to search, open past versions, organize tasks and edit saved work. Generated apps require the same browser isolation support as online. Keep D3 open while the browser and desktop are both connected to deliver pending edits. Use **Retry connection** after an interruption. For received resources, a second delivery from the desktop to the resource owner may still be pending.
 
-Independent fields can merge. For a conflict, compare the original, proposed and current values. **Keep latest** drops contested fields. **Apply mine** checks the row version you reviewed. An unavailable record or changed binding can require a fresh edit. Check pending changes before clearing browser storage.
+Independent fields can merge. For a conflict, compare the original, proposed and current values. **Keep latest** drops contested fields. **Apply mine** checks the row version you reviewed. An unavailable record or changed binding can require a fresh edit. If a record schema changes, review and correct the rejected values before applying them. When the desktop cannot verify whether an operation already ran, check its history before making a fresh edit.
 
-**Download private recovery file** saves owner data, inline attachments and pending changes. Keep this file private. If site storage is cleared or evicted, you need a connection to load D3 again. Pair again to download confirmed data, then use **Review recovery file** in that same workspace to inspect earlier items and restore pending edits. D3 preserves operation IDs across retries. Recovery leaves current desktop history intact. Unconfirmed edits lost from the browser cannot be recovered from the desktop alone. An ordinary JSON export remains a separate readable archive.
+You can prepare permanent deletions, side-chat deletions and retention changes offline. These reminders stay in this browser profile. On reconnect, review the current target and confirm each action or discard the reminder. Reconnecting alone never applies them.
+
+### Private recovery files
+
+**Download private recovery file** saves confirmed owner data, inline attachments and eligible pending edits. Store it privately. Received resources, their edits and local review reminders are excluded. If browser storage is cleared, reconnect and pair again. The desktop alone cannot recover unsent edits.
+
+Use **Review recovery file** to inspect a trusted file. Resolve current pending edits first.
+
+- In the original workspace, restore pending edits with their original operation IDs so a lost acknowledgement cannot duplicate an insert.
+- On the desktop, **Recover confirmed copies** adds separate items with new IDs and preserves links between recovered items. Current history remains intact. A different workspace must be empty and can import confirmed items only. The desktop accepts recovery requests up to 128 MB and imports each snapshot once.
+- Optionally replace activity preferences, snooze presets and future retention settings. Recovery leaves sharing, device access, model permissions and existing deletion timers out of the imported copies.
+
+An ordinary JSON export remains a separate readable archive.
 
 ## Storage and current limits
 
 Local data lives under `~/.local/share/d3` in SQLite and a separate attachment directory. Protect the desktop account and disk. Set `D3_HOME` to a dedicated private directory for another workspace or `D3_PORT` to change the loopback port. Run one host per workspace.
+
+The browser stores pending edits separately so editing offline does not rewrite every attachment. Refreshing the confirmed copy still needs space for the full snapshot. The desktop retains operation receipts and checkpoints for safe retries, so the database grows with use.
+
+Run `bun run test:offline` with Playwright Chromium installed or set `D3_CHROMIUM` to a Chromium executable. The suites use temporary workspaces and exercise recovery, conflicting edits and generated applications across connection failures.
 
 Each workspace has one owner and can connect to other workspaces through resource invitations. Desktop and touch-sized Chromium sessions have been exercised on Linux using synthetic data and a local HTTPS proxy. Physical phones, off-network operation and installation on other operating systems remain unverified. There is no hosted relay or background service for a sleeping desktop.
 

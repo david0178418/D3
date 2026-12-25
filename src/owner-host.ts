@@ -5,6 +5,8 @@ import { writeSource } from "./records"
 import type { State } from "./shared"
 import { digest, type OwnerCommit, type storage } from "./storage"
 
+export class MissingHistory extends Denied {}
+
 const writable = function (items: State["items"], request: OwnerWrite, now: number) {
 	const { path, source, mutation, fields } = request
 	const item = items.find((i) => i.id === source)
@@ -38,7 +40,7 @@ export const saveOwnerChange = function (
 	if (workspaceId !== store.workspaceId || device !== deviceId)
 		throw new Denied("This change belongs to another workspace or device.")
 	if (!store.recognizes(checkpoint))
-		throw new Denied("The desktop no longer has this workspace history. Review before restoring changes.")
+		throw new MissingHistory("The desktop no longer has this workspace history. Review before restoring changes.")
 	// Re-pairing changes credentials but must not invalidate an existing receipt.
 	// Re-authorize before returning any record metadata, even for a retry.
 	if ("mutation" in request) writable(state.items, request, now)
@@ -60,7 +62,15 @@ export const saveOwnerChange = function (
 					? source.replica?.aliases?.find((alias) => alias.local === mutation.id)?.assigned
 					: undefined
 			const target = mutation.op !== "insert" && assigned ? { ...mutation, id: assigned } : mutation
-			const row = writeSource(source, operation, target, now, request.path ?? source.id, request.bases)
+			const row = writeSource(
+				source,
+				operation,
+				target,
+				now,
+				request.path ?? source.id,
+				request.bases,
+				"workspace",
+			)
 			const upstream =
 				source.kind === "data" && !!source.replica?.pending.some((p) => p.operation === operation)
 			return { row, upstream }

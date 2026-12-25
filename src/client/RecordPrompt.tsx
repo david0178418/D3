@@ -1,4 +1,4 @@
-import { useModelPause } from "./connection"
+import { submitModel, useModelPause } from "./connection"
 import { useEffect, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import { Bot, ShieldCheck } from "lucide-react"
@@ -109,7 +109,8 @@ const PromptDialog = function ({ item, w, reload, close }: Props & { close: () =
 		setError("")
 		setBusy(true)
 		try {
-			const result = await call(
+			const result = await submitModel(
+				w,
 				"/record-prompt",
 				review.request,
 				AbortSignal.any([controller.signal, AbortSignal.timeout(610_000)]),

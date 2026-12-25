@@ -127,6 +127,7 @@ export const writeSource = function (
 	now: number,
 	scope: ViewPath | string,
 	bases: Delivery["bases"] = [],
+	receipt: "resource" | "workspace" = "resource",
 ) {
 	if (!canEdit(source)) throw new Denied("Write access denied for this resource.")
 	// Keep the original view-path receipt format for existing applications.
@@ -153,10 +154,14 @@ export const writeSource = function (
 		)
 	} else if (next !== before && source.kind === "resource") replaceView(source, next)
 	source.updated = now
-	source.receipts ??= []
 	const changed = mutation.op === "insert" ? next.at(-1) : next.find((r) => r.id === mutation.id)
 	const row = changed && { id: changed.id, version: changed.version, changed: next !== before }
-	source.receipts.push({ operation, digest: fingerprint, row })
+	// Same-owner changes have an atomic SQLite receipt. Duplicating it in
+	// every resource snapshot would consume the history budget even for no-ops.
+	if (receipt === "resource") {
+		source.receipts ??= []
+		source.receipts.push({ operation, digest: fingerprint, row })
+	}
 	if (source.kind === "data" && source.replica && next !== before) {
 		// Enqueue only after validating the local version. The receipt, optimistic
 		// change and intent go into the same SQLite workspace transaction.

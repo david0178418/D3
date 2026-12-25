@@ -1,5 +1,7 @@
+import { z } from "zod"
+import { submissionStatusSchema, type Workspace } from "../shared"
+import { AuthError, call, RequestDenied } from "./api"
 import { createContext, useContext, useSyncExternalStore } from "react"
-import type { Action, Workspace } from "../shared"
 
 export const OfflineContext = createContext(false)
 export const PendingContext = createContext(false)
@@ -42,51 +44,82 @@ export const useShellStatus = function () {
 	return useSyncExternalStore(subscribe, () => shell)
 }
 
-// Jobs are recorded in task history before the desktop starts inference.
-// A match is evidence for review, not a receipt. Never resubmit on reconnect.
-type Request = Extract<Action, { op: "run" | "build" | "askSide" }>
-const matches = function (w: Workspace, request: Request) {
-	const prompt = request.prompt.trim()
-	return w.items.flatMap(function (item) {
-		if (item.kind !== "task" || (request.task && item.id !== request.task)) return []
-		if (request.op === "askSide") {
-			return (item.sideChats ?? []).flatMap((chat) =>
-				chat.turns
-					.filter((turn) => turn.prompt === prompt)
-					.map(
-						(turn) =>
-							item.title +
-							" · side chat " +
-							(!turn.result ? "working" : "reply" in turn.result ? "finished" : "failed"),
-					),
-			)
-		}
-		return item.messages
-			.filter((message) => message.role === "you" && message.text === prompt)
-			.map(() => item.title + " · " + item.status)
-	})
+// A per-request marker is written before dispatch. It contains only random IDs,
+// never a prompt, action or credential. Reloads may check status but cannot send.
+type Pending = { key: string; id: string; status?: z.infer<typeof submissionStatusSchema> }
+let pending: Pending | undefined
+const prefix = function (w: Workspace) {
+	return "d3-submission/" + w.workspaceId + "/" + w.deviceId + "/"
 }
-let pending: { request: Request; count: number; status?: string } | undefined
-export const markUncertain = function (action: Action, w: Workspace) {
-	if (action.op !== "run" && action.op !== "build" && action.op !== "askSide") return
-	if (action.op === "run" && (action.request.via === "reuse" || action.request.via === "sample")) return
-	pending = { request: action, count: matches(w, action).length }
-	notify()
-}
-export const checkSubmission = function (w: Workspace) {
-	if (!pending) return
-	const found = matches(w, pending.request)
-	const status =
-		found.length > pending.count
-			? "Matching request found. Check the task before sending again. " + [...new Set(found)].join(", ")
-			: "No new match in desktop history yet. Check your tasks before submitting again."
-	if (pending.status === status) return
-	pending = { ...pending, status }
-	notify()
+const findMarker = function (w: Workspace) {
+	const start = prefix(w)
+	for (const key of Object.keys(localStorage)) {
+		if (!key.startsWith(start)) continue
+		const id = z.uuid().safeParse(key.slice(start.length))
+		if (id.success) return { key, id: id.data }
+	}
 }
 export const clearSubmission = function () {
 	pending = undefined
 	notify()
+}
+export const dismissSubmission = function (w: Workspace) {
+	if (!pending?.status || pending.status.status === "working") return
+	localStorage.removeItem(pending.key)
+	checkSubmission(w)
+}
+export const checkSubmission = function (w: Workspace) {
+	const marker = findMarker(w)
+	if (marker?.key === pending?.key) return
+	pending = marker
+	notify()
+}
+export const readStatus = async function (w: Workspace, marker: Pending) {
+	const read = async function () {
+		if (pending !== marker || !marker.key.startsWith(prefix(w))) return
+		if (!localStorage.getItem(marker.key)) return checkSubmission(w)
+		const status = submissionStatusSchema.parse(
+			await call("/model-status", {
+				workspaceId: w.workspaceId,
+				deviceId: w.deviceId,
+				id: marker.id,
+			}),
+		)
+		if (pending !== marker) return
+		pending = { ...marker, status }
+		notify()
+	}
+	if (navigator.locks)
+		return navigator.locks.request(marker.key, { ifAvailable: true }, (lock) => lock && read())
+	await read()
+}
+export const submitModel = async function (
+	w: Workspace,
+	path: "/action" | "/discover" | "/record-prompt",
+	body: unknown,
+	signal?: AbortSignal,
+) {
+	if (!w.trackedPrompts || !w.workspaceId || !w.deviceId) return call(path, body, signal)
+	const id = crypto.randomUUID()
+	const key = prefix(w) + id
+	const send = async function () {
+		localStorage.setItem(key, "1")
+		try {
+			const response = await call(
+				"/model",
+				{ workspaceId: w.workspaceId, deviceId: w.deviceId, id, path, body },
+				signal,
+			)
+			localStorage.removeItem(key)
+			return response
+		} catch (error) {
+			if (error instanceof RequestDenied || error instanceof AuthError) localStorage.removeItem(key)
+			throw error
+		} finally {
+			checkSubmission(w)
+		}
+	}
+	return navigator.locks ? navigator.locks.request(key, send) : send()
 }
 export const useSubmission = function () {
 	return useSyncExternalStore(subscribe, () => pending)
