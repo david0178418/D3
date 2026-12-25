@@ -1,3 +1,5 @@
+import { prepare, discard, usePreparedPolicy } from "./PreparedActions"
+import { isLocal } from "./offline"
 import { useShellStatus } from "./connection"
 import { Providers } from "./Providers"
 import { useState, type ReactNode } from "react"
@@ -6,21 +8,41 @@ import { policySchema, subjects, type Result } from "../shared"
 import { refresh } from "../lifecycle"
 import { call, date, download, type Panel } from "./api"
 
-export const Settings = function ({ w, send, reload, children }: Panel & { children?: ReactNode; reload: () => Promise<void> }) {
+export const Settings = function ({
+	w,
+	send,
+	reload,
+	children,
+}: Panel & { children?: ReactNode; reload: () => Promise<void> }) {
 	const shell = useShellStatus()
 	const [minutes, setMinutes] = useState("90")
 	const [invite, setInvite] = useState<Result>()
-	const [archive, setArchive] = useState(String(w.policy.archiveDays))
-	const [expire, setExpire] = useState(!!w.policy.deleteDays)
-	const [days, setDays] = useState(String(w.policy.deleteDays ?? 90))
-	const [existing, setExisting] = useState(false)
+	const draft = usePreparedPolicy(w)
+	const initial = draft?.policy ?? w.policy
+	const [archive, setArchive] = useState(String(initial.archiveDays))
+	const [expire, setExpire] = useState(!!initial.deleteDays)
+	const [days, setDays] = useState(String(initial.deleteDays ?? 90))
+	const [existing, setExisting] = useState(draft?.existing ?? false)
 	const [preview, setPreview] = useState("")
 	const [saved, setSaved] = useState("")
+	// A discarded reminder must also clear its preview in an open Settings tab.
+	const source = JSON.stringify(draft ?? w.policy)
+	const [loaded, setLoaded] = useState(source)
+	if (source !== loaded) {
+		setLoaded(source)
+		setArchive(String(initial.archiveDays))
+		setExpire(!!initial.deleteDays)
+		setDays(String(initial.deleteDays ?? 90))
+		setExisting(draft?.existing ?? false)
+		setPreview("")
+		setSaved(draft ? "Saved for review. The policy has not changed." : "")
+	}
 	const policy = policySchema.safeParse({
 		archiveDays: archive === "" ? -1 : Number(archive),
 		deleteDays: expire ? Number(days) : undefined,
 	})
-	const valid = preview === w.revision + JSON.stringify(policy.data) + existing
+	const scope = (isLocal(w) ? "offline/" : "connected/") + w.revision + JSON.stringify(policy.data) + existing
+	const valid = preview === scope
 	const now = Date.now()
 	const schedule = refresh(subjects(w, now), now, valid && existing ? policy.data : undefined)
 	return (
@@ -31,12 +53,12 @@ export const Settings = function ({ w, send, reload, children }: Panel & { child
 				<section className="card stack">
 					<h2>Paired owner</h2>
 					<p>
-						To invite or revoke a device, open Settings → Owner devices on your desktop.
-						Only the desktop can stop the host.
+						To invite or revoke a device, open Settings → Owner devices on your desktop. Only the desktop can
+						stop the host.
 					</p>
 					<p>
-						Sign in or change the ChatGPT model under Providers on your desktop.
-						Return here to see updated connections and choose a model in your draft.
+						Sign in or change the ChatGPT model under Providers on your desktop. Return here to see updated
+						connections and choose a model in your draft.
 					</p>
 					<button onClick={reload}>Refresh connections</button>
 				</section>
@@ -46,8 +68,8 @@ export const Settings = function ({ w, send, reload, children }: Panel & { child
 				<section className="card stack">
 					<h2>Background mode</h2>
 					<p>
-						Closing the window keeps tasks and sharing active. Launch D3 again or choose Open D3
-						from the system tray to return.
+						Closing the window keeps tasks and sharing active. Launch D3 again or choose Open D3 from the
+						system tray to return.
 					</p>
 					<button
 						className="danger"
@@ -102,6 +124,9 @@ export const Settings = function ({ w, send, reload, children }: Panel & { child
 			</section>
 			<section className="card stack">
 				<h2>Archive & deletion</h2>
+				{isLocal(w) && (
+					<p>Offline schedules are estimates. Reconnect to review active shares and confirm changes.</p>
+				)}
 				<p>
 					Settling hides work immediately. By default, D3 archives it right away and keeps it indefinitely.
 				</p>
@@ -185,19 +210,34 @@ export const Settings = function ({ w, send, reload, children }: Panel & { child
 							<button
 								className={expire ? "danger" : "primary"}
 								onClick={async () => {
+									const reminder = { kind: "policy", policy: policy.data, existing } as const
+									if (isLocal(w)) {
+										setSaved(
+											prepare(w, reminder)
+												? "Saved for review. The policy has not changed."
+												: "Could not save. Check browser storage.",
+										)
+										setPreview("")
+										return
+									}
 									if (await send({ op: "policy", policy: policy.data, existing, revision: w.revision })) {
+										discard(w, reminder)
 										setSaved("Policy saved.")
 										setPreview("")
 									}
 								}}
 							>
-								Apply {existing ? "to all settled work" : "to future settlements"}
+								{isLocal(w)
+									? "Save policy for review"
+									: existing
+										? "Apply to all settled work"
+										: "Apply to future settlements"}
 							</button>
 						) : (
 							<button
 								className="primary"
 								onClick={() => {
-									setPreview(w.revision + JSON.stringify(policy.data) + existing)
+									setPreview(scope)
 									setSaved("")
 								}}
 							>
@@ -212,8 +252,8 @@ export const Settings = function ({ w, send, reload, children }: Panel & { child
 				<p>{w.sandbox}</p>
 				<h3>Remembered requests</h3>
 				<p className="muted">
-					Remembered Ollama approvals cover one task and model. They include the request and selected content. Recent
-					messages can include guest replies. Image pixels and side chats stay out.
+					Remembered Ollama approvals cover one task and model. They include the request and selected content.
+					Recent messages can include guest replies. Image pixels and side chats stay out.
 				</p>
 				{w.items.map(
 					(i) =>
@@ -223,7 +263,9 @@ export const Settings = function ({ w, send, reload, children }: Panel & { child
 								<div className="grow">
 									{i.title} · {i.grant}
 									<small style={{ display: "block" }}>
-										{i.grantIncludesHistory ? "Includes recent messages" : "Requires approval for conversation history"}
+										{i.grantIncludesHistory
+											? "Includes recent messages"
+											: "Requires approval for conversation history"}
 									</small>
 								</div>
 								<button onClick={() => send({ op: "forget", id: i.id })}>Revoke</button>
@@ -234,9 +276,9 @@ export const Settings = function ({ w, send, reload, children }: Panel & { child
 				{!w.shares.length && <p className="muted">No active links.</p>}
 				{w.shares.some((s) => s.mode === "resource") && (
 					<small>
-						Changing Edit to View blocks pending edits. Revoking a resource removes its copy, personal
-						views and pending edits when the recipient’s D3 connects. Outside copies and data sent to
-						providers cannot be recalled.
+						Changing Edit to View blocks pending edits. Revoking a resource removes its copy, personal views
+						and pending edits when the recipient’s D3 connects. Outside copies and data sent to providers
+						cannot be recalled.
 					</small>
 				)}
 				{w.shares.map((s) => (
@@ -244,7 +286,9 @@ export const Settings = function ({ w, send, reload, children }: Panel & { child
 						<div className="grow">
 							{w.items.find((i) => i.id === s.item)?.title} · {s.recipient ?? s.mode}
 							{s.mode === "resource" && (s.access === "edit" ? " · Edit" : " · View")}
-							<small style={{ display: "block" }}>{s.id.slice(-6)} until {date(s.expires)}</small>
+							<small style={{ display: "block" }}>
+								{s.id.slice(-6)} until {date(s.expires)}
+							</small>
 						</div>
 						{s.mode === "resource" && s.access === "edit" && (
 							<button onClick={() => send({ op: "downgrade", id: s.id })}>Change to View</button>
@@ -295,7 +339,8 @@ export const Settings = function ({ w, send, reload, children }: Panel & { child
 			<section className="card stack">
 				<h2>Workspace data</h2>
 				<p>
-					Export includes all messages, side chats, activity, saved versions, images and settings. Keep the file private.
+					Export includes all messages, side chats, activity, saved versions, images and settings. Keep the
+					file private.
 				</p>
 				<div className="row">
 					<button

@@ -1,3 +1,5 @@
+import { isLocal } from "./offline"
+import { discard, prepare as saveReview } from "./PreparedActions"
 import { useModelPause } from "./connection"
 import { PlanUsage } from "./ChatGPT"
 import { destination, isCloud } from "../providers"
@@ -13,12 +15,22 @@ import { HistoryPreview } from "./HistoryPreview"
 type Ask = Extract<Action, { op: "askSide" }>
 type Review = { request: Ask; input: ReturnType<typeof sideInput> }
 
-export const useSideChats = function (task?: Task, initialChat?: string) {
+export const useSideChats = function (task?: Task, request?: { id: string }) {
 	const chats = task?.sideChats ?? []
-	const [open, setOpen] = useState(!!initialChat)
+	const [open, setOpen] = useState(!!request)
 	const [selected, select] = useState(
-		() => initialChat ?? chats.findLast(runningTurn)?.id ?? chats.at(-1)?.id ?? "",
+		() => request?.id ?? chats.findLast(runningTurn)?.id ?? chats.at(-1)?.id ?? "",
 	)
+	// A review can target a different chat of the already mounted task.
+	// Treat each navigation as a new request, even for the same chat ID.
+	const [handled, setHandled] = useState(request)
+	if (request !== handled) {
+		setHandled(request)
+		if (request) {
+			select(request.id)
+			setOpen(true)
+		}
+	}
 	const [drafts, setDrafts] = useState<Record<string, string>>({})
 	const [focusRequest, requestFocus] = useState(0)
 	const chat = chats.find((c) => c.id === selected)
@@ -119,8 +131,16 @@ export const SidePanel = function ({ task, w, busy, send, side, add }: Props) {
 		}
 	}
 	const remove = async function () {
-		if (!chat || !confirm("Permanently delete this side chat and its replies?")) return
+		if (!chat) return
+		const reminder = { kind: "chat", id: task.id, chat: chat.id } as const
+		if (isLocal(w)) {
+			if (!confirm("Save this side chat for deletion review? Nothing will be deleted until you confirm online.")) return
+			setError(saveReview(w, reminder) ? "" : "Could not save this reminder. Check browser storage.")
+			return
+		}
+		if (!confirm("Permanently delete this side chat and its replies?")) return
 		if (await send({ op: "deleteSide", task: task.id, chat: chat.id, version })) {
+			discard(w, reminder)
 			write("")
 			const next = chats.findLast((c) => c.id !== chat.id)
 			select(next?.id ?? "")

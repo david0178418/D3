@@ -24,6 +24,7 @@ import {
 import { z } from "zod"
 import {
 	latest,
+	modelAction,
 	pending,
 	resolveResource,
 	resultSchema,
@@ -34,7 +35,8 @@ import {
 } from "../shared"
 import { records, sourceFields } from "../bindings"
 import { section } from "../lifecycle"
-import { PendingContext, OfflineContext, markUncertain, checkSubmission, clearSubmission } from "./connection"
+import { PendingContext, OfflineContext, submitModel, checkSubmission, clearSubmission } from "./connection"
+import { PreparedActions } from "./PreparedActions"
 import { SubmissionStatus } from "./SubmissionStatus"
 import { Sync, Recovery } from "./Sync"
 import {
@@ -161,7 +163,7 @@ const App = function () {
 	const [locked, setLocked] = useState(false)
 	const [tab, setTab] = useState("Today")
 	const [selected, setSelected] = useState(sessionStorage.getItem("item") ?? "")
-	const [initialChat, setInitialChat] = useState<string>()
+	const [chatRequest, setChatRequest] = useState<{ id: string }>()
 	const [search, setSearch] = useState("")
 	const [menu, setMenu] = useState(false)
 	const [offline, setOffline] = useState(false)
@@ -250,6 +252,10 @@ const App = function () {
 					)
 					return
 				}
+				if (e instanceof SyntaxError || e instanceof z.ZodError)
+					setStorage(
+						"Incomplete workspace download. Using the previous copy until a complete download succeeds.",
+					)
 				confirmed.current = undefined
 				setOffline(true)
 				try {
@@ -331,7 +337,7 @@ const App = function () {
 	}, [copy])
 	const open = function (id: string, page = "Today", chat?: string) {
 		sessionStorage.setItem("item", id)
-		setInitialChat(chat)
+		setChatRequest(chat ? { id: chat } : undefined)
 		setTab(page)
 		setSelected(id)
 		setSearch("")
@@ -345,16 +351,22 @@ const App = function () {
 		setError("")
 		setBusy(true)
 		try {
-			if (copy?.pending.length && action.op === "life" && action.action === "delete")
-				throw new RequestDenied("Finish syncing edits before permanent deletion.")
+			if (
+				copy?.pending.length &&
+				(action.op === "policy" ||
+					action.op === "deleteSide" ||
+					(action.op === "life" && action.action === "delete"))
+			)
+				throw new RequestDenied("Finish syncing edits before deletion or retention changes.")
 			const result = offline
 				? await queueAction(w, action)
-				: resultSchema.parse(await call("/action", action))
+				: resultSchema.parse(
+						modelAction(action) ? await submitModel(w, "/action", action) : await call("/action", action),
+					)
 			await load()
 			if (result.open && result.open !== selected) open(result.open)
 			return result
 		} catch (e) {
-			if (!offline && !(e instanceof RequestDenied) && !(e instanceof AuthError)) markUncertain(action, w)
 			setError(
 				e instanceof TypeError
 					? "Connection lost. Check for changes before retrying."
@@ -589,7 +601,8 @@ const App = function () {
 						)}
 					</aside>
 					<main>
-						<SubmissionStatus />
+						<SubmissionStatus w={w} open={open} />
+						<PreparedActions w={w} open={open} />
 						{storage && <p className="danger">{storage}</p>}
 						{draft && (
 							<div className="card">
@@ -623,9 +636,9 @@ const App = function () {
 							</div>
 						))}
 						{item ? (
-							<Work key={item.id} item={item} initialChat={initialChat} {...props} />
+							<Work key={item.id} item={item} chatRequest={chatRequest} {...props} />
 						) : tab === "Settings" ? (
-							<Settings {...props}>{copy && <Recovery copy={copy} reload={load} />}</Settings>
+							<Settings {...props}>{copy && <Recovery live={w} copy={copy} reload={load} />}</Settings>
 						) : (
 							<div className="stack page">
 								<div>

@@ -1,6 +1,7 @@
 import { openDB, type DBSchema } from "idb"
 import { z } from "zod"
-import { matches, rowSchema, type Mutation, type ViewPath } from "../applications"
+import { reviewTarget } from "./reconciliation"
+import { matches, type Values, rowSchema, type Mutation, type ViewPath } from "../applications"
 import { canEdit, sourceFields, sourceRows } from "../bindings"
 import { resolvePath } from "../grants"
 import { latest, viewSchema, workspaceSchema, type Workspace, type Action, type Result } from "../shared"
@@ -14,7 +15,7 @@ import {
 	isOwnerAction,
 } from "../owner-protocol"
 import { portable, privateCopy, pruneExpired } from "./expiration"
-import { call, RequestDenied, AuthError, RecordConflict } from "./api"
+import { call, MissingHistory, RequestDenied, AuthError, RecordConflict } from "./api"
 
 const entrySchema = z.object({
 	request: z.union([ownerWriteSchema, ownerActionSchema]),
@@ -24,6 +25,7 @@ const entrySchema = z.object({
 	fields: z.array(z.string()).optional(),
 	error: z.string().optional(),
 	conflict: z.boolean().optional(),
+	historyMissing: z.boolean().optional(),
 })
 export const copySchema = z.object({
 	format: z.literal("D3-owner-1"),
@@ -33,13 +35,16 @@ export const copySchema = z.object({
 export type Copy = z.infer<typeof copySchema>
 export type Entry = z.infer<typeof entrySchema>
 type Request = Entry["request"]
+type StoredCopy = Copy & { layout?: 2 }
 interface BrowserDB extends DBSchema {
-	copies: { key: string; value: Copy }
+	copies: { key: string; value: StoredCopy }
+	outbox: { key: string; value: Entry[] }
 }
 const database = function () {
-	return openDB<BrowserDB>("d3-owner", 1, {
-		upgrade(db) {
-			db.createObjectStore("copies")
+	return openDB<BrowserDB>("d3-owner", 2, {
+		upgrade(db, previous) {
+			if (previous < 1) db.createObjectStore("copies")
+			if (previous < 2) db.createObjectStore("outbox")
 		},
 	})
 }
@@ -168,22 +173,79 @@ const prune = function (copy: Copy) {
 }
 // Each transaction reads the latest queue, including edits made in another tab
 // while this tab was fetching the desktop snapshot.
+// V1 kept intents inside each snapshot. Split them lazily on the first
+// write. A cancelled upgrade, quota error or closing tab leaves a complete
+// copy in one layout or the other. Never infer an empty queue from bad data.
+const readStored = function (
+	key: string,
+	saved: StoredCopy | undefined,
+	outbox: Entry[] | undefined,
+	fresh?: Workspace,
+) {
+	// A complete authenticated snapshot can repair missing or corrupt
+	// confirmed data. Always validate the original format and queue.
+	if (fresh && outbox !== undefined && !saved)
+		saved = { format: "D3-owner-1", confirmed: fresh, pending: [], layout: 2 }
+	if (!saved) {
+		if (outbox !== undefined) throw new DOMException("Missing offline snapshot.", "DataError")
+		return
+	}
+	if (saved.layout !== undefined && (saved.layout !== 2 || outbox === undefined))
+		throw new DOMException("Incomplete offline queue.", "DataError")
+	const copy = copySchema.parse(fresh ? { ...saved, confirmed: fresh } : saved)
+	if (keyFor(copy.confirmed) !== key) throw new DOMException("Offline identity changed.", "DataError")
+	if (outbox !== undefined) {
+		if (copy.pending.length) throw new DOMException("Conflicting queue formats.", "DataError")
+		copy.pending = copySchema.shape.pending.parse(outbox)
+	}
+	const operations = new Set<string>()
+	for (const { request } of copy.pending) {
+		if (
+			request.workspaceId !== copy.confirmed.workspaceId ||
+			request.deviceId !== copy.confirmed.deviceId ||
+			operations.has(request.operation)
+		)
+			throw new DOMException("Invalid offline operation.", "DataError")
+		operations.add(request.operation)
+	}
+	return copy
+}
 const update = async function (key: string, change: (copy: Copy) => void, initial?: Workspace) {
 	const db = await database()
 	try {
-		const tx = db.transaction("copies", "readwrite")
-		const saved = await tx.store.get(key)
-		const copy = saved ? copySchema.parse(saved) : undefined
+		const tx = db.transaction(["copies", "outbox"], "readwrite")
+		const snapshots = tx.objectStore("copies")
+		const queue = tx.objectStore("outbox")
+		const [saved, outbox] = await Promise.all([snapshots.get(key), queue.get(key)])
+		const copy = readStored(key, saved, outbox, initial)
 		if (!copy && !initial) throw Error("No working copy. Reconnect to rebuild it.")
 		const next: Copy = copy ?? {
 			format: "D3-owner-1",
 			confirmed: workspaceSchema.parse(initial),
 			pending: [],
 		}
+		const previous = next.confirmed
 		if (initial) next.confirmed = privateCopy(initial)
 		if (keyFor(next.confirmed) !== key || localStorage.getItem(active) !== key) throw new AuthError()
 		change(prune(next))
-		await Promise.all([tx.store.put(next, key), tx.done])
+		const writeSnapshot = outbox === undefined || next.confirmed !== previous
+		// An async IndexedDB failure aborts both writes. Also abort on a
+		// synchronous error while scheduling the second request.
+		try {
+			await Promise.all([
+				tx.done,
+				queue.put(next.pending, key),
+				writeSnapshot ? snapshots.put({ ...next, layout: 2, pending: [] }, key) : undefined,
+			])
+		} catch (error) {
+			try {
+				tx.abort()
+			} catch {
+				/* Already aborted. */
+			}
+			await tx.done.catch(() => {})
+			throw error
+		}
 		return next
 	} finally {
 		db.close()
@@ -194,13 +256,15 @@ export const readCopy = async function () {
 	if (!key || !localStorage.getItem("desktop")) return
 	const db = await database()
 	try {
-		const saved = await db.get("copies", key)
-		if (!saved || key !== localStorage.getItem(active)) return
-		const copy = copySchema.parse(saved)
-		if (keyFor(copy.confirmed) !== key) throw new AuthError()
+		const tx = db.transaction(["copies", "outbox"])
+		const [saved, outbox] = await Promise.all([
+			tx.objectStore("copies").get(key),
+			tx.objectStore("outbox").get(key),
+		])
+		if (key !== localStorage.getItem(active)) return
+		const copy = readStored(key, saved, outbox)
+		if (!copy) return
 		if (localStorage.getItem("d3-incomplete") === key) {
-			// A refresh failed after the desktop may have revoked access. Use
-			// only owned data until a complete authorized download succeeds.
 			copy.confirmed = portable(copy.confirmed)
 			return prune(copy)
 		}
@@ -339,16 +403,18 @@ const acknowledge = function (copy: Copy, e: Entry, receipt: z.infer<typeof owne
 export const refreshCopy = async function (w: Workspace) {
 	const key = keyFor(w)
 	localStorage.setItem(active, key)
+	const markHistoryLost = function (c: Copy) {
+		for (const entry of c.pending) {
+			entry.historyMissing = true
+			entry.error = "Desktop history is missing. Compare this change with the restored workspace."
+			delete entry.conflict
+			delete entry.fields
+		}
+	}
 	let copy = await update(
 		key,
 		(c) => {
-			if (w.historyMissing)
-				for (const entry of c.pending) {
-					entry.error =
-						"The desktop was restored or replaced. Check its history before manually re-entering this edit."
-					delete entry.conflict
-					delete entry.fields
-				}
+			if (w.historyMissing) markHistoryLost(c)
 		},
 		w,
 	)
@@ -369,7 +435,7 @@ export const refreshCopy = async function (w: Workspace) {
 		}
 		if (key !== localStorage.getItem(active) || r.workspaceId + "/" + r.deviceId !== key)
 			throw new AuthError()
-		let receipt: z.infer<typeof ownerReceiptSchema> = {}
+		let receipt: z.infer<typeof ownerReceiptSchema> | undefined
 		try {
 			if ("mutation" in r) {
 				try {
@@ -378,77 +444,122 @@ export const refreshCopy = async function (w: Workspace) {
 					throw new RequestDenied(String(err))
 				}
 				receipt = ownerReceiptSchema.parse(await call("/owner-write", r))
-			} else await call("/owner-action", r)
+			} else {
+				await call("/owner-action", r)
+				receipt = {}
+			}
 		} catch (err) {
 			if (!(err instanceof RequestDenied)) throw err
 			blocked.add(source)
-			copy = await update(key, (c) => {
+			await update(key, (c) => {
 				const entry = c.pending.find((p) => p.request.operation === r.operation)
 				if (entry) {
 					entry.error = err.message
 					entry.conflict = err instanceof RecordConflict
 					if (err instanceof RecordConflict) entry.fields = err.fields
+					if (err instanceof MissingHistory) entry.historyMissing = true
 				}
 			})
-			continue
 		}
+		// Rejections must survive even if fetching the conflicting version fails.
 		const fresh = await snapshot()
 		if (!fresh || keyFor(fresh) !== key) throw new AuthError()
-		if (fresh.historyMissing) throw Error("History changed during delivery.")
 		w = fresh
-		copy = await update(key, (c) => acknowledge(c, e, receipt), fresh)
+		copy = await update(
+			key,
+			(c) => {
+				if (fresh.historyMissing) markHistoryLost(c)
+				else if (receipt) acknowledge(c, e, receipt)
+			},
+			fresh,
+		)
 		localStorage.setItem(lastCheckpoint, identity(fresh).checkpoint)
+		if (fresh.historyMissing) break
 	}
 	return { copy, w }
 }
-export const resolveEntry = async function (copy: Copy, e: Entry, mine: boolean) {
-	await update(keyFor(copy.confirmed), (c) => {
-		const index = c.pending.findIndex((p) => p.request.operation === e.request.operation)
-		const current = c.pending[index]
-		if (!current?.error || !same(entrySchema.parse(e), current)) throw Error("Review the updated queue.")
-		const r = current.request
-		if (!mine) {
-			for (const dependent of c.pending.slice(index + 1)) {
-				const q = dependent.request
-				const versioned = "action" in q && ("version" in q.action || q.action.op === "run")
-				const usesView = "mutation" in q && q.path?.some((v) => v.id === sourceOf(r))
-				const usesSource = "action" in q && q.action.op === "run" && q.action.source === sourceOf(r)
-				if ((sourceOf(q) === sourceOf(r) && versioned) || usesView || usesSource) {
-					dependent.error =
-						"An earlier change was discarded. Review the current version and re-enter this action."
-					delete dependent.conflict
-					delete dependent.fields
-				}
-			}
-			if (current.fields?.length && "mutation" in r && r.mutation.op === "update") {
-				const remaining = Object.entries(r.mutation.values).filter(
-					([field]) => !current.fields?.includes(field),
-				)
-				if (remaining.length) {
-					r.mutation.values = Object.fromEntries(remaining)
-					r.operation = crypto.randomUUID()
-					r.bases = r.bases?.filter((b) => !current.fields?.includes(b.field))
-					delete current.error
-					delete current.conflict
-					delete current.fields
-					return
-				}
-			}
-			c.pending.splice(index, 1)
-			return
+type Decision = "discard" | "latest" | "mine" | "retry" | "delete" | Values
+
+export const resolveEntry = async function (copy: Copy, e: Entry, decision: Decision) {
+	const key = keyFor(copy.confirmed)
+	await navigator.locks.request("d3-sync", async () => {
+		const reviewed = reviewTarget(copy.confirmed, e)
+		if (decision !== "discard") {
+			const live = await snapshot()
+			if (!live || keyFor(live) !== key) throw new AuthError()
+			if (live.historyMissing || !same(reviewed, reviewTarget(live, e)))
+				throw Error("The desktop changed. Review the latest values.")
 		}
-		if (!("mutation" in r) || r.mutation.op === "insert" || !current.conflict)
-			throw Error("Review the resource and edit again.")
-		const row = currentRow(c.confirmed, current)
-		if (!row || !same(row, currentRow(copy.confirmed, e))) throw Error("Review the latest desktop value.")
-		validateBinding(c.confirmed, r)
-		r.operation = crypto.randomUUID()
-		r.mutation.version = row.version
-		delete r.bases
-		current.original = row
-		delete current.error
-		delete current.conflict
-		delete current.fields
+		await update(key, (c) => {
+			const index = c.pending.findIndex((p) => p.request.operation === e.request.operation)
+			const current = c.pending[index]
+			if (!current?.error || !same(entrySchema.parse(e), current)) throw Error("Review the updated queue.")
+			const r = current.request
+			const discard = function () {
+				for (const dependent of c.pending.slice(index + 1)) {
+					const q = dependent.request
+					const versioned = "action" in q && ("version" in q.action || q.action.op === "run")
+					const usesView = "mutation" in q && q.path?.some((v) => v.id === sourceOf(r))
+					const usesSource = "action" in q && q.action.op === "run" && q.action.source === sourceOf(r)
+					if ((sourceOf(q) === sourceOf(r) && versioned) || usesView || usesSource) {
+						dependent.error =
+							"An earlier change was discarded. Review the current version and re-enter this action."
+						delete dependent.conflict
+						delete dependent.fields
+					}
+				}
+				c.pending.splice(index, 1)
+			}
+			if (decision === "discard") return discard()
+			if (!("mutation" in r) || !reviewed?.writable || !same(reviewed, reviewTarget(c.confirmed, current)))
+				throw Error("Review the resource and its access again.")
+			const m = r.mutation
+			if (decision === "retry") {
+				// An insert may already have a receipt. Never replace its identity or payload.
+				if (m.op !== "insert" || current.historyMissing) throw Error("Check the desktop before adding again.")
+				validateBinding(c.confirmed, r)
+			} else {
+				const row = reviewed.row
+				if (!row || m.op === "insert") throw Error("The record is unavailable.")
+				if (decision === "latest") {
+					validateBinding(c.confirmed, r)
+					if (current.conflict && m.op === "remove") {
+						return discard()
+					}
+					if (!current.conflict || !current.fields?.length || m.op !== "update")
+						throw Error("Review the conflict again.")
+					const contested = new Set(current.fields)
+					m.values = Object.fromEntries(Object.entries(m.values).filter(([field]) => !contested.has(field)))
+					if (!Object.keys(m.values).length) {
+						return discard()
+					}
+					r.bases = r.bases?.filter((b) => !contested.has(b.field))
+				} else {
+					if (m.op === "remove" ? decision !== "delete" : decision === "delete")
+						throw Error("Review the operation again.")
+					if (decision === "mine") {
+						if (reviewed.schemaChanged || reviewed.viewChanged || current.historyMissing)
+							throw Error("Review the changed resource first.")
+					} else if (m.op === "update" && typeof decision === "object") {
+						if (!Object.keys(decision).length) throw Error("Select at least one field to apply.")
+						m.values = decision
+					}
+					r.fields = reviewed.fields
+					r.path = reviewed.path
+					r.checkpoint = identity(c.confirmed).checkpoint
+					m.version = row.version
+					delete r.bases
+					current.original = row
+				}
+				r.operation = crypto.randomUUID()
+				current.request = ownerWriteSchema.parse(r)
+				apply(structuredClone(c.confirmed), current)
+			}
+			delete current.historyMissing
+			delete current.error
+			delete current.conflict
+			delete current.fields
+		})
 	})
 	localStorage.setItem("d3-change", crypto.randomUUID())
 }
@@ -456,6 +567,7 @@ export const backup = function (copy: Copy): Copy {
 	const confirmed = portable(copy.confirmed)
 	const ids = new Set(confirmed.items.map((i) => i.id))
 	for (const { request: r } of copy.pending) {
+		if ("action" in r && r.action.op === "copy" && ids.has(r.action.id)) ids.add(r.operation)
 		if ("action" in r && r.creation) {
 			ids.add(r.creation.resource)
 			ids.add(r.operation)

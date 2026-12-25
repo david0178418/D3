@@ -37,6 +37,15 @@ export const indexView = function (resource: Resource, previous?: AppRow[]) {
 	resource.rowHistory.push(rows)
 }
 
+// Startup commits migrate pre-indexed workspaces through the same path
+// that assigns stable identities to newly created built-in resources.
+export const indexMissingViews = function (state: Pick<State, "items">) {
+	for (const item of state.items) {
+		if (item.kind === "resource" && !item.rowHistory && latest(item).kind !== "compare")
+			indexView(item)
+	}
+}
+
 export const mutate = function (
 	state: Pick<State, "items">,
 	item: Resource,

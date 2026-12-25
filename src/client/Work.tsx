@@ -1,3 +1,4 @@
+import { discard, prepare } from "./PreparedActions"
 import { ContentEditor } from "./ContentEditor"
 import { isLocal } from "./offline"
 import { useRef, useState } from "react"
@@ -223,10 +224,10 @@ const Viewer = function ({
 	)
 }
 
-export const Work = function ({ item, initialChat, ...props }: Props & { item: Item; initialChat?: string }) {
+export const Work = function ({ item, chatRequest, ...props }: Props & { item: Item; chatRequest?: { id: string } }) {
 	const { w, busy, open, send } = props
 	const task = item.kind === "task" ? item : undefined
-	const side = useSideChats(task, initialChat)
+	const side = useSideChats(task, chatRequest)
 	const [draft, setDraft] = useState("")
 	const editor = useRef<HTMLTextAreaElement>(null)
 	const add = function (text: string) {
@@ -238,6 +239,8 @@ export const Work = function ({ item, initialChat, ...props }: Props & { item: I
 		return true
 	}
 	const [deletion, setDeletion] = useState("")
+	const [prepareError, setPrepareError] = useState(false)
+	const deletionBase = (isLocal(w) ? "offline/" : "connected/") + w.revision
 	const [dialog, setDialog] = useState<"snooze" | "delete" | "share" | "application">()
 	const [until, setUntil] = useState("")
 	const close = function () {
@@ -252,10 +255,11 @@ export const Work = function ({ item, initialChat, ...props }: Props & { item: I
 				action,
 				id: item.id,
 				until,
-				revision: action === "delete" ? deletion : undefined,
+				revision: action === "delete" ? w.revision : undefined,
 			})
 		) {
 			close()
+			if (action === "delete") discard(w, { kind: "item", id: item.id })
 			if (["delete", "settle", "snooze"].includes(action)) open("")
 		}
 	}
@@ -343,9 +347,11 @@ export const Work = function ({ item, initialChat, ...props }: Props & { item: I
 					</button>
 				)}
 				<button
+					title="Delete"
 					disabled={running || sideRunning}
 					onClick={() => {
-						setDeletion(w.revision)
+						setPrepareError(false)
+						setDeletion(deletionBase)
 						setDialog("delete")
 					}}
 				>
@@ -568,14 +574,20 @@ export const Work = function ({ item, initialChat, ...props }: Props & { item: I
 					{dependencies.map((s) => (
 						<p key={s.id}>Protected by {w.items.find((i) => i.id === s.id)?.title}</p>
 					))}
-					{w.revision !== deletion && <p>Work changed. Close this preview and review the latest details.</p>}
-					<button
+					{deletionBase !== deletion && <p>Work changed. Close this preview and review the latest details.</p>}
+					{prepareError && <p className="danger">Could not save this reminder. Check browser storage.</p>}
+					{isLocal(w) ? (
+						<button onClick={() => {
+							if (prepare(w, { kind: "item", id: item.id })) close()
+							else setPrepareError(true)
+						}}>Save deletion for review</button>
+					) : <button
 						className="danger"
-						disabled={isLocal(w) || !!dependencies.length || w.revision !== deletion}
+						disabled={!!dependencies.length || deletionBase !== deletion}
 						onClick={() => life("delete")}
 					>
 						Delete permanently
-					</button>
+					</button>}
 				</Modal>
 			)}
 		</div>

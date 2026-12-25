@@ -10,6 +10,7 @@ if (params.has("desktop")) {
 }
 export class AuthError extends Error {}
 export class RequestDenied extends Error {}
+export class MissingHistory extends RequestDenied {}
 export class RecordConflict extends RequestDenied {
 	constructor(
 		message: string,
@@ -39,11 +40,18 @@ export const call = async function (path: string, body: unknown, signal?: AbortS
 	if (!res.ok) {
 		const {
 			error: message,
+			historyMissing,
 			conflict,
 			fields,
 		} = z
-			.object({ error: z.string(), conflict: z.boolean().optional(), fields: z.array(z.string()).optional() })
+			.object({
+				error: z.string(),
+				historyMissing: z.boolean().optional(),
+				conflict: z.boolean().optional(),
+				fields: z.array(z.string()).optional(),
+			})
 			.parse(answer)
+		if (historyMissing) throw new MissingHistory(message)
 		if (conflict) throw new RecordConflict(message, fields)
 		throw res.status >= 500 ? Error(message) : new RequestDenied(message)
 	}

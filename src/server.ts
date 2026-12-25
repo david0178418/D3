@@ -1,3 +1,4 @@
+import { restoreOwner, restoreSchema } from "./recovery"
 import { serveResource } from "./resource-host"
 import { recordPrompt, applyRecordPrompt } from "./record-prompt"
 import { synchronize } from "./synchronization"
@@ -23,10 +24,19 @@ import { finishBuild } from "./app-domain"
 import { answerSide, generate, localModels } from "./agent"
 import { finishSide } from "./side-chat"
 import { sandboxStatus } from "./sandbox"
-import { saveOwnerChange } from "./owner-host"
-import { indexView } from "./view-edits"
+import { MissingHistory, saveOwnerChange } from "./owner-host"
+import { indexMissingViews } from "./view-edits"
 import { digest, storage, type OwnerCommit } from "./storage"
-import { actionSchema, guestActionSchema, runningTurn, type State, type Task, type Workspace } from "./shared"
+import {
+	modelAction,
+	submissionSchema,
+	actionSchema,
+	guestActionSchema,
+	runningTurn,
+	type State,
+	type Task,
+	type Workspace,
+} from "./shared"
 import { guestGrant, change, Denied, finish, maintain, respond, secret, sharedView, type Job } from "./domain"
 
 if (process.platform !== "win32") process.umask(0o077)
@@ -53,10 +63,7 @@ const commit = function <T>(fn: (draft: State) => T, owner?: Pick<OwnerCommit, "
 	const copy = structuredClone(state)
 	const result = fn(copy)
 	maintain(copy, Date.now())
-	for (const item of copy.items) {
-		if (item.kind === "resource" && !item.rowHistory && item.history.at(-1)?.kind !== "compare")
-			indexView(item)
-	}
+	indexMissingViews(copy)
 	store.save(copy, owner && { ...owner, result: JSON.stringify(result) })
 	state = copy
 	// Revocation may interrupt a view request while keeping its conversation.
@@ -227,7 +234,20 @@ const search = z.strictObject({
 	revision: z.string(),
 	ids: z.array(z.uuid()).min(1).max(50),
 })
-const api = async function (path: string, body: unknown, key: string, isLocal: boolean, signal: AbortSignal) {
+const tracked = submissionSchema.extend({
+	path: z.enum(["/action", "/record-prompt", "/discover"]),
+	body: z.unknown(),
+})
+const modelRequest = z.union([tracked, submissionSchema])
+type Submission = ReturnType<typeof store.submissions.begin>
+const api = async function (
+	path: string,
+	body: unknown,
+	key: string,
+	isLocal: boolean,
+	signal: AbortSignal,
+	submission?: Submission,
+): Promise<Response> {
 	const now = Date.now()
 	if (path === "/guest/resource") return json(serveResource(state, body, now, commit))
 	if (path === "/guest/application" || path === "/guest/changes") {
@@ -294,6 +314,36 @@ const api = async function (path: string, body: unknown, key: string, isLocal: b
 		return json({ error: "Open D3 or pair this browser from Settings on the desktop." }, 401)
 	const deviceId = desktop ? store.workspaceId : device?.id
 	if (!deviceId) throw new Denied("Pair this browser again.")
+	if (path === "/restore-owner") {
+		if (!desktop) throw new Denied("Review recovery on the desktop.")
+		const request = restoreSchema.parse(body)
+		if (request.workspaceId !== store.workspaceId && state.items.length)
+			throw new Denied("Use the original workspace or a new empty desktop.")
+		const operation = "restore/" + request.workspaceId + "/" + request.checkpoint
+		if (store.receipt(operation)) throw new Denied("This snapshot was already recovered.")
+		if (request.revision !== revision) throw new Denied("Workspace changed. Review the file again.")
+		return json(
+			commit((draft) => restoreOwner(draft, request), { operation, digest: digest(JSON.stringify(request)) }),
+		)
+	}
+	if (path === "/model" || path === "/model-status") {
+		const request = modelRequest.parse(body)
+		if (request.workspaceId !== store.workspaceId || request.deviceId !== deviceId)
+			throw new Denied("Workspace or device changed. Review the request again.")
+		if (path === "/model-status") return json(store.submissions.check(request.id, deviceId))
+		if (!("path" in request)) throw new Denied("Missing model request.")
+		if (request.path === "/action" && !modelAction(actionSchema.parse(request.body)))
+			throw new Denied("Choose a model request.")
+		const ticket = store.submissions.begin(request.id, deviceId)
+		try {
+			const response = await api(request.path, request.body, key, isLocal, signal, ticket)
+			if (request.path !== "/action") ticket.finish("finished")
+			return response
+		} catch (error) {
+			ticket.finish("failed")
+			throw error
+		}
+	}
 	if (path === "/owner-write" || path === "/owner-action")
 		return json(saveOwnerChange(path, body, store, deviceId, state, now, commit))
 	if (path === "/record-prompt") return json(await recordPrompt(body, {
@@ -387,6 +437,7 @@ const api = async function (path: string, body: unknown, key: string, isLocal: b
 		const workspace: Workspace = {
 			...visible,
 			workspaceId: store.workspaceId,
+			trackedPrompts: true,
 			checkpoint: store.checkpoint,
 			historyMissing: historyMissing || undefined,
 			deviceId,
@@ -423,12 +474,38 @@ const api = async function (path: string, body: unknown, key: string, isLocal: b
 		: action.op === "askSide" && isCloud(action.model) ? action : undefined
 	if (approval && approval.providerSession !== providerSession)
 		throw new Denied("Provider sign-in changed. Review the request again.")
-	const { job, ...result } = commit((draft) => change(draft, action, now, desktop, base, revision))
+	const { job, ...result } = commit((draft) => {
+		const response = change(draft, action, now, desktop, base, revision)
+		// A failed status write must not leave a persisted task waiting for a
+		// job that never launched. Abort the workspace commit in that case.
+		const job = response.job
+		if (job) submission?.attach("parent" in job ? job.parent : job.id)
+		return response
+	})
 	if (action.op === "stopSide") jobs.get(action.chat)?.abort()
-	if (job)
-		void launch(job).catch(() =>
-			console.warn("Could not persist a task update. Restart D3 and check storage."),
-		)
+	if (job) {
+		const parent = "parent" in job ? job.parent : job.id
+		void launch(job)
+			.then(
+				() => {
+					if (!submission) return
+					const task = state.items.find((item) => item.id === parent)
+					if (task?.kind !== "task") return submission.finish("interrupted")
+					if ("parent" in job) {
+						const turn = task.sideChats?.find((chat) => chat.id === job.id)?.turns[job.version - 1]
+						return submission.finish(
+							!turn?.result ? "interrupted" : "reply" in turn.result ? "finished" : "failed",
+						)
+					}
+					submission.finish(task.status === "working" ? "interrupted" : task.status)
+				},
+				() => {
+					submission?.finish("interrupted")
+					console.warn("Could not persist a task update. Restart D3 and check storage.")
+				},
+			)
+			.catch(() => console.warn("Could not persist model status. Restart D3 and check storage."))
+	}
 	return json(result)
 }
 
@@ -449,7 +526,7 @@ const files = new Set([
 const server = Bun.serve({
 	hostname: "127.0.0.1",
 	port,
-	maxRequestBodySize: 10_000_000,
+	maxRequestBodySize: 128_000_000,
 	async fetch(req, service) {
 		const host = req.headers.get("host")
 		const origin = req.headers.get("origin")
@@ -468,8 +545,39 @@ const server = Bun.serve({
 		)
 			return json({ error: "Request blocked." }, 403)
 		try {
-			const body: unknown = await req.json()
-			if (path === "/discover" || path === "/provider" || path === "/record-prompt" || path === "/action") service.timeout(req, 0)
+			const restore = path === "/restore-owner"
+			if (restore && (!isLocal || req.headers.get("authorization") !== "Bearer " + desktopKey))
+				return json({ error: "Review recovery on the desktop." }, 403)
+			const size = Number(req.headers.get("content-length"))
+			if (!restore && size > 10_000_000) return json({ error: "Request too large." }, 413)
+			let body: unknown
+			if (restore || size > 0) body = await req.json()
+			else {
+				// Preserve the ordinary request limit for chunked transfers.
+				const reader = req.body?.getReader()
+				if (!reader) return json({ error: "Missing input." }, 400)
+				let bytes = 0
+				const chunks: Uint8Array<ArrayBuffer>[] = []
+				while (true) {
+					const part = await reader.read()
+					if (part.done) break
+					bytes += part.value.byteLength
+					if (bytes > 10_000_000) {
+						await reader.cancel()
+						return json({ error: "Request too large." }, 413)
+					}
+					chunks.push(new Uint8Array(part.value))
+				}
+				body = JSON.parse(await new Blob(chunks).text())
+			}
+			if (
+				path === "/model" ||
+				path === "/discover" ||
+				path === "/provider" ||
+				path === "/record-prompt" ||
+				path === "/action"
+			)
+				service.timeout(req, 0)
 			if (path.endsWith("/changes")) service.timeout(req, 15)
 			return await api(
 				path,
@@ -483,6 +591,7 @@ const server = Bun.serve({
 				const details = path === "/owner-write" ? { latest: err.latest, fields: err.fields } : {}
 				return json({ error: err.message, conflict: true, ...details }, 409)
 			}
+			if (err instanceof MissingHistory) return json({ error: err.message, historyMissing: true }, 409)
 			if (err instanceof Denied) return json({ error: err.message }, 409)
 			if (err instanceof z.ZodError || err instanceof SyntaxError)
 				return json({ error: "Check the input, length and file size." }, 400)

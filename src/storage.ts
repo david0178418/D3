@@ -1,3 +1,4 @@
+import { submissions } from "./submissions"
 import { Database } from "bun:sqlite"
 import { createHash } from "node:crypto"
 import {
@@ -135,6 +136,7 @@ export const storage = function (root: string) {
 	return {
 		state, save, close: () => db.close(),
 		workspaceId: identity.id,
+		submissions: submissions(db),
 		get checkpoint() { return checkpoint },
 		recognizes: (id: string) => !!hasCheckpoint.get(id),
 		receipt: (operation: string) => receipt.get(operation),
