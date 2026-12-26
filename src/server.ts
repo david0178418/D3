@@ -1,3 +1,4 @@
+import { canImport, initializeHome } from "./starter"
 import { restoreOwner, restoreSchema } from "./recovery"
 import { serveResource } from "./resource-host"
 import { recordPrompt, applyRecordPrompt } from "./record-prompt"
@@ -76,6 +77,7 @@ const commit = function <T>(fn: (draft: State) => T, owner?: Pick<OwnerCommit, "
 	return result
 }
 commit((draft) => {
+	initializeHome(draft, Date.now())
 	const error = "The desktop stopped during this action. Send another request to try again."
 	for (const item of draft.items) {
 		if (item.kind !== "task") continue
@@ -140,7 +142,11 @@ const maintenance = setInterval(async () => {
 		if (
 			state.shares.some((s) => s.expires <= now) ||
 			state.devices.some((d) => d.state !== "active" && d.expires <= now) ||
-			state.items.some((i) => i.life.deleteAt !== undefined && i.life.deleteAt <= now)
+			state.items.some(
+				(i) =>
+					(i.life.deleteAt !== undefined && i.life.deleteAt <= now) ||
+					(i.kind === "data" && i.replica && i.replica.expires <= now),
+			)
 		)
 			commit(() => {})
 		const list = await localModels()
@@ -233,6 +239,7 @@ const search = z.strictObject({
 	prompt: z.string().trim().min(1).max(8000),
 	revision: z.string(),
 	ids: z.array(z.uuid()).min(1).max(50),
+	suggestOwner: z.boolean().optional(),
 })
 const tracked = submissionSchema.extend({
 	path: z.enum(["/action", "/record-prompt", "/discover"]),
@@ -247,9 +254,10 @@ const api = async function (
 	isLocal: boolean,
 	signal: AbortSignal,
 	submission?: Submission,
+	includeViews = false,
 ): Promise<Response> {
 	const now = Date.now()
-	if (path === "/guest/resource") return json(serveResource(state, body, now, commit))
+	if (path === "/guest/resource") return json(serveResource(state, body, now, commit, includeViews))
 	if (path === "/guest/application" || path === "/guest/changes") {
 		const { id, code } = guestInput.parse(body)
 		const grant = function (s: State) {
@@ -317,13 +325,20 @@ const api = async function (
 	if (path === "/restore-owner") {
 		if (!desktop) throw new Denied("Review recovery on the desktop.")
 		const request = restoreSchema.parse(body)
-		if (request.workspaceId !== store.workspaceId && state.items.length)
+		if (request.workspaceId !== store.workspaceId && !canImport(state))
 			throw new Denied("Use the original workspace or a new empty desktop.")
 		const operation = "restore/" + request.workspaceId + "/" + request.checkpoint
 		if (store.receipt(operation)) throw new Denied("This snapshot was already recovered.")
 		if (request.revision !== revision) throw new Denied("Workspace changed. Review the file again.")
 		return json(
-			commit((draft) => restoreOwner(draft, request), { operation, digest: digest(JSON.stringify(request)) }),
+			commit(
+				(draft) => {
+					const result = restoreOwner(draft, request)
+					initializeHome(draft, now)
+					return result
+				},
+				{ operation, digest: digest(JSON.stringify(request)) },
+			),
 		)
 	}
 	if (path === "/model" || path === "/model-status") {
@@ -406,11 +421,18 @@ const api = async function (
 		const request = search.parse(body)
 		if (request.revision !== revision) throw new Denied("The workspace changed. Review the catalog again.")
 		const entries = catalog(state.items, request.ids)
-		const matches = await discover(request.model, request.prompt, entries, AbortSignal.any([signal, shutdown.signal])).catch((err) => {
+		const { matches, owner } = await discover(
+			request.model,
+			request.prompt,
+			entries,
+			AbortSignal.any([signal, shutdown.signal]),
+			request.suggestOwner,
+		).catch((err) => {
 			throw new Denied(err instanceof Error ? err.message : "Could not search these resources.")
 		})
 		if (request.revision !== revision) throw new Denied("The workspace changed. Review the catalog again.")
-		return json(request.ids.filter((_, i) => matches.has(i + 1)))
+		const ids = request.ids.filter((_, i) => matches.has(i + 1))
+		return json(request.suggestOwner ? { ids, owner: request.ids[owner - 1] } : ids)
 	}
 	if (path === "/changes") {
 		return json(
@@ -433,9 +455,10 @@ const api = async function (
 			return new Response(null, { status: 204, headers: headers() })
 		const supportsPlan = z.object({ chatgptPlan: z.literal(true) }).safeParse(body).success
 		const supportsClaude = z.object({ claudeCode: z.literal(true) }).safeParse(body).success
-		const { connections, endedShares, ...visible } = state
+		const { connections, legacyViewIds, endedShares, ...visible } = state
 		const workspace: Workspace = {
 			...visible,
+			canImport: desktop && canImport(state),
 			workspaceId: store.workspaceId,
 			trackedPrompts: true,
 			checkpoint: store.checkpoint,
@@ -585,6 +608,8 @@ const server = Bun.serve({
 				req.headers.get("authorization")?.replace(/^Bearer /, "") ?? "",
 				isLocal,
 				req.signal,
+				undefined,
+				req.headers.get("x-d3-views") === "1",
 			)
 		} catch (err) {
 			if (err instanceof RecordConflict) {

@@ -26,7 +26,7 @@ export const call = async function (path: string, body: unknown, signal?: AbortS
 		redirect: "error",
 		headers: {
 			"Content-Type": "application/json",
-			...(!path.startsWith("/guest/")
+			...(path !== "/guest" && !path.startsWith("/guest/")
 				? { Authorization: "Bearer " + (localStorage.getItem("desktop") ?? "") }
 				: {}),
 		},

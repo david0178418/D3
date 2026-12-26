@@ -70,6 +70,7 @@ const browser = await launchChromium()
 const owner = browserHost(port, (state) => seed(state, "Shared groceries"))
 const desktop = browserHost(port + 1, (state) => {
 	const child = seed(state, "Groceries")
+	assert(child.data)
 	const root = seed(state, "Shopping")
 	root.history = [program("source1")]
 	root.bindings = [
@@ -93,6 +94,12 @@ const frame = function (page: Page, index = 0) {
 }
 const expectRows = async function (page: Page, text: string, index = 0) {
 	await frame(page, index).getByText(text, { exact: true }).waitFor()
+}
+const clickInView = async function (page: Page, label: string, index = 0) {
+	// On a cold mobile launch Chromium can deliver a click to the frame
+	// element while scrolling. Bring the view on screen before clicking.
+	await page.locator('iframe[title="Generated application"]').nth(index).scrollIntoViewIfNeeded()
+	await frame(page, index).getByText(label, { exact: true }).click()
 }
 try {
 	await owner.start()
@@ -156,6 +163,7 @@ try {
 
 	const root = await application(desktop, "Shopping")
 	const child = await application(desktop, "Groceries")
+	assert(child.data)
 	let page = await openItem(root.id, true)
 	await expectRows(page, "Milk", 1)
 	await page.evaluate(() => navigator.serviceWorker.ready.then(() => true))
@@ -164,9 +172,9 @@ try {
 	page = await openItem(root.id)
 	await expectRows(page, "Milk", 1)
 	assert.equal(await page.locator("iframe").first().getAttribute("sandbox"), "allow-scripts")
-	await frame(page, 1).getByText("Add").click()
+	await clickInView(page, "Add", 1)
 	await expectRows(page, "Milk Butter")
-	await frame(page).getByText("Check").click()
+	await clickInView(page, "Check")
 	await expectRows(page, "Milk Butter✓", 1)
 	await frame(page).getByPlaceholder("Filter").fill("But")
 	await expectRows(page, "Butter✓")
@@ -174,7 +182,7 @@ try {
 	page = await openItem(child.id)
 	await page.getByRole("combobox").first().selectOption({ label: "Personal" })
 	await expectRows(page, "Milk Butter✓")
-	await frame(page).getByText("Remove").click()
+	await clickInView(page, "Remove")
 	await expectRows(page, "Milk")
 	await online(page)
 	await page.getByText(/pending on this device/).waitFor({ state: "hidden" })
@@ -192,7 +200,7 @@ try {
 	page = await openItem(child.id)
 	await page.getByText("Opens first").waitFor()
 	await page.getByRole("combobox").first().selectOption({ label: "Default view" })
-	await frame(page).getByText("Rename").click()
+	await clickInView(page, "Rename")
 	await expectRows(page, "Oat")
 	await desktop.action({ op: "restore", id: child.id, version: 1, from: 1 })
 	await online(page)
@@ -205,7 +213,7 @@ try {
 	// A queued nested view must not gain standalone authority upon reconnect.
 	await context.setOffline(true)
 	page = await openItem(root.id)
-	await frame(page, 1).getByText("Add").click()
+	await clickInView(page, "Add", 1)
 	await expectRows(page, "Milk Butter")
 	await desktop.action({ op: "unbind", id: root.id, target: child.data, version: 1, name: "source1" })
 	await online(page)
@@ -222,7 +230,7 @@ try {
 	// desktop while the upstream owner is still unreachable.
 	await context.setOffline(true)
 	page = await openItem(open)
-	await frame(page).getByText("Add").click()
+	await clickInView(page, "Add")
 	await expectRows(page, "Milk Butter")
 	await owner.stop()
 	await loseReply(page)
@@ -242,7 +250,7 @@ try {
 
 	await context.setOffline(true)
 	await page.getByText(/Desktop unreachable · using local copy/).waitFor()
-	await frame(page).getByText("Rename").click()
+	await clickInView(page, "Rename")
 	await expectRows(page, "Oat Butter")
 	await desktop.stop()
 	const milk = (await rows(owner, source))[0]
@@ -264,7 +272,7 @@ try {
 	await owner.stop()
 	await context.setOffline(true)
 	await page.getByText(/Desktop unreachable · using local copy/).waitFor()
-	await frame(page).getByText("Add").click()
+	await clickInView(page, "Add")
 	await expectRows(page, "Soy Butter Butter")
 	await loseReply(page)
 	await desktop.stop()

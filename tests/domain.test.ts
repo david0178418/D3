@@ -48,6 +48,7 @@ const sample = function (example: "compare" | "list") {
 	const task = state.items.find((i) => i.kind === "task")
 	const resource = state.items.find((i) => i.kind === "resource")
 	if (!task || !resource) throw Error("Sample did not produce a task and resource")
+	owner(state, { op: "keep", id: resource.id, version: 1 })
 	return { state, task, resource }
 }
 
@@ -311,16 +312,17 @@ test("stopping a side chat cannot stop its parent or let a late reply overwrite 
 	expect(JSON.stringify(state)).not.toContain("Current reply")
 })
 
-test("automatic removal of the last dependency starts a fresh timer in the same cleanup", () => {
+test("a saved resource survives automatic deletion of its conversation and old retention deadlines", () => {
 	const { state, task, resource } = sample("list")
 	owner(state, { op: "policy", policy: { archiveDays: 0, deleteDays: 1 }, existing: false, revision })
-	for (const item of [resource, task]) owner(state, { op: "life", action: "settle", id: item.id })
+	resource.life = { pinned: false, settledAt: now, archiveAt: now, deleteAt: now + day, deleteDays: 1 }
+	owner(state, { op: "life", action: "settle", id: task.id })
+	expect(resource.life.settledAt).toBeUndefined()
 	expect(resource.life.deleteAt).toBeUndefined()
 	maintain(state, now + day)
 	expect(state.items.map((i) => i.id)).toEqual([resource.id])
-	expect(requireItem(state, resource.id).life.deleteAt).toBe(now + 2 * day)
-	maintain(state, now + 2 * day)
-	expect(state.items).toHaveLength(0)
+	maintain(state, now + 10 * day, state.policy)
+	expect(requireItem(state, resource.id).life.deleteAt).toBeUndefined()
 })
 
 const onDisk = function (run: (dir: string) => void) {

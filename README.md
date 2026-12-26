@@ -8,9 +8,15 @@ This is a development preview for small personal workspaces. Pushing a matching 
 
 On Windows, run `D3-windows-x64.exe`. This portable app extracts its runtime to a temporary directory at launch. On Linux, download `D3-linux-x64.AppImage`, run `chmod +x D3-linux-x64.AppImage` and open it. If FUSE is unavailable, try `./D3-linux-x64.AppImage --appimage-extract-and-run`. No account, CLI or model is needed for the examples.
 
-1. Open **Compare images**. Drag the divider and choose a version. To ask someone else first, use **Share** in the comparison, review the preview and choose **Create link and code**. Send the link and code separately. Their choice and note appear in the task.
-2. Open **Organize a list**. Edit the unassigned item with the pencil, pin the list and settle the conversation. Open the pin and choose **Start with this resource without AI**. The new conversation uses your corrected list. **Share → Edit the list** allows another browser to update it live.
-3. Try **Chart a budget**. For your own requests, connect a provider as described below. Examples are built in and labeled separately.
+1. From **Home** or **New task**, open **Organize a list**. Edit the unassigned item with the pencil. Choose **Save to Resources** to keep the list independently of its conversation.
+2. Try **Chart a budget**. Return to **Home** and choose **Add resource** twice. Select your saved list and the chart from its conversation. Adding the chart saves it. Check a task, drag the grip to rearrange the views and drag a corner to resize one.
+3. Try **Compare images**. Drag the divider and choose a version. To ask someone else first, choose **Save to Resources**, then **Share**. Review the preview and choose **Create link and code**. Send the link and code separately. Their choice and note appear in the task.
+
+### Choose Home
+
+D3 starts with a dashboard. **Change view** selects a different view in the same space. **Remove** keeps the source in Resources. **Open resource → Make a copy** gives you another dashboard with its own layout. Upgrading an older workspace brings existing resource pins into the starter dashboard and retains saved resources, including ones with old deletion timers.
+
+Open any resource, choose a view and select **Set as Home**. D3 saves a conversation result when you choose it. Returning to the dashboard from **Resources** restores its layout with current data. Each selection follows revisions of that view, independently of which view opens first from the library. If Home is unavailable, you can still open **Conversations** or **Resources** and choose a different Home.
 
 Closing the window keeps D3 running in the background. Tasks continue and connected devices can still use the workspace while the computer is awake and reachable. Launch D3 again to return to the same window, or choose **Open D3** from the system tray where available.
 
@@ -92,13 +98,15 @@ Choose **Build app** in the composer. Try “Make an editable to-do list. Start 
 
 **Let the model choose built-in skills** allows one extra call to the same provider with the prompt and short skill descriptions. The model can pick none, one or both of the to-do list and dashboard skills. D3 includes matching guidance and, when space permits, a starter example for new lists. Skills ship with D3 and grant no resource access. Uncheck this option to use a single generation call. Resource suggestions remain a separate choice.
 
-D3 shows one entry in **Resources**. Its views share the same records. **Manage records** lets you edit without running a model. Open the default view and choose **Record history** to see saved values and earlier versions. To change the interface, use **Revise app**. Review the proposed version with saving disabled and inspect its code before applying it. **Code versions** can restore an earlier presentation with the current data and current permissions. Revisions keep the same field names and types. To change the data design, build a new application.
+Choose **Save to Resources** to keep a new app. Each saved resource appears once in **Resources**. All its views share any records it owns. Calculators and reports that only use other resources can have no records of their own. **Manage records** lets you edit without running a model. Open the default view and choose **Record history** to see saved values and earlier versions. To change the interface, use **Revise app**. Review the proposed version with saving disabled and inspect its code before applying it. **Code versions** can restore an earlier presentation with the current data and current permissions. Revisions keep the same field names and types. To change the data design, build a new application.
 
 Generated programs can make mistakes. D3 checks structure, syntax, field types and permissions. Try a new program with sample data before giving it write access to important records. A failed view can be closed, reopened or revised. Use D3 desktop or a recent Chromium browser with the `Connection-Allowlist` policy available. Preserve that response header through any proxy. If the isolation check fails, D3 disables generated views and keeps built-in tools available.
 
 ### Personal views and record requests
 
-Open a saved list, chart, document or generated application. Choose **New view**, describe a layout and review the request. For example, ask for a board grouped by category that includes completed tasks. Your selected provider receives the current records and fields, including any rows hidden by the default view. New views have no access to other connected resources. D3 saves the view in your workspace. Use the view picker to switch layouts, **Make preferred** to choose which opens first and **Revise view** to change one layout. Revisions keep the original data structure.
+Open a resource and choose **New view**. For example, add a task board grouped by category. Review the current records and fields, including rows hidden by the default view, and choose any extra inputs specifically for this view. **Make preferred** chooses which layout opens first from the library. **Revise view** updates one layout and keeps its data structure.
+
+**Delete view** removes that view and its code history. Its existing placements show **Resource unavailable** until you select another view. To delete the default view, first choose another view of the resource as its replacement. D3 ends existing invitations to the resource and its old default. Review the replacement and create new invitations to share it. Deleting the whole resource removes its views and owned records. Independent sources remain.
 
 In **Resources**, choose **Ask records** beside an entry without opening a view. **Query** cannot save edits. **Edit** proposes specific updates, additions or removals. Review the inputs and choose **Allow once**, then check the selected records before applying. Cancel before approval to send nothing. Unapplied proposals expire after 15 minutes or when the host restarts. Once saved, retries use those exact changes and never repeat the model request.
 
@@ -111,18 +119,18 @@ In **Resources**, choose **Ask records** beside an entry without opening a view.
 5. The recipient desktop keeps a working copy and saves pending edits locally across restarts. The owner must be reachable for updates. D3 rechecks access before delivery. It merges independent fields. For conflicting fields, compare the values and choose **Keep latest** or **Apply my change**. A deleted record stays deleted. If the owner declines an edit, review it before retrying or discarding it.
 6. In **Settings → Shared links**, **Change to View** blocks queued writes and retains the readable copy. **Revoke** ends access. When the owner confirms revocation, expiry or deletion, the recipient's D3 removes the copy, its pending edits and its personal views. Connection failures preserve the copy. Conversations and separate outputs remain. D3 cannot recall exports, outside copies or information already sent to providers.
 
-### Use saved resources together
+### Use resources together
 
-1. Create a household list and a budget chart from the examples. In **Build app**, ask for a dashboard with a budget total and editable shopping checklist.
-2. Open **Add saved resources**. Choose resources yourself or ask the selected provider to suggest matches. The optional search sends the prompt and the checked catalog entries only, including titles, types and field descriptions. Selecting a suggestion requires a separate review before the model receives records or the application gets live access.
-3. Choose **Read and edit** for the list and **Read only** for the budget. Expand the inputs in **Review request**. The model sees the displayed current values. For comparisons, it sees the field description without the image pixels. A live image grant lets the program itself read the pair. **Model only** gives generation context without a live binding. The model can incorporate provided content into the output.
-4. After generation, change a shopping item. Open the original list to see the same edit. To include another generated application, select it and separately grant its data and any other needed inputs. D3 displays it in its own panel and checks permissions through every enclosing view. An omitted input stays unavailable.
-5. **Connected resources → Disconnect** removes the live binding. The original remains available and code restoration does not restore the grant. Already delivered data can remain in code, messages or saved records. Deletion previews identify dependent work. Disconnect dependencies or remove dependent work before deleting the source.
+1. In **Build app**, use **Create** to choose **New view of Expenses** for a comparison alongside Income, or **New resource** for a separate Financial Overview. Under **Add resources or conversation results**, choose inputs yourself or ask the provider to suggest matches. Suggestions use only the prompt and checked catalog descriptions. You choose the owner and review access before building.
+2. **Use data** makes records available to the view. Choose **Read only** or **Read and edit** for each source. The provider receives the reviewed values. For comparisons it sees field descriptions without image pixels. A live image grant lets the program read the pair. **Model only** supplies generation context without live access.
+3. **Embed view** places an independent interactive view inside another. A financial overview can calculate a balance from two read-only inputs and embed a spending chart alongside it. The chart receives its own permissions. Embedding alone gives the report no access to its records. Changes appear without another model call.
+4. Use **Add inputs to this revision** to connect more sources. Review additions before applying. **Connected resources → Disconnect** removes a binding. Restoring older code cannot restore a revoked grant. Previously delivered data can remain in code, messages or saved records.
+5. Sharing a dashboard shares its layout. Each source requires its own access. A browser guest can choose **Open source invitation** and enter the separate link and code from the same desktop. In a second D3 workspace, accept each resource invitation in **Resources**. A read-only source stays read-only even on an editable dashboard. A missing, revoked or deleted source leaves its space intact. A new invitation to the same view restores it. Connection errors keep the layout for retry.
 
 ### Share a generated application
 
 1. Use the [private network setup](#connect-a-phone-or-guest) and keep the desktop online. Open the default application view and choose **Share application**. Enter a private recipient label and an expiry. Create a separate invitation for each person.
-2. All resources start private, including the application's own records (`self`). Choose **View records** or **View and edit records** for each dataset. **Share view** sends an embedded application's current code. Select its data separately. Every enclosing view must also allow access. Missing sources are listed in the preview and can prevent a program from running.
+2. All resources start private, including the application's own records (`self`). Choose **View records** or **View and edit records** for each dataset. For older applications with stacked views, **Share view** sends the child’s current code. Select its data separately. Every enclosing view must also allow access. Explicit inline embeds use independent invitations. Missing sources are listed in the preview and can prevent a program from running.
 3. Inspect **Review code** and the records in the guest preview. Code may itself contain information from the original prompt or data. Editing allows the application to add, change and delete original records. Guests can also submit those permitted operations directly. No invitation grants owner access, reuse or resharing permissions.
 4. Choose **Create link and code**. Send the link and code separately. On another device, open the link in a supported Chromium browser and enter the code. Repeat with a different invitation in a separate browser profile to compare access. Editing one authorized record updates the other open views without a model call.
 5. Revoke an invitation in **Settings → Shared links**. Expiry, revocation or changing a shared code version ends access, including on reconnect. Create a new invitation after reviewing revised code. Previously delivered data and code can remain with the recipient.
@@ -131,10 +139,13 @@ In **Resources**, choose **Ask records** beside an entry without opening a view.
 
 The host loads an HTML body fragment, CSS and vanilla JavaScript in an isolated frame. Bind event handlers in JavaScript after the markup has loaded. Network access, external navigation, popups, host credentials, cross-view messaging and replacing the document with `document.open` or `document.write` are unavailable.
 
-The lowercase `d3` API uses `"self"` for the application's own records and aliases such as `"source1"` for approved live data. Names are shown under **Connected resources**. A row has a stable `id`, a numeric `version` and a `values` object. Storage paths, access codes and transport details stay outside the API.
+The lowercase `d3` API uses `"self"` for the resource’s own records when present and aliases such as `"source1"` for approved live data. Names are shown under **Connected resources**. A row has a stable `id`, a numeric `version` and a `values` object. Storage paths, access codes and transport details stay outside the API.
 
 | Call | Result |
 | --- | --- |
+| `d3.writable(name)` | Checks whether this viewer can edit the named input. |
+| `await d3.pickResource()` | From a user gesture, opens D3’s picker. Returns only `{resourceId, viewId}` or `null` on cancellation. |
+| `d3.embed(element, selection)` | Places a separately isolated view in a sized element. Pass a picker result or a view alias. Returns a function to detach it. |
 | `d3.read(name)` | Returns a copy of the current array of rows. |
 | `d3.subscribe(name, rows => render(rows))` | Delivers the current rows immediately and after changes. Returns a function to unsubscribe. Closing or replacing the view ends its subscriptions. |
 | `await d3.insert(name, values)` | Creates a record with all required fields. |
@@ -143,15 +154,18 @@ The lowercase `d3` API uses `"self"` for the application's own records and alias
 
 Writes return promises. Catch errors and show them to the user. On conflict, show the updated row and let the user decide whether to reapply the edit. The host tracks a write identity across a dropped response. Retrying a committed request has one effect. A new call from application code represents a new operation. Keep draft controls outside lists redrawn by subscriptions.
 
-Each application can bind up to 12 inputs. Fresh datasets have 1–32 required string, number or boolean fields and support up to 500 current records. A generated write is refused when the resource history and projected records together exceed 16 million serialized characters. Built-in lists expose `label`, `group` and `done`. Charts expose `label` and `value`. Documents have one `text` record. Comparisons expose two read-only `image` records. Snapshots are read-only. Updates to built-in resources retain their existing history and validation rules.
+Store a selection in ordinary string fields named `resourceId` and `viewId` in the same row. A saved resource keeps the referenced result when you save it or add a reference later. The supplied dashboard uses these fields with its own order, dimensions and collapsed state. The host limits inline views to 32 per frame, 64 across a tree and six levels including the root. Circular references stop at the affected view.
+
+Each view can bind up to 12 inputs. Fresh datasets have 1–32 required string, number or boolean fields and support up to 500 current records. A generated write is refused when the resource history and projected records together exceed 16 million serialized characters. Built-in lists expose `label`, `group` and `done`. Charts expose `label` and `value`. Documents have one `text` record. Comparisons expose two read-only `image` records. Snapshots are read-only. Updates to built-in resources retain their existing history and validation rules.
 
 ## Keep or put away work
 
-- Tasks and resources have independent pin, snooze, settle and reopen controls. Search includes hidden and archived work. A snooze only changes visibility.
-- In **Ask**, new tools are saved as resources by default. Choose **Keep the next reply in this task only** to keep a temporary tool with the conversation. **Keep as resource** gives it an independent lifetime. A live view follows the original. A snapshot keeps one fixed version.
+- New results stay with the conversation by default. **Save to Resources**, **Set as Home** and references from saved resources give them an independent lifetime. Removing a reference leaves the source saved.
+- Deleting a conversation removes only its unsaved results. Saved resources remain until manually deleted. You can snooze a resource or conversation and search hidden and archived work. Conversations also support pinning, settling and reopening.
+
 - List edits are versioned. Preview replacements and undo before applying. A stale update is rejected. New generated results leave the input intact.
-- Settling archives immediately and indefinitely by default. In Settings, an archive delay and permanent deletion are separate options. Preview dates before applying them. To cancel existing timers too, choose **Restore defaults**, preview and apply to all settled work. Pins, pending decisions, active shares, running tasks and dependencies protect work. Removing protection starts a fresh deletion period.
-- Enable detailed activity or add snooze presets separately in Settings. **Export data** downloads a private JSON archive including images, messages and saved versions. There is no import flow yet.
+- Settling a conversation archives it immediately and indefinitely by default. In Settings, an archive delay and permanent deletion are separate options. Preview dates before applying them. To cancel existing timers too, choose **Restore defaults**, preview and apply to all settled work. Pins, pending decisions, active shares, running tasks and dependencies protect work. Removing protection starts a fresh deletion period.
+- Enable detailed activity or add snooze presets separately in Settings. **Export data** downloads a private JSON archive including images, messages and saved versions. Use a private recovery file for recovery.
 
 ## Connect a phone or guest
 
@@ -185,7 +199,7 @@ You can prepare permanent deletions, side-chat deletions and retention changes o
 Use **Review recovery file** to inspect a trusted file. Resolve current pending edits first.
 
 - In the original workspace, restore pending edits with their original operation IDs so a lost acknowledgement cannot duplicate an insert.
-- On the desktop, **Recover confirmed copies** adds separate items with new IDs and preserves links between recovered items. Current history remains intact. A different workspace must be empty and can import confirmed items only. The desktop accepts recovery requests up to 128 MB and imports each snapshot once.
+- On the desktop, **Recover confirmed copies** adds separate items with new IDs and preserves links between recovered items. Current history remains intact. A different workspace must be empty or have only its untouched starter dashboard and can import confirmed items only. The desktop accepts recovery requests up to 128 MB and imports each snapshot once.
 - Optionally replace activity preferences, snooze presets and future retention settings. Recovery leaves sharing, device access, model permissions and existing deletion timers out of the imported copies.
 
 An ordinary JSON export remains a separate readable archive.

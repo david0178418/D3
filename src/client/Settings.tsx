@@ -128,7 +128,8 @@ export const Settings = function ({
 					<p>Offline schedules are estimates. Reconnect to review active shares and confirm changes.</p>
 				)}
 				<p>
-					Settling hides work immediately. By default, D3 archives it right away and keeps it indefinitely.
+					Settling hides a conversation immediately. By default, D3 archives it right away and keeps it
+					indefinitely. Saved resources stay in Resources until you delete them.
 				</p>
 				<label>
 					Days before archiving{" "}
@@ -142,7 +143,7 @@ export const Settings = function ({
 				</label>
 				<label>
 					<input type="checkbox" checked={expire} onChange={(e) => setExpire(e.target.checked)} /> Permanently
-					delete eligible work after archiving
+					delete eligible conversations after archiving
 				</label>
 				{expire && (
 					<label>

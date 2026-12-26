@@ -5,11 +5,12 @@ const fieldName = z
 	.regex(/^[a-zA-Z][a-zA-Z0-9_]{0,39}$/)
 	.refine((key) => key !== "constructor" && key !== "prototype")
 const field = z.strictObject({ name: fieldName, type: z.enum(["string", "number", "boolean"]) })
-export const fieldsSchema = z
+// A view can own no data. A stored dataset still requires a real schema.
+export const appFieldsSchema = z
 	.array(field)
-	.min(1)
 	.max(32)
 	.refine((fields) => new Set(fields.map((f) => f.name)).size === fields.length, "Repeated field")
+export const fieldsSchema = appFieldsSchema.min(1)
 export type Field = z.infer<typeof field>
 const scalar = z.union([z.string().max(100_000), z.number(), z.boolean()])
 const values = z.record(fieldName, scalar)
@@ -28,15 +29,21 @@ export const programSchema = z.strictObject({
 	js: z.string().trim().min(1).max(200_000),
 })
 export type Program = z.infer<typeof programSchema>
-export const appOutputSchema = z
+export const applicationDefinitionSchema = z
 	.strictObject({
 		title: z.string().trim().min(1).max(200),
-		reply: z.string().trim().min(1).max(4000),
 		program: programSchema,
-		fields: fieldsSchema,
+		fields: appFieldsSchema,
 		records: z.array(values).max(500),
 	})
-	.refine(({ fields, records }) => records.every((row) => matches(fields, row)), "Check the initial records")
+	.refine(
+		({ fields, records }) =>
+			!records.length || (fields.length > 0 && records.every((row) => matches(fields, row))),
+		"Check the initial records",
+	)
+export const appOutputSchema = applicationDefinitionSchema.safeExtend({
+	reply: z.string().trim().min(1).max(4000),
+})
 export type AppOutput = z.infer<typeof appOutputSchema>
 
 const id = z.uuid()
@@ -67,7 +74,10 @@ export const mutationSchema = z.discriminatedUnion("op", [
 ])
 export type Mutation = z.infer<typeof mutationSchema>
 
-export const pathSchema = z.array(z.strictObject({ id, version })).min(1).max(6)
+export const pathSchema = z
+	.array(z.strictObject({ id, version, copy: id.optional() }))
+	.min(1)
+	.max(6)
 export type ViewPath = z.infer<typeof pathSchema>
 export const appRequestSchema = z.strictObject({
 	path: pathSchema,

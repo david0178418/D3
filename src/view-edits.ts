@@ -41,8 +41,7 @@ export const indexView = function (resource: Resource, previous?: AppRow[]) {
 // that assigns stable identities to newly created built-in resources.
 export const indexMissingViews = function (state: Pick<State, "items">) {
 	for (const item of state.items) {
-		if (item.kind === "resource" && !item.rowHistory && latest(item).kind !== "compare")
-			indexView(item)
+		if (item.kind === "resource" && !item.rowHistory) indexView(item)
 	}
 }
 

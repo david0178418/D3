@@ -115,7 +115,7 @@ export const writeRecord = function (items: Item[], request: AppRequest, now: nu
 	const { write, path } = request
 	if (!write) throw new Denied("Missing operation.")
 	const { operation, mutation } = write
-	const target = resolvePath(items, path, share).find((b) => b.name === mutation.name)
+	const target = resolvePath(items, path, share, now).find((b) => b.name === mutation.name)
 	if (!target?.writable || !target.source) throw new Denied("Write access denied for this resource.")
 	writeSource(target.source, operation, mutation, now, path)
 }

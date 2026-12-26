@@ -8,10 +8,11 @@ export const addReplica = function (
 	credentials: Omit<Connection, "data">,
 	view: Snapshot,
 	now: number,
+	viewId?: string,
 ) {
 	if (state.connections?.some((c) => c.id === credentials.id && c.origin === credentials.origin))
 		throw new Denied("This invitation is already in Resources.")
-	const id = crypto.randomUUID()
+	const id = viewId && !state.items.some((i) => i.id === viewId) ? viewId : crypto.randomUUID()
 	const data = crypto.randomUUID()
 	const base = { updated: now, life: { pinned: false } }
 	state.connections ??= []
@@ -23,6 +24,9 @@ export const addReplica = function (
 			kind: "application",
 			data,
 			received: true,
+			upstream: view.resourceId
+				? { origin: credentials.origin, id: view.resourceId, viewId: view.viewId, embeds: view.embeds }
+				: undefined,
 			title: view.title,
 			history: [view.program],
 			bindings: [],
@@ -63,6 +67,16 @@ export const refreshReplica = function (state: State, id: string, snapshot: Snap
 	const { app, data, replica } = findReplica(state, id)
 	if (JSON.stringify(data.fields) !== JSON.stringify(snapshot.fields) || snapshot.builtin !== replica.builtin)
 		throw new Denied("The owner changed the structure. Synchronization paused.")
+	const origin = state.connections?.find((c) => c.data === id)?.origin
+	if (
+		app.upstream &&
+		snapshot.resourceId &&
+		(snapshot.resourceId !== app.upstream.id ||
+			(snapshot.viewId ?? snapshot.resourceId) !== (app.upstream.viewId ?? app.upstream.id))
+	)
+		throw new Denied("The shared resource identity changed.")
+	if (origin && snapshot.resourceId)
+		app.upstream = { origin, id: snapshot.resourceId, viewId: snapshot.viewId, embeds: snapshot.embeds }
 	if (JSON.stringify(snapshot.program) !== JSON.stringify(app.history.at(-1)))
 		app.history.push(snapshot.program)
 	app.disconnected = snapshot.missing
@@ -278,6 +292,10 @@ export const forgetViews = function (state: State, removed = new Set<string>()) 
 	if (!removed.size) return
 	state.items = state.items.filter((item) => !removed.has(item.id))
 	for (const item of state.items) {
+		if (item.kind === "application" || item.kind === "resource") {
+			if (item.preferredView && removed.has(item.preferredView)) delete item.preferredView
+			if (item.task && removed.has(item.task)) delete item.task
+		}
 		if (item.kind !== "task") continue
 		if (item.source && removed.has(item.source)) delete item.source
 		for (const message of item.messages)

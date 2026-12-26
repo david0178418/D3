@@ -1,11 +1,132 @@
 import type { AppInput, AppRow, Mutation, Program, Values } from "../applications"
+import type { ViewRef } from "../resource-views"
 
-// Only the owner renderer holds the other end. Generated code has no role
-// in the handshake and no choice of resource IDs, credentials or host paths.
+// Only the host renderer holds the other end. References identify views to
+// display. They never identify an input, credential or writable host path.
 export type ToApplication =
 	| { type: "start"; inputs: AppInput[]; program: Program }
 	| { type: "inputs"; inputs: AppInput[] }
+	| { type: "selection"; ref: ViewRef | null }
 	| { type: "reply"; request: number; error?: string }
+
+// Preserve the full viewport size of a partially scrolled view. Clip its
+// visible part to the parent program's scrolling containers.
+const geometry = function (element: Element) {
+	const { x, y, width, height } = element.getBoundingClientRect()
+	let top = 0,
+		right = 0,
+		bottom = 0,
+		left = 0
+	if (getComputedStyle(element).visibility !== "visible") top = height
+	for (let node = element.parentElement; node; node = node.parentElement) {
+		const { overflowX, overflowY } = getComputedStyle(node)
+		if (overflowX === "visible" && overflowY === "visible") continue
+		const rect = node.getBoundingClientRect()
+		if (overflowX !== "visible") {
+			left = Math.max(left, rect.left - x)
+			right = Math.max(right, x + width - rect.right)
+		}
+		if (overflowY !== "visible") {
+			top = Math.max(top, rect.top - y)
+			bottom = Math.max(bottom, y + height - rect.bottom)
+		}
+	}
+	return { x, y, width, height, clip: [top, right, bottom, left] }
+}
+
+// The child is a separate host-owned frame. The program supplies its box,
+// never receives a handle to the child, and can move the box without
+// restarting that view. Only report actual changes, including position-only
+// changes during grid reflow, scrolling and dragging.
+const embedding = function (send: (message: unknown) => void) {
+	const slots = new Map<Element, { id: number; target: ViewRef | string }>()
+	let nextId = 0
+	let scheduled = false
+	let previous = "[]"
+	// Keep a drag that began here in this frame as it crosses a sibling.
+	// Chromium may otherwise redirect pointerup even after setPointerCapture.
+	let dragging = false
+	const release = function () {
+		if (dragging) send({ type: "drag", active: false })
+		dragging = false
+	}
+	window.addEventListener(
+		"pointerdown",
+		(event) => {
+			if (!event.isTrusted || !event.isPrimary || !slots.size) return
+			dragging = true
+			send({ type: "drag", active: true })
+		},
+		true,
+	)
+	for (const event of ["pointerup", "pointercancel", "lostpointercapture"])
+		window.addEventListener(event, release, true)
+	window.addEventListener("blur", release)
+	window.addEventListener(
+		"pointermove",
+		(event) => {
+			if (!event.buttons) release()
+		},
+		true,
+	)
+	const schedule = function () {
+		if (scheduled || (!slots.size && previous === "[]")) return
+		scheduled = true
+		requestAnimationFrame(layout)
+	}
+	const resized = new ResizeObserver(schedule)
+	const changed = new MutationObserver(schedule)
+	for (const event of ["scroll", "resize", "transitionrun", "animationstart", "load"])
+		window.addEventListener(event, schedule, true)
+	const layout = function () {
+		scheduled = false
+		const boxes = []
+		for (const [element, slot] of slots) {
+			if (!element.isConnected) {
+				slots.delete(element)
+				resized.unobserve(element)
+				continue
+			}
+			boxes.push({ ...slot, ...geometry(element) })
+		}
+		const current = JSON.stringify(boxes)
+		if (previous !== current) {
+			send({ type: "layout", boxes })
+			previous = current
+		}
+		if (!slots.size) {
+			resized.disconnect()
+			changed.disconnect()
+		} else if (document.getAnimations().some((animation) => animation.playState === "running")) schedule()
+	}
+	const embed = function (element: Element, target: ViewRef | string) {
+		if (!(element instanceof Element)) throw Error("Choose an element to contain the view.")
+		if (slots.size >= 32 && !slots.has(element)) throw Error("A view can contain up to 32 embedded views.")
+		const slot = {
+			id: ++nextId,
+			target: typeof target === "string" ? target : { resourceId: target.resourceId, viewId: target.viewId },
+		}
+		if (!slots.size) {
+			resized.observe(document.body)
+			changed.observe(document.body, {
+				childList: true,
+				characterData: true,
+				attributes: true,
+				subtree: true,
+			})
+		}
+		slots.set(element, slot)
+		resized.observe(element)
+		schedule()
+		return function () {
+			if (slots.get(element) !== slot) return
+			slots.delete(element)
+			resized.unobserve(element)
+			schedule()
+		}
+	}
+	return { embed, active: () => slots.size > 0 }
+}
 
 const isolated = async function () {
 	// Browsers can silently ignore Connection-Allowlist. Without any ICE
@@ -92,9 +213,20 @@ const connect = function (safe: boolean) {
 			pending.set(request, (error) => (error ? reject(Error(error)) : resolve()))
 		})
 	}
+	let selection: ((ref: ViewRef | null) => void) | undefined
+	const embeds = embedding(send)
 	const api = {
 		read,
 		subscribe,
+		writable: (name: string) => !!sources.get(name)?.writable,
+		embed: embeds.embed,
+		pickResource: function () {
+			if (selection || !navigator.userActivation.isActive) return Promise.resolve(null)
+			return new Promise<ViewRef | null>((resolve) => {
+				selection = resolve
+				send({ type: "pick" })
+			})
+		},
 		insert: (name: string, values: Values) => write({ op: "insert", name, values }),
 		update: (name: string, id: string, version: number, values: Values) =>
 			write({ op: "update", name, id, version, values }),
@@ -102,6 +234,11 @@ const connect = function (safe: boolean) {
 	}
 
 	port.onmessage = function ({ data }: MessageEvent<ToApplication>) {
+		if (data.type === "selection") {
+			selection?.(data.ref)
+			selection = undefined
+			return
+		}
 		if (data.type === "reply") {
 			pending.get(data.request)?.(data.error)
 			pending.delete(data.request)
@@ -125,7 +262,7 @@ const connect = function (safe: boolean) {
 		if (document.readyState !== "loading")
 			document.dispatchEvent(new Event("DOMContentLoaded", { bubbles: true }))
 		if (document.readyState === "complete") window.dispatchEvent(new Event("load"))
-		send({ type: "started" })
+		send({ type: "started", composing: embeds.active() })
 	}
 }
 

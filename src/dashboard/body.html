@@ -1,0 +1,41 @@
+<header>
+	<div class="empty">
+		<svg width="108" height="70" viewBox="0 0 108 70" fill="none">
+			<rect x="2" y="13" width="57" height="52" rx="7" fill="#f7deac"/>
+			<path d="M11 28l3 3 5-6m-8 17 3 3 5-6m6-11h20M25 42h10" stroke="#935411" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+			<rect x="44" y="3" width="61" height="52" rx="7" fill="#c4e3d5" stroke="#f5f9f6" stroke-width="3"/>
+			<path d="M60 41V28m14 13V17m14 24V23" stroke="#27786a" stroke-width="8"/>
+		</svg>
+		<h2>Keep your views together</h2>
+		<p class="edit">Choose a resource from your library or a conversation to get started.</p>
+		<p class="read">No resources have been added.</p>
+	</div>
+	<p class="hint edit">Drag the grip to move a view or the corner to resize it.</p>
+	<button class="edit" id="add">
+		<svg width="14" height="14" viewBox="0 0 14 14"><path d="M7 1v12M1 7h12" stroke="currentColor" stroke-width="2"/></svg>
+		Add resource
+	</button>
+</header>
+<p id="error"></p>
+<nav hidden><button id="prev">Previous</button><span></span><button id="next">Next</button></nav>
+<main></main>
+<template>
+	<article>
+		<div class="tools">
+			<button class="move edit" title="Drag to move">
+				<svg width="12" height="16" viewBox="0 0 12 16" stroke="currentColor" stroke-width="3" stroke-linecap="round">
+					<path d="M3 2h0m6 0h0M3 8h0m6 0h0M3 14h0m6 0h0"/>
+				</svg>
+			</button>
+			<button class="change edit">Change view</button>
+			<button class="remove edit" title="Remove from this dashboard">Remove</button>
+			<button class="fold">
+				<svg width="14" height="10" viewBox="0 0 14 10"><path d="M2 8l5-5 5 5" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+			</button>
+		</div>
+		<div class="view"></div>
+		<button class="size edit" title="Drag to resize">
+			<svg width="16" height="16" viewBox="0 0 16 16"><path d="M2 14L14 2m-5 12 5-5" stroke="currentColor" stroke-width="2"/></svg>
+		</button>
+	</article>
+</template>

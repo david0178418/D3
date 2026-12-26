@@ -1,3 +1,5 @@
+import { viewRefSchema } from "./resource-protocol"
+import { isRoot, resolveView } from "./resource-views"
 import { z } from "zod"
 import { Denied, legacyValues } from "./bindings"
 import { stateSchema, type State } from "./shared"
@@ -20,6 +22,14 @@ export const restoreOwner = function (state: State, request: Restore) {
 	const items = structuredClone(request.items)
 	const ids = new Map(items.map((item) => [item.id, crypto.randomUUID()]))
 	if (ids.size !== items.length) throw new Denied("Repeated item identity in recovery file.")
+	// Unavailable embeds stay unavailable. Give external references fresh
+	// inert IDs so they cannot accidentally resolve into the current workspace.
+	const missing = new Map<string, string>()
+	const remap = function (id: string) {
+		const next = ids.get(id) ?? missing.get(id) ?? crypto.randomUUID()
+		if (!ids.has(id)) missing.set(id, next)
+		return next
+	}
 	const required = function (id: string) {
 		const mapped = ids.get(id)
 		if (!mapped) throw new Denied("Missing dependency in recovery file.")
@@ -44,8 +54,10 @@ export const restoreOwner = function (state: State, request: Restore) {
 				if (item.status === "working") item.status = "interrupted"
 				if (item.proposal) {
 					const app = optional(item.proposal.app)
-					if (app) item.proposal = { ...item.proposal, app, id: crypto.randomUUID() }
-					else delete item.proposal
+					if (app) {
+						for (const ref of item.proposal.additions ?? []) ref.id = remap(ref.id)
+						item.proposal = { ...item.proposal, app, id: crypto.randomUUID() }
+					} else delete item.proposal
 				}
 				for (const chat of item.sideChats ?? []) {
 					chat.id = crypto.randomUUID()
@@ -60,6 +72,7 @@ export const restoreOwner = function (state: State, request: Restore) {
 				delete item.receipts
 				item.task = item.temporary && item.task ? required(item.task) : optional(item.task)
 				if (item.temporary && !item.task) throw new Denied("Missing conversation for a temporary reply.")
+				if (item.defaultView) item.defaultView = required(item.defaultView)
 				item.preferredView = optional(item.preferredView)
 				if (item.rowHistory?.length === 0 || item.history.some((v) => v.kind !== item.history[0]?.kind))
 					throw new Denied("Invalid resource history.")
@@ -76,16 +89,41 @@ export const restoreOwner = function (state: State, request: Restore) {
 				break
 			case "application":
 				if (item.received) throw new Denied("Received applications cannot be restored.")
-				item.task = optional(item.task)
-				item.data = required(item.data)
+				delete item.upstream
+				item.task = item.temporary && item.task ? required(item.task) : optional(item.task)
+				if (item.temporary && !item.task) throw new Denied("Missing conversation for a temporary reply.")
+				if (item.data) item.data = required(item.data)
 				if (item.personalFor) item.personalFor = required(item.personalFor)
+				if (item.defaultView) item.defaultView = required(item.defaultView)
 				item.preferredView = optional(item.preferredView)
-				for (const binding of item.bindings) binding.id = required(binding.id)
+				for (const binding of item.bindings) binding.id = remap(binding.id)
 				break
 			case "data":
 				if (item.replica) throw new Denied("Received records cannot be restored.")
 				item.receipts = []
+				for (const { rows } of item.history)
+					for (const { values } of rows) {
+						const ref = viewRefSchema.safeParse({ resourceId: values.resourceId, viewId: values.viewId })
+						if (ref.success) {
+							values.resourceId = remap(ref.data.resourceId)
+							values.viewId = remap(ref.data.viewId)
+						}
+					}
 		}
+	}
+	for (const item of items) {
+		if (
+			item.kind === "application" &&
+			item.personalFor &&
+			!resolveView(items, { resourceId: item.personalFor, viewId: item.id })
+		)
+			throw new Denied("A recovered view does not match its resource.")
+		if (
+			isRoot(item) &&
+			item.defaultView &&
+			!resolveView(items, { resourceId: item.id, viewId: item.defaultView })
+		)
+			throw new Denied("Missing default view in recovery file.")
 	}
 	if (request.settings) {
 		state.detailed = request.detailed

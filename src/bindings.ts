@@ -4,32 +4,41 @@ import type { AppContext, AppRow, Field, Reference, Values } from "./application
 export class Denied extends Error {}
 
 export const canBind = function (item: Item) {
-	if (item.kind === "data") return !item.replica
-	if (item.kind === "application") return !item.received && !item.personalFor
-	return item.kind === "resource" && !item.temporary
+	if (item.kind === "data") return !item.replica || item.replica.expires > Date.now()
+	return item.kind === "application" || item.kind === "resource"
 }
 
 export const canEdit = function (item: Item) {
 	return (
 		(item.kind === "data" && (!item.replica || item.replica.access === "edit")) ||
-		(item.kind === "resource" &&
-			!item.fixed &&
-			!item.temporary &&
-			!item.choice &&
-			latest(item).kind !== "compare")
+		(item.kind === "resource" && !item.fixed && !item.choice && latest(item).kind !== "compare")
 	)
 }
 
-// Only library roots can authorize a personal view or a record request.
-// Never follow another binding, a live alias or a transient conversation reply.
-export const resourceSource = function (items: Item[], rootId: string): DataResource | Resource {
+// Only a root owns data. An absent dataset on a valid stateless root differs
+// from a broken reference, which must fail approval.
+export const viewSource = function (items: Item[], rootId: string): DataResource | Resource | undefined {
 	const root = items.find((item) => item.id === rootId)
-	if (root?.kind === "resource" && !root.temporary && latest(root).kind !== "compare") return root
+	if (root?.kind === "resource") return root
 	if (root?.kind === "application" && !root.personalFor) {
+		if (!root.data && !root.received) return
 		const source = items.find((item) => item.id === root.data)
 		if (source?.kind === "data" && !!source.replica === !!root.received) return source
 	}
-	throw new Denied("Choose an available saved resource.")
+	throw new Denied("Choose an available resource.")
+}
+
+// Record requests and direct invitations operate on saved datasets only.
+export const resourceSource = function (items: Item[], rootId: string): DataResource | Resource {
+	const root = items.find((item) => item.id === rootId)
+	const source = viewSource(items, rootId)
+	if (
+		!source ||
+		(root?.kind === "application" && root.temporary) ||
+		(source.kind === "resource" && (source.temporary || latest(source).kind === "compare"))
+	)
+		throw new Denied("Choose an available saved resource.")
+	return source
 }
 
 // Version one holds the initial records. Subsequent versions store only
@@ -100,16 +109,16 @@ export const sourceRows = function (item: Resource | DataResource): AppRow[] {
 	})
 }
 
-// Use the identical projection for approval and inference. No histories, pixels,
-// invitations, unrelated items or storage IDs cross this boundary.
-const context = function (item: Item | undefined, name: string, access: Reference["access"]): AppContext {
-	if (!item || !canBind(item) || item.kind === "task" || item.kind === "live")
-		throw new Denied("A selected resource is unavailable. Review the inputs.")
+// Approval and inference see the same values. Keep row metadata, histories,
+// comparison pixels and invitation credentials out of that projection.
+export const dataContext = function (
+	item: Resource | DataResource,
+	name: string,
+	access: "read" | "edit" | "model",
+): AppContext {
+	if (!canBind(item)) throw new Denied("This input is no longer available.")
 	if (access === "edit" && !canEdit(item)) throw new Denied("This resource is read-only.")
-	if ((access === "view") !== (item.kind === "application"))
-		throw new Denied("Use an application as a view and select its data separately.")
 	const base = { name, access, title: item.title }
-	if (item.kind === "application") return { ...base, kind: "application", fields: [], records: [] }
 	const fields = sourceFields(item)
 	if (item.kind === "data")
 		return { ...base, kind: "data", fields, records: records(item).map((row) => row.values) }
@@ -118,24 +127,32 @@ const context = function (item: Item | undefined, name: string, access: Referenc
 }
 
 export const modelContext = function (items: Item[], references: Reference[], app?: Application) {
+	const selected = new Set(references.map((r) => r.id + (r.access === "view" ? "/view" : "/data")))
 	if (
-		new Set(references.map((r) => r.id)).size !== references.length ||
+		selected.size !== references.length ||
 		new Set(references.map((r) => r.name)).size !== references.length
 	)
-		throw new Denied("Select each source once with a unique name.")
-	const sources = references.map((ref) =>
-		context(
-			items.find((item) => item.id === ref.id),
-			ref.name,
-			ref.access,
-		),
-	)
+		throw new Denied("Select each dataset or view once with a unique name.")
+	const sources = references.map(({ id, name, access }): AppContext => {
+		const item = items.find((i) => i.id === id)
+		if (!item || !canBind(item) || item.kind === "task" || item.kind === "live")
+			throw new Denied("A selected resource is unavailable. Review the inputs.")
+		if (access === "view") {
+			if (item.kind === "data" || item.defaultView) throw new Denied("Choose a view to embed.")
+			return { name, access, title: item.title, kind: "view", fields: [], records: [] }
+		}
+		if (item.kind === "application") throw new Denied("Choose the resource’s data to access records.")
+		return dataContext(item, name, access)
+	})
 	if (!app) return { sources }
-	const data = items.find((item) => item.id === app.data)
-	if (data?.kind !== "data") throw new Denied("Application data unavailable.")
+	if (app.received || app.personalFor) throw new Denied("Only the owner can change this view.")
+	if (app.data && selected.has(app.data + "/data"))
+		throw new Denied("This view already has access to its own records.")
+	const data = viewSource(items, app.id)
+	if (data) sources.unshift(dataContext(data, "self", "edit"))
 	return {
-		sources: [context(data, "self", "edit"), ...sources],
-		previous: { program: currentProgram(app), fields: data.fields },
+		sources,
+		previous: { program: currentProgram(app), fields: data ? sourceFields(data) : [] },
 	}
 }
 

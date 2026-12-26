@@ -76,10 +76,12 @@ try {
 			return original.apply(this, args)
 		}
 	})
+	await page.locator("iframe").first().scrollIntoViewIfNeeded()
 	await frame.getByPlaceholder("New item").fill("Jam")
 	await frame.getByText("Add", { exact: true }).click()
 	for (let attempt = 0; attempt < 2; attempt++) {
 		await page.getByText(/Not saved.*QuotaExceededError/).click()
+		await page.getByText("Try saving again").scrollIntoViewIfNeeded()
 		await page.getByText("Try saving again").click()
 	}
 	await page.getByText(/1 pending on this device/).waitFor()
@@ -181,9 +183,9 @@ try {
 	await input.setInputFiles({ name: "D3.json", mimeType: "application/json", buffer: Buffer.from(raw) })
 
 	await desktop.getByText("Recover confirmed copies").click()
-	await desktop.getByText(/Recovered 4 items/).waitFor()
+	await desktop.getByText("Recovered " + items.length + " items", { exact: false }).waitFor()
 	const after = await host.workspace()
-	assert.equal(after.items.length, 8)
+	assert.equal(after.items.length, items.length * 2)
 	const restored = after.items.filter((i) => !w.items.some((original) => original.id === i.id))
 	const task = restored.find((i) => i.kind === "task" && i.messages.some((m) => m.images))
 	assert(task?.kind === "task")
@@ -198,7 +200,7 @@ try {
 
 	await desktop.getByText("Recover confirmed copies").click()
 	await desktop.getByText(/already recovered/).waitFor()
-	assert.equal((await host.workspace()).items.length, 8)
+	assert.equal((await host.workspace()).items.length, items.length * 2)
 	console.log(
 		"Interrupted migration, cold launch, lost acknowledgement snapshot, backup retry and isolated graph recovery passed.",
 	)

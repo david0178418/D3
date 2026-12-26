@@ -1,10 +1,20 @@
 import { begin, record, resource, requireItem, current } from "./task-run"
 import { randomBytes } from "node:crypto"
-import { beginBuild, manageApp, type BuildJob } from "./app-domain"
-import { Denied } from "./bindings"
+import { beginBuild, createApplication, manageApp, type BuildJob } from "./app-domain"
+import { currentProgram, Denied, records, viewSource } from "./bindings"
+import {
+	defaultView,
+	deletionSet,
+	isDefault,
+	isRoot,
+	resolveView,
+	saveReferences,
+	saveResult,
+	setHome,
+} from "./resource-views"
 import type { History } from "./conversation"
 import { endShare, grantResource } from "./resource-host"
-import { forgetViews } from "./replica"
+import { forgetViews, removeReplica } from "./replica"
 import { directFrame, currentGrant, guestFrames, reviewGrant } from "./grants"
 import { mutate } from "./view-edits"
 import { askSide, manageSide, type SideJob } from "./side-chat"
@@ -35,12 +45,22 @@ export const secret = function () {
 export { requireItem } from "./task-run"
 const conflict = "This has changed. Review the latest version and try again."
 
+const removeItems = function (state: State, removed: Set<string>) {
+	for (const share of state.shares) if (removed.has(share.item)) endShare(state, share, "deleted")
+	state.shares = state.shares.filter((s) => !Array.from(removed).some((id) => covers(state.items, s, id)))
+	state.items = state.items.filter((item) => !removed.has(item.id))
+	forgetViews(state, removed)
+}
+
 export const maintain = function (state: State, now: number, policy?: Policy) {
 	for (const item of state.items) {
 		if (item.kind === "task" && item.status !== "working") delete item.buildingWith
+		if (item.kind === "data" && item.replica && item.replica.expires <= now)
+			removeReplica(state, item.id, "expired")
 	}
 	forgetViews(state)
-	state.shares = state.shares.filter(s => {
+	saveReferences(state.items)
+	state.shares = state.shares.filter((s) => {
 		if (s.expires <= now) {
 			endShare(state, s, "expired")
 			return false
@@ -48,20 +68,15 @@ export const maintain = function (state: State, now: number, policy?: Policy) {
 		return s.mode !== "application" || currentGrant(state.items, s)
 	})
 	state.devices = state.devices.filter((d) => d.state === "active" || d.expires > now)
-	const count = state.items.length
 	const review = refresh(subjects(state, now), now, policy)
-	state.items = state.items.filter((i) => {
-		const check = review[i.id]
+	const removed = new Set<string>()
+	for (const item of state.items) {
+		const check = review[item.id]
 		if (!check) throw Error("Missing retention evaluation")
-		i.life = check.life
-		return !check.due
-	})
-	// Task-only replies have no lifecycle outside their conversation.
-	const tasks = new Set(state.items.filter((i) => i.kind === "task").map((i) => i.id))
-	state.items = state.items.filter(
-		(i) => i.kind !== "resource" || !i.temporary || (!!i.task && tasks.has(i.task)),
-	)
-	if (state.items.length < count) maintain(state, now)
+		item.life = check.life
+		if (check.due) for (const id of deletionSet(state.items, item)) removed.add(id)
+	}
+	if (removed.size) removeItems(state, removed)
 }
 
 export { finish } from "./task-run"
@@ -128,6 +143,10 @@ const createShare = function (state: State, a: Extract<Action, { op: "share" }>,
 		codeHash: digest(code),
 	}
 	if (mode === "resource") {
+		// Older clients only preview the original view. A matching version
+		// number on a different view is never evidence that it was reviewed.
+		if (!isRoot(item) || (a.reviewedView ?? item.id) !== (item.defaultView ?? item.id))
+			throw new Denied("Review the current default view before sharing.")
 		share.recipient = a.recipient
 		share.access = a.access
 		grantResource(state, share)
@@ -146,6 +165,7 @@ const createShare = function (state: State, a: Extract<Action, { op: "share" }>,
 		if (!share.snapshot.length) throw new Denied("Select messages to include.")
 	} else {
 		const r = current(item, version)
+		if (r.defaultView) throw new Denied("The original view is no longer available.")
 		if (
 			mode === "decision" &&
 			(!pending(state.items, r) || !r.task || !state.items.some((i) => i.id === r.task))
@@ -169,8 +189,7 @@ export const change = function (
 	if ("revision" in a && a.revision !== revision) throw new Denied(conflict)
 	if ("id" in a && ["share", "life", "copy"].includes(a.op)) {
 		const target = requireItem(state, a.id)
-		if (target.kind === "resource" && target.temporary)
-			throw new Denied("Keep the reply as a resource first.")
+		if (isRoot(target) && target.temporary) throw new Denied("Save to Resources first.")
 	}
 	switch (a.op) {
 		case "askSide":
@@ -190,8 +209,43 @@ export const change = function (
 		case "review":
 			manageApp(state, a, now)
 			break
+		case "replaceDefault": {
+			const root = requireItem(state, a.id)
+			if (!isRoot(root) || root.temporary || (root.kind === "application" && root.received))
+				throw new Denied("Only the owner can replace the default view of a saved resource.")
+			const current = defaultView(state.items, root)
+			const next = resolveView(state.items, { resourceId: root.id, viewId: a.replacement })
+			if (next?.kind !== "application" || next.personalFor !== root.id || next.id === current.id)
+				throw new Denied("Choose a different view of this resource first.")
+			if (state.items.some((item) => item.kind === "task" && item.buildingWith?.includes(current.id)))
+				throw new Denied("Finish the active request first.")
+			// No existing invitation can follow a private view into its new role.
+			state.shares = state.shares.filter((s) => {
+				if (s.item !== root.id && !s.views?.some((view) => view.id === current.id)) return true
+				endShare(state, s, "revoked")
+				return false
+			})
+			if (current.id === root.id) {
+				// The original resource ID still owns the data. Retire the code
+				// and aliases, without assigning the old view ID to its successor.
+				if (root.kind === "application") {
+					root.history = []
+					root.bindings = []
+					root.disconnected = []
+				}
+				for (const item of state.items)
+					if (item.kind === "task" && item.proposal?.app === current.id) delete item.proposal
+			} else removeItems(state, new Set([current.id]))
+			root.defaultView = next.id
+			if (root.preferredView === next.id) delete root.preferredView
+			root.updated = now
+			return { open: root.id }
+		}
+		case "setHome":
+			setHome(state, a.id, a.view)
+			break
 		case "keep":
-			current(requireItem(state, a.id), a.version).temporary = false
+			saveResult(state.items, a.id, a.version)
 			break
 		case "run":
 			return begin(state, a, now)
@@ -220,7 +274,27 @@ export const change = function (
 			break
 		}
 		case "copy": {
-			const r = current(requireItem(state, a.id), a.version)
+			const original = requireItem(state, a.id)
+			if (original.kind === "application" && !original.received && !a.live) {
+				if (original.history.length !== a.version || original.personalFor || original.defaultView)
+					throw new Denied(conflict)
+				const data = viewSource(state.items, original.id)
+				if (data && data.kind !== "data") throw new Denied(conflict)
+				const copy = createApplication(
+					state,
+					{
+						title: a.title,
+						program: currentProgram(original),
+						fields: data?.fields ?? [],
+						records: data ? records(data).map((row) => row.values) : [],
+					},
+					now,
+					original.bindings,
+				)
+				copy.disconnected = [...original.disconnected]
+				return { open: copy.id }
+			}
+			const r = current(original, a.version)
 			const copy: Item = a.live
 				? { ...record(a.title, now), kind: "live", source: r.id }
 				: {
@@ -239,6 +313,8 @@ export const change = function (
 			if (!subject) throw new Denied(conflict)
 			switch (a.action) {
 				case "pin":
+					if (item.kind !== "task")
+						throw new Denied("Use Add resource in a dashboard to keep this view there.")
 					item.life.pinned = !item.life.pinned
 					break
 				case "settle":
@@ -253,13 +329,22 @@ export const change = function (
 						throw new Denied("Pick a future time on active work.")
 					item.life.snoozeUntil = a.until
 					break
-				case "delete":
-					if (a.revision !== revision || subject.running || all.some((s) => s.requires.includes(a.id)))
+				case "delete": {
+					if (item.kind === "application" && item.personalFor && isDefault(state.items, item))
+						throw new Denied("Choose a replacement before deleting the default view.")
+					const removed = deletionSet(state.items, item)
+					const blocked = all.some(
+						(s) =>
+							!removed.has(s.id) &&
+							(item.kind !== "task" || s.running) &&
+							s.requires.some((id) => removed.has(id)),
+					)
+					if (a.revision !== revision || subject.running || blocked)
 						throw new Denied("Stop work and remove dependent tasks or views first.")
-					for (const share of state.shares) if (share.item === item.id) endShare(state, share, "deleted")
-					state.items = state.items.filter((i) => i.id !== item.id)
-					state.shares = state.shares.filter((s) => !covers(state.items, s, a.id))
+					removeItems(state, removed)
+					if (item.kind === "application" && item.personalFor) return { open: item.personalFor }
 					break
+				}
 			}
 			break
 		}

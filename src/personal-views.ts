@@ -1,30 +1,33 @@
-import type { AppContext } from "./applications"
+import type { Reference } from "./applications"
 import {
 	canEdit,
 	currentProgram,
+	dataContext,
 	Denied,
-	legacyValues,
-	records,
-	resourceSource,
+	modelContext,
 	sourceFields,
+	viewSource,
 } from "./bindings"
-import { latest, type Application, type Item } from "./shared"
+import type { Application, Item } from "./shared"
 
-// Approval and inference use the same single input. A new layout never inherits
-// the default program, its bindings, or the other views on this resource.
-export const personalContext = function (items: Item[], id: string, view?: Application) {
-	const source = resourceSource(items, id)
-	if (view && (view.personalFor !== id || view.data !== source.id || view.bindings.length))
+// A new view gets the owner's own data and only the extra inputs selected
+// for this view. The default program and its bindings stay private.
+export const personalContext = function (
+	items: Item[],
+	id: string,
+	view?: Application,
+	references: Reference[] = [],
+) {
+	const source = viewSource(items, id)
+	if (view && (view.personalFor !== id || view.data !== source?.id))
 		throw new Denied("Choose a personal view of this resource.")
-	const fields = sourceFields(source)
-	const self: AppContext = {
-		name: "self",
-		title: source.title,
-		kind: source.kind === "data" ? "data" : latest(source).kind,
-		fields,
-		records: source.kind === "data" ? records(source).map((row) => row.values) : legacyValues(latest(source)),
-		access: canEdit(source) ? "edit" : "read",
+	if (source && references.some((r) => r.id === source.id && r.access !== "view"))
+		throw new Denied("The owner’s records are already available in this view.")
+	const { sources } = modelContext(items, references)
+	if (source) sources.unshift(dataContext(source, "self", canEdit(source) ? "edit" : "read"))
+	if (!view) return { sources }
+	return {
+		sources,
+		previous: { program: currentProgram(view), fields: source ? sourceFields(source) : [] },
 	}
-	const sources = [self]
-	return view ? { sources, previous: { program: currentProgram(view), fields } } : { sources }
 }

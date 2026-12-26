@@ -1,3 +1,6 @@
+import { SourceInvitation } from "./SourceInvitation"
+import type { ViewRef } from "../resource-views"
+import type { Invitation as Grant } from "./subscriptions"
 import { CopyField } from "./CopyField"
 import { useEffect, useMemo, useState } from "react"
 import { z } from "zod"
@@ -203,11 +206,15 @@ export const Sharing = function ({ workspace, item, send, direct }: SharingProps
 		modes.push("template")
 	}
 	const [mode, setMode] = useState<ShareKind>(modes[0] ?? "read")
-	const version = versionOf(review)
+	const replacement =
+		direct && review.kind !== "task" && review.defaultView
+			? workspace.items.find((i) => i.id === review.defaultView && i.kind === "application")
+			: undefined
+	const version = replacement?.kind === "application" ? replacement.history.length : versionOf(review)
 	const stale =
 		item.id !== review.id ||
 		((direct || review.kind === "application") && revision !== workspace.revision) ||
-		version !== versionOf(item) ||
+		versionOf(review) !== versionOf(item) ||
 		!modes.includes(mode) ||
 		(item.kind === "resource" && review.kind === "resource" && item.choice?.index !== review.choice?.index)
 	const view = review.kind === "resource" ? latest(review) : undefined
@@ -241,7 +248,7 @@ export const Sharing = function ({ workspace, item, send, direct }: SharingProps
 				hours,
 				revision: workspace.revision,
 				...(mode === "application" ? { permissions, recipient: recipient.trim() } : {}),
-				...(direct ? { access, recipient: recipient.trim() } : {}),
+				...(direct ? { access, recipient: recipient.trim(), reviewedView: preview?.path[0]?.id } : {}),
 			})
 			if (result?.link && result.code) setCreated(result)
 		} finally {
@@ -497,8 +504,52 @@ const remember = function (id: string, value: string) {
 	}
 }
 
-const Invitation = function ({ id }: { id: string }) {
+const sourceKey = (view: string) => "d3-source-" + view
+const rememberSource = function (view: string, invitation: Grant) {
+	remember(invitation.id, invitation.code)
+	try {
+		sessionStorage.setItem(sourceKey(view), invitation.id)
+	} catch {
+		// Keep the invitation in the current page only.
+	}
+}
+const connected = function (view: string) {
+	try {
+		const id = sessionStorage.getItem(sourceKey(view))
+		const code = id && sessionStorage.getItem(storageKey(id))
+		if (id && code) return { id, code }
+	} catch {
+		return
+	}
+}
+const Unavailable = function ({ expected, accept }: { expected: ViewRef; accept: (grant: Grant) => void }) {
+	const [open, setOpen] = useState(false)
+	return (
+		<div className="stack">
+			<p className="danger">Resource unavailable</p>
+			<button onClick={() => setOpen(true)}>Open source invitation</button>
+			{open && (
+				<SourceInvitation
+					expected={expected}
+					done={(result) => {
+						setOpen(false)
+						if (result) accept(result.invitation)
+					}}
+				/>
+			)}
+		</div>
+	)
+}
+
+const Invitation = function ({
+	id,
+	embedded,
+}: {
+	id: string
+	embedded?: { ref: ViewRef; grant: Grant; replace: (grant: Grant) => void }
+}) {
 	const [code, setCode] = useState(() => {
+		if (embedded) return embedded.grant.code
 		try {
 			return sessionStorage.getItem(storageKey(id)) ?? ""
 		} catch {
@@ -506,6 +557,11 @@ const Invitation = function ({ id }: { id: string }) {
 		}
 	})
 	const invitation = useMemo(() => ({ id, code }), [id, code])
+	const [access, setAccess] = useState(new Map<string, Grant>())
+	const accept = function (view: string, grant: Grant) {
+		rememberSource(view, grant)
+		setAccess((previous) => new Map(previous).set(view, grant))
+	}
 	const [settled, setSettled] = useState(() => {
 		try {
 			return localStorage.getItem(storageKey(id)) === "settled"
@@ -548,6 +604,7 @@ const Invitation = function ({ id }: { id: string }) {
 					const failure = z.object({ error: z.string() }).safeParse(body)
 					setError(failure.data?.error ?? "This invitation could not be opened.")
 					if (!action) {
+						setOffline(false)
 						remember(id, "")
 						setGuest(undefined)
 						setCode("")
@@ -559,6 +616,9 @@ const Invitation = function ({ id }: { id: string }) {
 				setGuest(result)
 				setOffline(false)
 				remember(id, code)
+				const source = result.frames?.[0]?.path[0]?.id
+				if (source && (result.mode === "resource" || result.mode === "application"))
+					rememberSource(source, { id, code })
 			} catch {
 				if (controller.signal.aborted) return
 				setOffline(true)
@@ -605,6 +665,42 @@ const Invitation = function ({ id }: { id: string }) {
 		setError("")
 		setCode(draft.trim())
 		setDraft("")
+	}
+
+	const applications = guest && (
+		<GuestApplications
+			frames={guest.frames ?? []}
+			guest={invitation}
+			embedded={!!embedded}
+			picker={(choose) => (
+				<SourceInvitation
+					done={(result) => {
+						if (result) accept(result.ref.viewId, result.invitation)
+						choose(result?.ref ?? null)
+					}}
+				/>
+			)}
+			connect={(ref) => {
+				const grant = access.get(ref.viewId) ?? connected(ref.viewId)
+				const replace = (next: Grant) => accept(ref.viewId, next)
+				return grant ? (
+					<Invitation key={grant.id} id={grant.id} embedded={{ ref, grant, replace }} />
+				) : (
+					<Unavailable expected={ref} accept={replace} />
+				)
+			}}
+		/>
+	)
+	if (embedded) {
+		if (offline) return <p className="danger">Connection error · reconnecting…</p>
+		const first = guest?.frames?.[0]
+		if (
+			first?.path[0]?.id === embedded.ref.viewId &&
+			(first.resourceId ?? first.path[0].id) === embedded.ref.resourceId
+		)
+			return applications
+		if (code && !error && !settled) return <small>Checking access…</small>
+		return <Unavailable expected={embedded.ref} accept={embedded.replace} />
 	}
 
 	return (
@@ -663,7 +759,7 @@ const Invitation = function ({ id }: { id: string }) {
 								</p>
 							)}
 							{guest.mode === "application" || guest.mode === "resource" ? (
-								<GuestApplications frames={guest.frames ?? []} guest={invitation} />
+								applications
 							) : (
 								<Content
 									guest={guest}
