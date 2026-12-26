@@ -1,3 +1,4 @@
+import { digest } from "./storage"
 import { Denied, resourceSource } from "./bindings"
 import { credentials, exchangeResult, type Connection, type Delivery } from "./resource-protocol"
 import {
@@ -35,7 +36,7 @@ const contact = async function (
 		method: "POST",
 		redirect: "error",
 		credentials: "omit",
-		headers: { "Content-Type": "application/json", Origin: origin },
+		headers: { "Content-Type": "application/json", Origin: origin, "X-D3-Views": "1" },
 		body: JSON.stringify({ id, code, ...options }),
 		signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
 	})
@@ -63,6 +64,21 @@ const contact = async function (
 	return result
 }
 
+// Namespace remote IDs by origin. A new invitation for the same resource
+// can restore a reference without retaining the revoked copy or credentials.
+// The backing data and all operation identities are always fresh.
+const localViewId = function (origin: string, resourceId?: string, viewId?: string) {
+	if (!resourceId) return
+	const key = digest(JSON.stringify([origin, resourceId, viewId ?? resourceId]))
+	return [
+		key.slice(0, 8),
+		key.slice(8, 12),
+		"8" + key.slice(13, 16),
+		"8" + key.slice(17, 20),
+		key.slice(20, 32),
+	].join("-")
+}
+
 type Commit = <T>(update: (draft: State) => T) => T
 type Resolution = Extract<Action, { op: "resolveSync" }>
 
@@ -80,7 +96,20 @@ export const synchronize = function (current: () => State, commit: Commit, signa
 			if (!connected()) return
 			if (reply.status === "ended") return commit((draft) => removeReplica(draft, id, reply.reason))
 			if (reply.status !== "active" && reply.status !== "unchanged") throw Error("Invalid response")
-			if (reply.status === "active") commit((draft) => refreshReplica(draft, id, reply, Date.now()))
+			if (reply.status === "active")
+				commit((draft) => {
+					const { app } = findReplica(draft, id)
+					// Before view metadata, a received resource used a random local
+					// ID. Preserve existing Home and saved references across re-invites.
+					if (!app.upstream && reply.resourceId) {
+						const key = localViewId(c.origin, reply.resourceId, reply.viewId)
+						if (key) {
+							draft.legacyViewIds ??= {}
+							draft.legacyViewIds[key] ??= app.id
+						}
+					}
+					refreshReplica(draft, id, reply, Date.now())
+				})
 			else if (!before.online || before.error)
 				commit((draft) => {
 					const { replica } = findReplica(draft, id)
@@ -142,7 +171,10 @@ export const synchronize = function (current: () => State, commit: Commit, signa
 				throw new Denied("Could not reach a compatible D3 owner. Check the link and private network.")
 			})
 			if (result.status !== "active") throw new Denied("This resource invitation is no longer active.")
-			return commit((draft) => addReplica(draft, c, result, Date.now()))
+			const key = localViewId(c.origin, result.resourceId, result.viewId)
+			return commit((draft) =>
+				addReplica(draft, c, result, Date.now(), key && (draft.legacyViewIds?.[key] ?? key)),
+			)
 		}
 		const data = resourceSource(current().items, action.id)
 		const c = current().connections?.find((c) => c.data === data.id)

@@ -56,12 +56,15 @@ import { AuthError, call, date, params, RequestDenied } from "./api"
 import { Compose, Examples } from "./Compose"
 import { RecordPrompt } from "./RecordPrompt"
 import { ReceiveResource } from "./ResourceSharing"
-import { Work } from "./Work"
+import { Work, Viewer } from "./Work"
+import { LiveView } from "./Applications"
+import { isRoot, resolveView } from "../resource-views"
 import { GuestPage } from "./Sharing"
 import { Settings } from "./Settings"
 
 const tabs = [
-	{ name: "Today", icon: Home },
+	{ name: "Home", icon: Home },
+	{ name: "Conversations", icon: MessageSquare },
 	{ name: "Resources", icon: Layers3 },
 	{ name: "Snoozed", icon: Clock3 },
 	{ name: "Settled", icon: CircleCheck },
@@ -161,8 +164,9 @@ const matchingChat = function (item: Item, query: string) {
 const App = function () {
 	const [w, setW] = useState<Workspace>()
 	const [locked, setLocked] = useState(false)
-	const [tab, setTab] = useState("Today")
+	const [tab, setTab] = useState("Home")
 	const [selected, setSelected] = useState(sessionStorage.getItem("item") ?? "")
+	const [openedView, setOpenedView] = useState<string>()
 	const [chatRequest, setChatRequest] = useState<{ id: string }>()
 	const [search, setSearch] = useState("")
 	const [menu, setMenu] = useState(false)
@@ -335,9 +339,10 @@ const App = function () {
 		)
 		return () => clearTimeout(timer)
 	}, [copy])
-	const open = function (id: string, page = "Today", chat?: string) {
+	const open = function (id: string, page = "Home", chat?: string, view?: string) {
 		sessionStorage.setItem("item", id)
 		setChatRequest(chat ? { id: chat } : undefined)
+		setOpenedView(view)
 		setTab(page)
 		setSelected(id)
 		setSearch("")
@@ -353,7 +358,8 @@ const App = function () {
 		try {
 			if (
 				copy?.pending.length &&
-				(action.op === "policy" ||
+				(action.op === "replaceDefault" ||
+					action.op === "policy" ||
 					action.op === "deleteSide" ||
 					(action.op === "life" && action.action === "delete"))
 			)
@@ -365,6 +371,7 @@ const App = function () {
 					)
 			await load()
 			if (result.open && result.open !== selected) open(result.open)
+			if (action.op === "setHome") sessionStorage.removeItem("item")
 			return result
 		} catch (e) {
 			setError(
@@ -398,11 +405,12 @@ const App = function () {
 	)
 	const items = w.items
 		.filter((i) => !(i.kind === "application" && i.personalFor) && !(i.kind === "data" && attached.has(i.id)))
-		.filter((i) => i.kind !== "resource" || !i.temporary)
+		.filter((i) => !isRoot(i) || !i.temporary)
 		.sort((a, b) => Number(pending(w.items, b)) - Number(pending(w.items, a)) || b.updated - a.updated)
-	const item = w.items.find((i) => i.id === selected && !(i.kind === "resource" && i.temporary))
-	const active = items.filter((i) => section(i.life, now) === "active")
-	const pins = active.filter((i) => i.life.pinned)
+	const selectedItem = w.items.find((i) => i.id === selected)
+	const owner = selectedItem?.kind === "application" && selectedItem.personalFor
+	const item = owner ? w.items.find((i) => i.id === owner) : selectedItem
+	const pins = items.filter((i) => i.kind === "task" && i.life.pinned && section(i.life, now) === "active")
 	const query = search.toLowerCase()
 	const chatMatches = new Map<string, string>()
 	const visible = items.filter((i) => {
@@ -413,7 +421,7 @@ const App = function () {
 			return !!match
 		}
 		const where = section(i.life, now)
-		if (tab === "Today") return where === "active" && !i.life.pinned
+		if (tab === "Conversations") return where === "active" && i.kind === "task"
 		if (tab === "Resources") return where === "active" && i.kind !== "task"
 		return where === tab.toLowerCase()
 	})
@@ -452,7 +460,7 @@ const App = function () {
 					const sync = copy && (copy.error ? "Sync paused" : copy.online ? access : "Offline")
 					return (
 						<div key={i.id} className="library-entry">
-							<button className="grow" onClick={() => open(i.id, "Today", match)}>
+							<button className="grow" onClick={() => open(i.id, "Home", match)}>
 								<span className={"tile " + i.kind}>
 									<Icon />
 								</span>
@@ -521,7 +529,10 @@ const App = function () {
 		reload: load,
 		changeRow: w.workspaceId ? changeRow : undefined,
 	}
-	const dashboard = tab === "Today" && !search
+	const atHome = tab === "Home" && !search && !selected
+	const home = atHome && w.home ? resolveView(w.items, w.home) : undefined
+	const firstTask = atHome && !items.some((item) => item.kind === "task")
+	const compose = firstTask || tab === "New task"
 	return (
 		<OfflineContext value={offline}>
 			<PendingContext value={!!copy?.pending.length}>
@@ -554,7 +565,7 @@ const App = function () {
 								onChange={(e) => {
 									setSelected("")
 									setSearch(e.target.value)
-									setTab("Today")
+									setTab("Home")
 								}}
 								onKeyDown={(e) => {
 									if (e.key === "Enter") setMenu(false)
@@ -600,7 +611,7 @@ const App = function () {
 							</div>
 						)}
 					</aside>
-					<main>
+					<main className={atHome || item?.kind === "application" ? "wide" : undefined}>
 						<SubmissionStatus w={w} open={open} />
 						<PreparedActions w={w} open={open} />
 						{storage && <p className="danger">{storage}</p>}
@@ -636,49 +647,75 @@ const App = function () {
 							</div>
 						))}
 						{item ? (
-							<Work key={item.id} item={item} chatRequest={chatRequest} {...props} />
+							<Work
+								key={selected}
+								item={item}
+								initialView={owner ? selected : openedView}
+								chatRequest={chatRequest}
+								{...props}
+							/>
 						) : tab === "Settings" ? (
 							<Settings {...props}>{copy && <Recovery live={w} copy={copy} reload={load} />}</Settings>
 						) : (
 							<div className="stack page">
-								<div>
-									<small className="eyebrow">
-										{search
-											? "All conversations and resources"
-											: new Date(now).toLocaleDateString([], {
-													weekday: "long",
-													month: "long",
-													day: "numeric",
-												})}
-									</small>
-									<h1>{search ? "Search results" : dashboard ? "Your workspace" : tab}</h1>
-								</div>
-								{tab === "Resources" && <ReceiveResource {...props} />}
-								{(dashboard || tab === "New task") && <Compose {...props} />}
-								{dashboard && pins.length > 0 && (
-									<section>
-										<h2>Pinned</h2>
-										{rows(pins)}
-									</section>
-								)}
-								{tab !== "New task" && visible.length > 0 && (
-									<section>
-										{dashboard && <h2>Current work</h2>}
-										{rows(visible)}
-									</section>
-								)}
-								{(dashboard || tab === "New task") && (
+								{atHome ? (
 									<>
-										{!items.length && (
-											<p className="welcome">
-												Start with an example. Make a choice or edit an item, then pin what you want to keep.
-												Settle the conversation when you’re done.
-											</p>
+										<div className="row between">
+											<div>
+												<small className="eyebrow">Home</small>
+												<h1>{home?.title ?? "Resource unavailable"}</h1>
+											</div>
+											{w.home && home && (
+												<button
+													onClick={() =>
+														w.home &&
+														open(
+															w.home.resourceId,
+															"Home",
+															undefined,
+															w.home.viewId === w.home.resourceId ? "" : w.home.viewId,
+														)
+													}
+												>
+													Open resource <ChevronRight />
+												</button>
+											)}
+										</div>
+										{home?.kind === "application" ? (
+											<section className="card stack">
+												<LiveView apps={[home]} w={w} reload={load} />
+											</section>
+										) : home ? (
+											<Viewer {...props} r={home} />
+										) : (
+											<div className="card stack">
+												<p>Open a resource and choose Set as Home, or return to a conversation.</p>
+												<div className="row">
+													<button onClick={() => open("", "Resources")}>Browse resources</button>
+													<button onClick={() => open("", "Conversations")}>View conversations</button>
+												</div>
+											</div>
 										)}
-										<Examples send={send} busy={busy} />
 									</>
+								) : (
+									<div>
+										<small className="eyebrow">
+											{search
+												? "All conversations and resources"
+												: new Date(now).toLocaleDateString([], {
+														weekday: "long",
+														month: "long",
+														day: "numeric",
+													})}
+										</small>
+										<h1>{search ? "Search results" : selected ? "Resource unavailable" : tab}</h1>
+									</div>
 								)}
-								{!visible.length && !dashboard && tab !== "New task" && (
+								{tab === "Resources" && <ReceiveResource {...props} />}
+								{compose && <Compose {...props} />}
+								{tab !== "New task" && visible.length > 0 && rows(visible)}
+								{compose && <Examples send={send} busy={busy} />}
+								{!visible.length && !atHome && !selected && tab !== "New task" && (
 									<p className="muted">
 										{search
 											? "No matches. Search includes snoozed and archived work."

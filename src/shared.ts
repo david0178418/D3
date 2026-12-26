@@ -1,7 +1,22 @@
-import { accessSchema, connection, endedReason, replicaSchema } from "./resource-protocol"
+import {
+	accessSchema,
+	connection,
+	embeddedRefs,
+	endedReason,
+	replicaSchema,
+	viewRefSchema,
+} from "./resource-protocol"
 import { clouds, isCloud } from "./providers"
 import { z } from "zod"
-import { pathSchema, fieldsSchema, matches, programSchema, referenceSchema, rowSchema } from "./applications"
+import {
+	appFieldsSchema,
+	pathSchema,
+	fieldsSchema,
+	matches,
+	programSchema,
+	referenceSchema,
+	rowSchema,
+} from "./applications"
 import type { Life, Policy } from "./lifecycle"
 
 export const imageSchema = z
@@ -63,6 +78,7 @@ export const runningTurn = function (chat: SideChat) {
 	const turn = chat.turns.at(-1)
 	return turn?.result ? undefined : turn
 }
+const references = z.array(referenceSchema).max(12)
 const taskSchema = z.object({
 	...common,
 	kind: z.literal("task"),
@@ -81,8 +97,9 @@ const taskSchema = z.object({
 			app: id,
 			version,
 			bindingCount: z.int().nonnegative(),
+			additions: references.optional(),
 			program: programSchema,
-			fields: fieldsSchema,
+			fields: appFieldsSchema,
 		})
 		.optional(),
 })
@@ -94,6 +111,7 @@ const receipt = z.object({
 const resourceSchema = z.object({
 	...common,
 	kind: z.literal("resource"),
+	defaultView: id.optional(),
 	preferredView: id.optional(),
 	temporary: z.boolean().optional(),
 	history: z.array(viewSchema).min(1),
@@ -106,19 +124,29 @@ const resourceSchema = z.object({
 	receipts: z.array(receipt).optional(),
 })
 const aliasSchema = z.object({ ...common, kind: z.literal("live"), source: id })
-const references = z.array(referenceSchema).max(12)
-const applicationSchema = z.object({
-	...common,
-	kind: z.literal("application"),
-	preferredView: id.optional(),
-	personalFor: id.optional(),
-	received: z.literal(true).optional(),
-	history: z.array(programSchema).min(1),
-	task: id.optional(),
-	data: id,
-	bindings: references,
-	disconnected: z.array(z.string()),
-})
+const applicationSchema = z
+	.object({
+		...common,
+		kind: z.literal("application"),
+		temporary: z.boolean().optional(),
+		defaultView: id.optional(),
+		preferredView: id.optional(),
+		personalFor: id.optional(),
+		received: z.literal(true).optional(),
+		upstream: z
+			.object({ origin: z.string(), id, viewId: id.optional(), embeds: embeddedRefs.optional() })
+			.optional(),
+		history: z.array(programSchema),
+		task: id.optional(),
+		data: id.optional(),
+		bindings: references,
+		disconnected: z.array(z.string()),
+	})
+	.refine((app) =>
+		app.defaultView
+			? !app.received && !app.personalFor && app.history.length === 0 && !app.bindings.length
+			: app.history.length > 0,
+	)
 const dataSchema = z
 	.object({
 		...common,
@@ -171,6 +199,8 @@ const applicationAccess = {
 	permissions: z.array(permission).max(13).optional(),
 }
 const guestFrame = z.object({
+	resourceId: id.optional(),
+	embeds: embeddedRefs.optional(),
 	path: pathSchema,
 	title: z.string(),
 	program: programSchema,
@@ -203,7 +233,9 @@ const deviceSchema = z.object({
 })
 const preset = z.int().min(1).max(525600)
 export const stateSchema = z.object({
+	home: viewRefSchema.optional(),
 	connections: z.array(connection).optional(),
+	legacyViewIds: z.record(id, id).optional(),
 	endedShares: z.array(z.object({ id, codeHash: z.string(), reason: endedReason })).optional(),
 	notices: z.array(z.object({ id, title: z.string(), reason: endedReason })).optional(),
 	items: z.array(itemSchema),
@@ -238,6 +270,8 @@ const request = z.discriminatedUnion("via", [
 const expected = z.object({ id, version })
 const existingChat = z.strictObject({ chat: id, version })
 export const actionSchema = z.discriminatedUnion("op", [
+	z.strictObject({ op: z.literal("setHome"), id, view: id }),
+	z.strictObject({ op: z.literal("replaceDefault"), id, replacement: id, revision: z.string() }),
 	z.strictObject({ op: z.literal("preferView"), id, view: id.optional() }),
 	z.strictObject({
 		op: z.literal("receive"),
@@ -276,8 +310,14 @@ export const actionSchema = z.discriminatedUnion("op", [
 		revision: z.string(),
 		references,
 	}),
-	z.strictObject({ op: z.literal("review"), task: id, proposal: id, apply: z.boolean() }),
-	expected.extend({ op: z.literal("restore"), from: version }),
+	z.strictObject({
+		op: z.literal("review"),
+		task: id,
+		proposal: id,
+		apply: z.boolean(),
+		revision: z.string().optional(),
+	}),
+	expected.extend({ op: z.literal("restore"), from: version, revision: z.string().optional() }),
 	expected.extend({ op: z.literal("unbind"), name: z.string(), target: id }),
 	z.object({
 		op: z.literal("run"),
@@ -310,6 +350,7 @@ export const actionSchema = z.discriminatedUnion("op", [
 	expected.extend({ op: z.literal("copy"), live: z.boolean(), title: label }),
 	expected.extend({
 		op: z.literal("share"),
+		reviewedView: id.optional(),
 		access: accessSchema.optional(),
 		...applicationAccess,
 		mode: shareKind,
@@ -348,33 +389,36 @@ export const guestSchema = z.object({
 	stale: z.boolean(),
 })
 export type Guest = z.infer<typeof guestSchema>
-export const workspaceSchema = stateSchema.omit({ connections: true, endedShares: true }).extend({
-	workspaceId: id.optional(),
-	deviceId: id.optional(),
-	checkpoint: id.optional(),
-	historyMissing: z.boolean().optional(),
-	trackedPrompts: z.boolean().optional(),
-	devices: z.array(deviceSchema.omit({ hash: true })),
-	shares: z.array(shareSchema.omit({ codeHash: true })),
-	revision: z.string(),
-	base: z.string(),
-	desktop: z.boolean(),
-	background: z.boolean().optional(),
-	models: z.array(z.string()),
-	chatgpt: z.object({
-		account: z.string().optional(),
-		paused: z.boolean().optional(),
-		registrations: z.array(z.object({ clientId: z.string(), label: z.string() })),
-		models: z.array(z.object({ slug: z.string(), name: z.string() })),
-		selected: z.string().optional(),
-	}),
-	claudeBilling: z.string().optional(),
-	claudeProfile: z.boolean().optional(),
-	loginLinks: z.record(z.uuid(), z.string()).optional(),
-	deviceCode: z.string().optional(),
-	providerSession: z.uuid(),
-	sandbox: z.string(),
-})
+export const workspaceSchema = stateSchema
+	.omit({ connections: true, legacyViewIds: true, endedShares: true })
+	.extend({
+		canImport: z.boolean().optional(),
+		workspaceId: id.optional(),
+		deviceId: id.optional(),
+		checkpoint: id.optional(),
+		historyMissing: z.boolean().optional(),
+		trackedPrompts: z.boolean().optional(),
+		devices: z.array(deviceSchema.omit({ hash: true })),
+		shares: z.array(shareSchema.omit({ codeHash: true })),
+		revision: z.string(),
+		base: z.string(),
+		desktop: z.boolean(),
+		background: z.boolean().optional(),
+		models: z.array(z.string()),
+		chatgpt: z.object({
+			account: z.string().optional(),
+			paused: z.boolean().optional(),
+			registrations: z.array(z.object({ clientId: z.string(), label: z.string() })),
+			models: z.array(z.object({ slug: z.string(), name: z.string() })),
+			selected: z.string().optional(),
+		}),
+		claudeBilling: z.string().optional(),
+		claudeProfile: z.boolean().optional(),
+		loginLinks: z.record(z.uuid(), z.string()).optional(),
+		deviceCode: z.string().optional(),
+		providerSession: z.uuid(),
+		sandbox: z.string(),
+	})
 export type Workspace = z.infer<typeof workspaceSchema>
 export const resultSchema = z.object({
 	open: id.optional(),
@@ -412,6 +456,7 @@ export const subjects = function (state: Pick<Workspace, "items" | "shares">, no
 	return state.items.map((item) => ({
 		id: item.id,
 		life: item.life,
+		permanent: item.kind !== "task",
 		pending:
 			pending(state.items, item) ||
 			(item.kind === "application" &&
@@ -422,15 +467,12 @@ export const subjects = function (state: Pick<Workspace, "items" | "shares">, no
 			item.kind === "live"
 				? [item.source]
 				: item.kind === "task"
-					? [
-							...(item.source ? [item.source] : []),
-							...(item.buildingWith ?? []),
-							...item.messages.flatMap((m) => (m.resource ? [m.resource] : [])),
-						]
+					? [...(item.status === "working" && item.source ? [item.source] : []), ...(item.buildingWith ?? [])]
 					: item.kind === "application"
-						? item.personalFor
-							? []
-							: [item.data, ...item.bindings.map((b) => b.id)]
+						? [
+								...(item.data ? [item.data] : []),
+								...item.bindings.filter((b) => b.access !== "view").map((b) => b.id),
+							]
 						: [],
 		running: item.kind === "task" && (item.status === "working" || !!item.sideChats?.some(runningTurn)),
 	}))

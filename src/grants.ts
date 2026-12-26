@@ -1,3 +1,4 @@
+import { defaultView, isDefault, referenceTo } from "./resource-views"
 import { builtinProgram } from "./builtin-program"
 import type { AppInput, ViewPath } from "./applications"
 import { canEdit, currentProgram, Denied, sourceRows, resourceSource } from "./bindings"
@@ -11,7 +12,7 @@ export const currentGrant = function (items: Item[], scope: Scope) {
 		return (
 			!!scope.access &&
 			(item?.kind === "application"
-				? !item.received && !item.personalFor
+				? !item.received && !item.personalFor && !item.temporary
 				: item?.kind === "resource" && !item.temporary)
 		)
 	}
@@ -29,20 +30,32 @@ export const currentGrant = function (items: Item[], scope: Scope) {
 // The owner selects a subset of the root application's capabilities. A nested
 // application cannot introduce a resource that the root did not already have.
 export const reviewGrant = function (items: Item[], app: Application, permissions: Permission[]) {
-	if (app.received || app.personalFor) throw new Denied("Only the original application can be shared.")
+	if (app.received || !isDefault(items, app) || app.temporary)
+		throw new Denied("Only the owner’s current default view can be shared.")
 	if (new Set(permissions.map((p) => p.id)).size !== permissions.length)
 		throw new Denied("Choose one permission per resource.")
 	const views = [{ id: app.id, version: app.history.length }]
 	for (const { id, access } of permissions) {
 		const item = items.find((i) => i.id === id)
-		const level = id === app.data ? "edit" : app.bindings.find((b) => b.id === id)?.access
-		if (access === "view" && level === "view" && item?.kind === "application") {
+		const level =
+			id === app.data
+				? "edit"
+				: app.bindings.find((b) => b.id === id && (b.access === "view") === (access === "view"))?.access
+		if (
+			access === "view" &&
+			level === "view" &&
+			item?.kind === "application" &&
+			!item.received &&
+			isDefault(items, item) &&
+			!item.temporary
+		) {
 			views.push({ id, version: item.history.length })
 			continue
 		}
 		if (
+			!item ||
 			(level !== "read" && level !== "edit") ||
-			(item?.kind !== "data" && (item?.kind !== "resource" || item.temporary)) ||
+			(item?.kind === "data" ? item.replica : item?.kind !== "resource" || item.temporary) ||
 			(access !== "read" && !(access === "edit" && level === "edit" && canEdit(item)))
 		)
 			throw new Denied("This permission is outside the application's access.")
@@ -50,22 +63,29 @@ export const reviewGrant = function (items: Item[], app: Application, permission
 	return { item: app.id, mode: "application" as const, permissions, views }
 }
 
-export const resolvePath = function (items: Item[], path: ViewPath, scope?: Scope) {
-	if (scope && (!currentGrant(items, scope) || scope.item !== path[0]?.id))
+export const resolvePath = function (items: Item[], path: ViewPath, scope?: Scope, now = Date.now()) {
+	if (scope && (!currentGrant(items, scope) || (scope.mode !== "resource" && scope.item !== path[0]?.id)))
 		throw new Denied("This application is outside the invitation.")
 	if (scope?.mode === "resource") {
 		const frame = directFrame(items, scope)
-		if (path.length !== 1 || path[0]?.version !== frame.path[0]?.version)
+		if (path.length !== 1 || path[0]?.id !== frame.path[0]?.id || path[0]?.version !== frame.path[0]?.version)
 			throw new Denied("This shared view changed. Reopen it.")
 		return [{ name: "self", writable: frame.editable.length > 0, source: resourceSource(items, scope.item) }]
 	}
+	if (!scope && path.length === 1 && path[0]?.version === 1) {
+		const root = items.find((item) => item.id === path[0]?.id)
+		if (root?.kind === "resource" && !root.defaultView)
+			return [{ name: "self", writable: canEdit(root), source: root }]
+	}
 	const ancestors: Application[] = []
-	for (const { id, version } of path) {
+	for (const { id, version, copy } of path) {
 		const app = items.find((item) => item.id === id)
 		if (scope && !scope.views?.some((view) => view.id === id && view.version === version))
 			throw new Denied("This view is outside the invitation.")
-		if (app?.kind !== "application" || app.history.length !== version)
+		if (app?.kind !== "application" || app.defaultView || app.history.length !== version)
 			throw new Denied("The application changed or is unavailable. Reopen it.")
+		if (copy && (!app.received || app.data !== copy))
+			throw new Denied("This shared copy changed. Reopen the resource.")
 		if (
 			ancestors.some(
 				(parent) => parent.id === id || !parent.bindings.some((b) => b.id === id && b.access === "view"),
@@ -76,14 +96,21 @@ export const resolvePath = function (items: Item[], path: ViewPath, scope?: Scop
 	}
 	const app = ancestors.pop()
 	if (!app) throw new Denied("Open an application first.")
-	const bindings = [{ name: "self", id: app.data, access: "edit" }, ...app.bindings]
+	const bindings = app.data ? [{ name: "self", id: app.data, access: "edit" }, ...app.bindings] : app.bindings
 	return bindings
 		.filter((b) => b.access === "read" || b.access === "edit")
 		.map((b) => {
 			const item = items.find((i) => i.id === b.id)
 			const source =
-				item?.kind === "data" || (item?.kind === "resource" && !item.temporary) ? item : undefined
-			const grants = ancestors.map((parent) => parent.bindings.find((grant) => grant.id === b.id)?.access)
+				item?.kind === "resource" || (item?.kind === "data" && (!item.replica || item.replica.expires > now))
+					? item
+					: undefined
+			const grants = ancestors.map(
+				(parent) =>
+					parent.bindings.find(
+						(grant) => grant.id === b.id && (grant.access === "read" || grant.access === "edit"),
+					)?.access,
+			)
 			if (scope) grants.push(scope.permissions?.find((p) => p.id === b.id)?.access)
 			const allowed = grants.every((g) => g === "read" || g === "edit")
 			const writable = !!source && b.access === "edit" && grants.every((g) => g === "edit") && canEdit(source)
@@ -99,6 +126,20 @@ export const readInputs = function (items: Item[], path: ViewPath, scope?: Scope
 	)
 }
 
+// A name and an opaque selection are enough to find an independently
+// opened invitation. Never include the referenced code, records or title.
+const embeds = function (items: Item[], app: Application) {
+	return app.bindings.flatMap(({ name, id, access }) => {
+		if (access !== "view") return []
+		const child = items.find((i) => i.id === id)
+		const target =
+			child?.kind === "application" || child?.kind === "resource"
+				? referenceTo(child)
+				: { resourceId: id, viewId: id }
+		return [{ name, target }]
+	})
+}
+
 // Only frame code and aliases cross the invitation boundary. Resolve records
 // separately on every read, write and subscription refresh.
 export const guestFrames = function (items: Item[], app: Application, scope: Scope) {
@@ -109,7 +150,15 @@ export const guestFrames = function (items: Item[], app: Application, scope: Sco
 		const sources = resolvePath(items, path, scope)
 		const missing = [...item.disconnected, ...sources.filter((s) => !s.source).map((s) => s.name)]
 		const editable = sources.filter((s) => s.writable).map((s) => s.name)
-		frames.push({ path, title: item.title, program: currentProgram(item), missing, editable })
+		frames.push({
+			path,
+			resourceId: item.personalFor ?? item.id,
+			title: item.title,
+			program: currentProgram(item),
+			missing,
+			editable,
+			embeds: embeds(items, item),
+		})
 		for (const { name, id, access } of item.bindings) {
 			if (access !== "view") continue
 			const child = items.find((i) => i.id === id)
@@ -146,11 +195,14 @@ export const directFrame = function (items: Item[], share: Scope): GuestFrame {
 	)
 		throw new Denied("Resource unavailable.")
 	const writable = share.access === "edit" && canEdit(resourceSource(items, root.id))
+	const view = defaultView(items, root)
 	return {
 		title: root.title,
-		path: [{ id: root.id, version: root.kind === "application" ? root.history.length : 1 }],
-		program: root.kind === "application" ? currentProgram(root) : builtinProgram(root, writable),
-		missing: root.kind === "application" ? [...root.disconnected, ...root.bindings.map((b) => b.name)] : [],
+		resourceId: root.id,
+		embeds: view.kind === "application" ? embeds(items, view) : undefined,
+		path: [{ id: view.id, version: view.kind === "application" ? view.history.length : 1 }],
+		program: view.kind === "application" ? currentProgram(view) : builtinProgram(view, writable),
+		missing: view.kind === "application" ? [...view.disconnected, ...view.bindings.map((b) => b.name)] : [],
 		editable: writable ? ["self"] : [],
 	}
 }

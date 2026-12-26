@@ -1,3 +1,4 @@
+import { deletionSet, isRoot } from "../resource-views"
 import { discard, prepare } from "./PreparedActions"
 import { ContentEditor } from "./ContentEditor"
 import { isLocal } from "./offline"
@@ -30,13 +31,13 @@ import { type Panel, date } from "./api"
 import { Compose, Modal, readImages } from "./Compose"
 import { Sharing } from "./Sharing"
 import { SidePanel, useSideChats } from "./SideChats"
-import { ApplicationViewer, DataViewer, ReviewRevision, ViewPicker } from "./Applications"
+import { ApplicationViewer, DataViewer, ReviewRevision, SaveActions, ViewPicker } from "./Applications"
 import { RecordPrompt } from "./RecordPrompt"
 import { ResourceSharing } from "./ResourceSharing"
 import { Tool } from "./Tool"
 
 type Props = Panel & { busy: boolean; open: (id: string) => void; reload: () => Promise<void> }
-const Viewer = function ({
+export const Viewer = function ({
 	r,
 	w,
 	send,
@@ -78,27 +79,16 @@ const Viewer = function ({
 				choice={r.choice}
 				busy={busy}
 				onChoose={editable ? (choice) => send({ op: "choose", id: r.id, version, choice }) : undefined}
-				index={editable && !r.temporary && changeRow ? r.rowHistory?.at(-1) : undefined}
+				index={editable && changeRow ? r.rowHistory?.at(-1) : undefined}
 				mutate={
-					editable && !r.temporary && changeRow && r.rowHistory?.length
-						? (mutation) => changeRow(r.id, mutation)
-						: undefined
+					editable && changeRow && r.rowHistory?.length ? (mutation) => changeRow(r.id, mutation) : undefined
 				}
 				onEdit={editable ? (view) => send({ op: "edit", id: r.id, version, view }) : undefined}
 			/>
 			<div className="row controls">
-				{r.temporary ? (
-					<button className="primary" onClick={() => send({ op: "keep", id: r.id, version })}>
-						Keep as resource
-					</button>
-				) : (
+				{inline && <SaveActions view={r} w={w} send={send} />}
+				{!r.temporary && (
 					<>
-						{inline && (
-							<button onClick={() => send({ op: "life", action: "pin", id: r.id })}>
-								<Pin />
-								{r.life.pinned ? "Unpin" : "Pin"}
-							</button>
-						)}
 						<button onClick={() => setShare(true)}>
 							<Share2 /> {inline || view.kind === "compare" ? "Share" : "More sharing options"}
 						</button>
@@ -224,7 +214,12 @@ const Viewer = function ({
 	)
 }
 
-export const Work = function ({ item, chatRequest, ...props }: Props & { item: Item; chatRequest?: { id: string } }) {
+export const Work = function ({
+	item,
+	initialView,
+	chatRequest,
+	...props
+}: Props & { item: Item; initialView?: string; chatRequest?: { id: string } }) {
 	const { w, busy, open, send } = props
 	const task = item.kind === "task" ? item : undefined
 	const side = useSideChats(task, chatRequest)
@@ -264,27 +259,27 @@ export const Work = function ({ item, chatRequest, ...props }: Props & { item: I
 		}
 	}
 	const resource = resolveResource(w.items, item)
-	const [chosenView, setChosenView] = useState<string>()
-	const root =
-		(item.kind === "application" && !item.personalFor) ||
-		(item.kind === "resource" && !item.temporary && latest(item).kind !== "compare")
-			? item
-			: undefined
-	const viewId = chosenView ?? root?.preferredView
+	const [chosenView, setChosenView] = useState(initialView)
+	const root = isRoot(item) ? item : undefined
+	const requested = chosenView ?? root?.preferredView
+	const viewId = requested && w.items.some((i) => i.id === requested) ? requested : root?.defaultView
 	const candidate = viewId && w.items.find((i) => i.id === viewId)
 	const personal =
 		root && candidate && candidate.kind === "application" && candidate.personalFor === root.id
 			? candidate
 			: undefined
-	const current = personal ?? (item.kind === "application" ? item : undefined)
+	const current = personal ?? (item.kind === "application" && !item.defaultView ? item : undefined)
 	const find = function (id?: string) {
 		return resolveResource(
 			w.items,
 			w.items.find((i) => i.id === id),
 		)
 	}
-	const dependencies = subjects(w, now).filter((s) => s.requires.includes(item.id))
-	const shares = w.shares.filter((s) => covers(w.items, s, item.id))
+	const removed = deletionSet(w.items, item)
+	const dependencies = subjects(w, now).filter(
+		(s) => !removed.has(s.id) && (!task || s.running) && s.requires.some((id) => removed.has(id)),
+	)
+	const shares = w.shares.filter((s) => Array.from(removed).some((id) => covers(w.items, s, id)))
 	const viewCount = w.items.filter((i) => i.kind === "application" && i.personalFor === item.id).length
 	const running = item.kind === "task" && item.status === "working"
 	const sideRunning = task?.sideChats?.some(runningTurn)
@@ -300,8 +295,9 @@ export const Work = function ({ item, chatRequest, ...props }: Props & { item: I
 	const lastItem = w.items.find(
 		(i) => i.id === (last?.resource ?? (item.kind === "task" ? item.source : undefined)),
 	)
-	const app = lastItem?.kind === "application" && !lastItem.received ? lastItem : undefined
-	const sharedApp = item.kind === "application" ? item : app
+	const app =
+		lastItem?.kind === "application" && !lastItem.received && !lastItem.defaultView ? lastItem : undefined
+	const sharedApp = current ?? app
 	const shareApp = function () {
 		setDialog("application")
 	}
@@ -326,17 +322,21 @@ export const Work = function ({ item, chatRequest, ...props }: Props & { item: I
 			</div>
 			<h1>{item.title}</h1>
 			<div className="row controls">
-				<button onClick={() => life("pin")}>
-					<Pin />
-					{item.life.pinned ? "Unpin" : "Pin"} {item.kind === "task" ? "task" : "item"}
-				</button>
-				{status === "active" && (
+				{task && (
+					<button onClick={() => life("pin")}>
+						<Pin /> {item.life.pinned ? "Unpin" : "Pin"} task
+					</button>
+				)}
+				{item.kind === "live" && resource && !resource.defaultView && (
+					<SaveActions {...props} view={resource} />
+				)}
+				{status === "active" && !root?.temporary && item.kind !== "data" && (
 					<button onClick={() => setDialog("snooze")}>
 						<Clock3 /> Snooze
 					</button>
 				)}
 				{status !== "active" && <button onClick={() => life("reopen")}>Reopen</button>}
-				{!item.life.settledAt && (
+				{task && !item.life.settledAt && (
 					<button disabled={running || sideRunning} onClick={() => life("settle")}>
 						<Check /> Settle
 					</button>
@@ -346,19 +346,43 @@ export const Work = function ({ item, chatRequest, ...props }: Props & { item: I
 						<Share2 /> Share messages
 					</button>
 				)}
-				<button
-					title="Delete"
-					disabled={running || sideRunning}
-					onClick={() => {
-						setPrepareError(false)
-						setDeletion(deletionBase)
-						setDialog("delete")
-					}}
-				>
-					<Trash2 />
-				</button>
+				{!root?.temporary && (
+					<button
+						title="Delete"
+						disabled={running || sideRunning}
+						onClick={() => {
+							setPrepareError(false)
+							setDeletion(deletionBase)
+							setDialog("delete")
+						}}
+					>
+						<Trash2 />
+					</button>
+				)}
 			</div>
 			{status === "snoozed" && <p>Returns {date(item.life.snoozeUntil)}</p>}
+			{item.kind === "live" && resource?.defaultView && (
+				<div className="card stack">
+					<p>Resource unavailable · the selected view was deleted.</p>
+					<button onClick={() => open(resource.id)}>Open {resource.title}</button>
+				</div>
+			)}
+			{item.kind === "resource" && item.defaultView && latest(item).kind === "compare" && (
+				<details className="card" open={!item.choice && !item.fixed}>
+					<summary>{item.choice ? "Recorded decision" : "Compare original images"}</summary>
+					<Tool
+						view={latest(item)}
+						version={item.history.length}
+						choice={item.choice}
+						busy={busy}
+						onChoose={
+							item.fixed || item.choice
+								? undefined
+								: (choice) => send({ op: "choose", id: item.id, version: item.history.length, choice })
+						}
+					/>
+				</details>
+			)}
 			{item.life.settledAt && (
 				<p>
 					Archive {date(item.life.archiveAt)} · Automatic deletion {date(item.life.deleteAt)}
@@ -395,7 +419,7 @@ export const Work = function ({ item, chatRequest, ...props }: Props & { item: I
 					)}
 				</>
 			)}
-			{resource && !personal && (
+			{resource && !personal && !resource.defaultView && (
 				<>
 					<Viewer {...props} r={resource} />
 					{resource.task && w.items.some((i) => i.id === resource.task) && (
@@ -452,15 +476,23 @@ export const Work = function ({ item, chatRequest, ...props }: Props & { item: I
 									)}
 								</div>
 								{linked?.kind === "application" &&
-									(m === last ? (
+									(m === last && !linked.defaultView ? (
 										<ApplicationViewer {...props} onShare={shareApp} app={linked} inline />
 									) : (
-										<button className="plain" onClick={() => open(linked.personalFor ?? linked.id)}>
+										<button className="plain" onClick={() => open(linked.id)}>
 											{linked.title}
 											<ChevronRight />
 										</button>
 									))}
-								{r && <Viewer {...props} r={r} inline />}
+								{r &&
+									(r.defaultView ? (
+										<button onClick={() => open(r.id)}>
+											{r.title}
+											<ChevronRight />
+										</button>
+									) : (
+										<Viewer {...props} r={r} inline />
+									))}
 							</div>
 						)
 					})}
@@ -552,6 +584,9 @@ export const Work = function ({ item, chatRequest, ...props }: Props & { item: I
 							: ""}
 						{sideCount > 0 && ` This also deletes all side chats (${sideCount}).`}
 					</p>
+					{item.kind === "application" && !item.received && item.data && (
+						<p>This also deletes its records and history. Independent sources stay in place.</p>
+					)}
 					{viewCount > 0 && <p>This also removes your personal views of this resource ({viewCount}).</p>}
 					{item.kind === "application" && item.received && (
 						<p>This deletes your working copy and discards pending edits. The owner keeps the resource.</p>
@@ -566,7 +601,7 @@ export const Work = function ({ item, chatRequest, ...props }: Props & { item: I
 							(m, i) =>
 								m.resource && (
 									<p key={i}>
-										{find(m.resource)?.temporary ? "Remove" : "Keep"}{" "}
+										{removed.has(m.resource) ? "Remove" : "Keep"}{" "}
 										{w.items.find((i) => i.id === m.resource)?.title}
 									</p>
 								),

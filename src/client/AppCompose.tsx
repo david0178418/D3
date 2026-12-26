@@ -7,6 +7,7 @@ import { z } from "zod"
 import type { Reference } from "../applications"
 import { canBind, canEdit, catalog, modelContext } from "../bindings"
 import { personalContext } from "../personal-views"
+import { isRoot, viewChoices } from "../resource-views"
 import { latest, type Action, type Application, type Item, type Workspace } from "../shared"
 import type { History } from "../conversation"
 import { HistoryPreview } from "./HistoryPreview"
@@ -15,13 +16,19 @@ const accessLabel = {
 	read: "Read only",
 	edit: "Read and edit",
 	model: "Model only",
-	view: "Show view",
+	view: "Embed view",
 } satisfies Record<Reference["access"], string>
 
 const description = function (item: Item) {
 	const kind = item.kind === "resource" ? latest(item).kind : item.kind
 	const snapshot = item.kind === "resource" && item.fixed ? " snapshot" : ""
-	return item.title + " · " + kind + snapshot + ("history" in item ? " v" + item.history.length : "")
+	return (
+		item.title +
+		" · " +
+		kind +
+		snapshot +
+		("history" in item && item.history.length ? " v" + item.history.length : "")
+	)
 }
 
 const Access = function ({
@@ -56,29 +63,94 @@ type Inputs = {
 	request: Build
 	w: Workspace
 	inputs: Reference[]
+	app?: Application
 	change: (next: Reference[]) => void
+	setOwner: (id?: string) => void
 }
+
+// List each resource once. Its records and its views can be selected
+// independently, including the built-in view that shares the record ID.
+const availableSources = function (items: Item[], { references, personalFor, app }: Build) {
+	const roots = items.filter(isRoot)
+	const attached = new Set(roots.flatMap((r) => (r.kind === "application" && r.data ? [r.data] : [])))
+	const views = viewChoices(items).filter(
+		(v) => v.ref.viewId !== app && !references.some((r) => r.access === "view" && r.id === v.ref.viewId),
+	)
+	return items.flatMap((root) => {
+		if (!isRoot(root) && !(root.kind === "data" && !root.replica && !attached.has(root.id))) return []
+		const source =
+			root.kind === "application" ? items.find((i) => i.id === root.data && i.kind === "data") : root
+		const dataset = source && canBind(source) ? source : undefined
+		const data =
+			dataset &&
+			root.id !== (personalFor ?? app) &&
+			!references.some((r) => r.id === dataset.id && r.access !== "view")
+				? dataset
+				: undefined
+		const options = views.filter((v) => v.ref.resourceId === root.id)
+		if (!data && !options.length) return []
+		return [{ root, data, options, entry: dataset ?? root }]
+	})
+}
+type Source = ReturnType<typeof availableSources>[number]
+type Add = (id: string, access: "read" | "view") => void
+
+const SourceChoice = function ({ source, add }: { source: Source; add: Add }) {
+	const { root, data, options } = source
+	return (
+		<div className="row">
+			<span className="grow">
+				{description(root)}
+				{isRoot(root) && root.temporary && " · Task only"}
+			</span>
+			{data && (
+				<button onClick={() => add(data.id, "read")}>
+					<Plus /> Use data
+				</button>
+			)}
+			{!!options.length && (
+				<select value="" onChange={(event) => add(event.target.value, "view")}>
+					<option value="" disabled>
+						Embed view…
+					</option>
+					{options.map(({ ref, viewTitle }) => (
+						<option key={ref.viewId} value={ref.viewId}>
+							{viewTitle}
+						</option>
+					))}
+				</select>
+			)}
+		</div>
+	)
+}
+
+const suggestions = z.object({ ids: z.array(z.uuid()), owner: z.uuid().optional() })
 
 const Suggestions = function ({
 	w,
-	items,
+	sources,
 	request,
 	add,
+	setOwner,
 }: {
 	w: Workspace
-	items: Item[]
+	sources: Source[]
 	request: Build
-	add: (item: Item) => void
+	add: Add
+	setOwner: (id: string) => void
 }) {
+	const items = sources.map((s) => s.entry)
 	const pause = useModelPause()
 	const [selected, setSelected] = useState<string[]>([])
 	const [busy, setBusy] = useState(false)
 	const [error, setError] = useState("")
-	const [results, setResults] = useState<string[]>()
+	const [results, setResults] = useState<z.infer<typeof suggestions>>()
+	const suggested = sources.find((s) => s.entry.id === results?.owner)?.root
 	const running = useRef<AbortController>(undefined)
 	useEffect(() => () => running.current?.abort(), [])
 	const ids = items.filter((i) => selected.includes(i.id)).map((i) => i.id)
 	const { prompt, model, revision } = request
+	const suggestOwner = !request.personalFor && !request.app
 	const suggest = async function () {
 		const controller = new AbortController()
 		running.current = controller
@@ -88,10 +160,11 @@ const Suggestions = function ({
 			const response = await submitModel(
 				w,
 				"/discover",
-				{ prompt, model, revision, ids },
+				{ prompt, model, revision, ids, suggestOwner },
 				AbortSignal.any([controller.signal, AbortSignal.timeout(610000)]),
 			)
-			if (!controller.signal.aborted) setResults(z.array(z.uuid()).parse(response))
+			if (!controller.signal.aborted)
+				setResults(suggestions.parse(Array.isArray(response) ? { ids: response } : response))
 		} catch (e) {
 			if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "Search failed.")
 		} finally {
@@ -107,13 +180,17 @@ const Suggestions = function ({
 			{results ? (
 				<>
 					<p>Choose which suggestions to add. Review their contents before building.</p>
-					{!results.length && <small>No matches suggested.</small>}
-					{items
-						.filter((i) => results.includes(i.id))
-						.map((i) => (
-							<button className="plain" key={i.id} onClick={() => add(i)}>
-								<Plus /> {description(i)}
-							</button>
+					{suggestOwner &&
+						(isRoot(suggested) ? (
+							<button onClick={() => setOwner(suggested.id)}>Add a new view to {suggested.title}</button>
+						) : (
+							<small>Suggested destination · New resource</small>
+						))}
+					{!results.ids.length && <small>No matches suggested.</small>}
+					{sources
+						.filter((s) => results.ids.includes(s.entry.id))
+						.map((s) => (
+							<SourceChoice key={s.root.id} source={s} add={add} />
 						))}
 					<button onClick={() => setResults(undefined)}>Review again</button>
 				</>
@@ -122,6 +199,7 @@ const Suggestions = function ({
 					<p>
 						Send your prompt and only the checked titles, types and field names to {destination(model)}. No
 						records, code or edit permissions are included.
+						{suggestOwner && " The model can also suggest adding a view to an existing resource."}
 					</p>
 					<PlanUsage w={w} model={model} />
 					<div className="app-catalog catalog-selection">
@@ -174,82 +252,91 @@ const Suggestions = function ({
 	)
 }
 
-export const AppInputs = function ({ w, inputs, change, request }: Inputs) {
+const nextAlias = function (references: Reference[], app?: Application) {
+	const used = new Set([...(app?.disconnected ?? []), ...references.map((r) => r.name)])
+	for (let i = 1; i <= 99; i++) if (!used.has("source" + i)) return "source" + i
+}
+
+export const AppInputs = function ({ w, inputs, change, request, app, setOwner }: Inputs) {
 	const { items } = w
 	const [search, setSearch] = useState("")
-	const available = items.filter((item) => canBind(item) && !inputs.some((r) => r.id === item.id))
-	const matches = available.filter((item) =>
-		description(item).toLowerCase().includes(search.trim().toLowerCase()),
+	const roots = items.filter(isRoot)
+	const available = availableSources(items, request)
+	const matches = available.filter(({ root, options }) =>
+		[description(root), ...options.map((v) => v.viewTitle)]
+			.join(" ")
+			.toLowerCase()
+			.includes(search.trim().toLowerCase()),
 	)
-	const add = function (item: Item) {
-		change([
-			...inputs,
-			{
-				id: item.id,
-				name: "source" + (inputs.length + 1),
-				access: item.kind === "application" ? "view" : "read",
-			},
-		])
+	const name = nextAlias(request.references, app)
+	const add: Add = function (id, access) {
+		if (!name) return
+		change([...inputs, { id, name, access }])
 		setSearch("")
 	}
-	const remove = function (id: string) {
-		change(inputs.filter((r) => r.id !== id).map((r, i) => ({ ...r, name: "source" + (i + 1) })))
+	const chooseOwner = function (id: string) {
+		const root = roots.find((i) => i.id === id)
+		const self = root?.kind === "application" ? root.data : root?.id
+		if (self) change(inputs.filter((r) => r.id !== self || r.access === "view"))
+		setOwner(root?.id)
 	}
-	const missing = function (item: Application) {
-		const dependencies = [item.data, ...item.bindings.map((r) => r.id)]
-		return dependencies
-			.filter((id) => !inputs.some((r) => r.id === id && r.access !== "model"))
-			.map((id) => items.find((i) => i.id === id)?.title ?? "Unavailable resource")
-	}
-	if (!available.length && !inputs.length) return null
+	if ((app || !roots.length) && !available.length && !inputs.length) return null
 	return (
 		<div className="app-inputs">
+			{!app && !!roots.length && (
+				<label className="row">
+					Create
+					<select value={request.personalFor ?? ""} onChange={(event) => chooseOwner(event.target.value)}>
+						<option value="">New resource</option>
+						{roots.map((root) => (
+							<option key={root.id} value={root.id}>
+								New view of {root.title}
+								{root.temporary ? " · Task only" : ""}
+							</option>
+						))}
+					</select>
+				</label>
+			)}
 			{inputs.map((ref) => {
 				const item = items.find((i) => i.id === ref.id && canBind(i))
-				const missingInputs = item?.kind === "application" ? missing(item) : []
 				return (
-					<div key={ref.id}>
-						<div className="row">
-							<b className="grow">{item ? description(item) : "Resource unavailable"}</b>
-							{item && (
-								<Access
-									item={item}
-									input={ref}
-									setAccess={(access) => change(inputs.map((r) => (r === ref ? { ...r, access } : r)))}
-								/>
-							)}
-							<button onClick={() => remove(ref.id)}>
-								<X /> Remove
-							</button>
-						</div>
-						{!!missingInputs.length && (
-							<small>Also add {missingInputs.join(", ")} to show this view’s inputs.</small>
+					<div className="row" key={ref.name}>
+						<b className="grow">{item ? description(item) : "Resource unavailable"}</b>
+						{item && (
+							<Access
+								item={item}
+								input={ref}
+								setAccess={(access) => change(inputs.map((r) => (r === ref ? { ...r, access } : r)))}
+							/>
 						)}
+						<button onClick={() => change(inputs.filter((r) => r !== ref))}>
+							<X /> Remove
+						</button>
 					</div>
 				)
 			})}
-			{inputs.length === 12 && <small>Up to 12 resources per app.</small>}
-			{inputs.length < 12 && !!available.length && (
+			{request.references.length === 12 && <small>Up to 12 inputs per view.</small>}
+			{!name && <small>No unused input names remain. Create a new view to add more inputs.</small>}
+			{request.references.length < 12 && name && !!available.length && (
 				<details>
-					<summary>Add saved resources</summary>
+					<summary>{app ? "Add inputs to this revision" : "Add resources or conversation results"}</summary>
 					<input
 						type="search"
-						placeholder="Find a resource by name or type"
+						placeholder="Find a resource or view"
 						value={search}
 						onChange={(e) => setSearch(e.target.value)}
 					/>
 					<Suggestions
 						key={JSON.stringify([request.prompt, request.model, w.providerSession, search])}
 						w={w}
-						items={matches}
+						sources={matches}
 						request={request}
 						add={add}
+						setOwner={chooseOwner}
 					/>
 					<div className="app-catalog">
-						{matches.map((item) => (
-							<button className="plain" key={item.id} onClick={() => add(item)}>
-								<Plus /> {description(item)}
-							</button>
+						{matches.map((source) => (
+							<SourceChoice key={source.root.id} source={source} add={add} />
 						))}
 						{!matches.length && <small>No matching resources.</small>}
 					</div>
@@ -274,12 +361,17 @@ export const AppReview = function ({ w, request, history, app, approve, busy }: 
 	let context: ReturnType<typeof modelContext>
 	try {
 		context = request.personalFor
-			? personalContext(w.items, request.personalFor, app)
+			? personalContext(w.items, request.personalFor, app, request.references)
 			: modelContext(w.items, request.references, app)
 	} catch (e) {
 		return <p className="danger">{e instanceof Error ? e.message : "Check your inputs before continuing."}</p>
 	}
 	const { sources, previous } = context
+	const owner = w.items.find((item) => item.id === request.personalFor)
+	const sharedRecords =
+		(owner?.kind === "application" && owner.received) ||
+		request.references.some((ref) => w.items.some((i) => i.kind === "data" && i.id === ref.id && i.replica))
+	const additions = request.references.slice(app?.bindings.length ?? 0).filter((r) => r.access !== "model")
 	return (
 		<>
 			<p>
@@ -287,6 +379,9 @@ export const AppReview = function ({ w, request, history, app, approve, busy }: 
 			</p>
 			<PlanUsage w={w} model={request.model} />
 			<div className="quote">{request.prompt}</div>
+			{!previous && (
+				<p>{owner ? "Add view to " + owner.title : "Create a new resource in this conversation"}</p>
+			)}
 			<HistoryPreview history={history} />
 			{history && <small>Details from this conversation can appear in the generated code or records.</small>}
 			{previous && (
@@ -297,25 +392,34 @@ export const AppReview = function ({ w, request, history, app, approve, busy }: 
 			)}
 			{!!sources.length && (
 				<section className="app-preview">
-					<h3>
-						{request.personalFor
-							? "All current records, including hidden items"
-							: "Model inputs and app access"}
-					</h3>
+					<h3>Model inputs and view access</h3>
 					<small>
-						Expand each input to review what the model receives. Live access includes future changes.
+						Expand each input to review what the model receives. Live data includes hidden records and future
+						changes.
 					</small>
 					{sources.map((source) => (
 						<details key={source.name}>
 							<summary>
 								{source.title} · <b>{accessLabel[source.access]}</b>
+								{previous && additions.some((r) => r.name === source.name) && " · New input"}
 							</summary>
 							<pre className="app-payload">{JSON.stringify(source, null, 2)}</pre>
 						</details>
 					))}
 				</section>
 			)}
-			{(request.personalFor ? sources : request.references).some((r) => r.access === "edit") && (
+			{sources.some((s) => s.access === "view") && (
+				<p>
+					Embedded views use each viewer’s own access. Embedding gives this code no access to those records.
+				</p>
+			)}
+			{sharedRecords && (
+				<p>
+					This request sends shared records to the model. Live access follows the owner’s permissions. Sharing
+					this view cannot grant anyone else access to those records.
+				</p>
+			)}
+			{sources.some((r) => r.access === "edit") && (
 				<p className="danger">
 					Edit access lets generated code change the original records whenever the app runs.
 				</p>
@@ -336,8 +440,9 @@ export const AppReview = function ({ w, request, history, app, approve, busy }: 
 				{previous
 					? "You’ll review the proposed revision before applying it. Saved records stay in place."
 					: request.personalFor
-						? "D3 saves this view for your workspace. It uses the same records and leaves the default view in place."
-						: "D3 saves the app and its own editable records separately."}
+						? "This view stays with its resource in your workspace. The original view stays in place."
+						: "Use Save to Resources to keep the result independently of this conversation."}
+				{!!additions.length && " Saved resources automatically save any conversation results they use."}
 			</p>
 			<small>Image attachments and side chats stay out. This approval covers one build.</small>
 			<label>
@@ -346,7 +451,7 @@ export const AppReview = function ({ w, request, history, app, approve, busy }: 
 					checked={selectSkills}
 					disabled={busy}
 					onChange={(event) => setSelectSkills(event.target.checked)}
-				/>
+				/>{" "}
 				Let the model choose built-in skills
 			</label>
 			{selectSkills && (
@@ -356,7 +461,7 @@ export const AppReview = function ({ w, request, history, app, approve, busy }: 
 				</small>
 			)}
 			<button className="primary" disabled={busy} onClick={() => approve(selectSkills)}>
-				<ShieldCheck /> {request.personalFor && !previous ? "Allow once and save view" : "Allow once"}
+				<ShieldCheck /> {request.personalFor && !previous ? "Allow once and add view" : "Allow once"}
 			</button>
 		</>
 	)

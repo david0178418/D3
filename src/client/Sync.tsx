@@ -223,7 +223,7 @@ export const Recovery = function ({ copy, reload, live }: Props & { live: Worksp
 				throw Error("Missing identity")
 			if (
 				incoming.confirmed.workspaceId !== copy.confirmed.workspaceId &&
-				(!live.desktop || live.items.length)
+				(!live.desktop || !(live.canImport ?? !live.items.length))
 			)
 				throw Error("Different workspace")
 			await validateImages(incoming)

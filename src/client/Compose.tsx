@@ -90,10 +90,12 @@ type Props = Panel & {
 export const Compose = function ({ w, send, source, app, personalFor, data, task, busy, draft }: Props) {
 	const pause = useModelPause()
 	const [building, setBuilding] = useState(!!data)
+	const [owner, setOwner] = useState(personalFor)
 	const [inputs, setInputs] = useState<Reference[]>(() => {
 		const initial = data ?? source
 		return initial && canBind(initial) ? [{ id: initial.id, name: "source1", access: "read" }] : []
 	})
+	const [additions, setAdditions] = useState<Reference[]>([])
 	const [review, setReview] = useState<string>()
 	const revising = building ? undefined : app
 	const appMode = building || !!revising || !!personalFor
@@ -105,7 +107,7 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 	const [images, setImages] = useState<[string, string]>()
 	const [error, setError] = useState("")
 	const [approve, setApprove] = useState<string>()
-	const [temporary, setTemporary] = useState(false)
+	const [saveResult, setSaveResult] = useState(false)
 	const [remember, setRemember] = useState(false)
 	const selected = selectedModel(w.models, model)
 	const online = isCloud(selected)
@@ -122,6 +124,7 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 		source?.id,
 		source?.history.length,
 		!!images,
+		saveResult,
 		prompt,
 	])
 	const request: Build = {
@@ -131,16 +134,19 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 		model: selected ?? "",
 		task: task?.id,
 		app: revising?.id,
-		personalFor: personalFor ?? revising?.personalFor,
+		personalFor: revising ? revising.personalFor : owner,
 		revision: w.revision,
-		references: revising?.bindings ?? inputs,
+		references: revising ? [...revising.bindings, ...additions] : inputs,
 	}
 	const requestScope = JSON.stringify(request)
 	const approveApp = async function (selectSkills: boolean) {
 		if (pause || review !== requestScope) return
 		const result = await send({ ...request, selectSkills })
 		setReview(undefined)
-		if (result) setPrompt("")
+		if (result) {
+			setPrompt("")
+			setAdditions([])
+		}
 	}
 	const run = async function (permission: "once" | "remember" | "granted") {
 		if (pause || busy || appMode || !selected || !prompt.trim()) return
@@ -153,15 +159,22 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 			source: source?.id,
 			version: source?.history.length,
 			request: online
-				? { via: "cloud", providerSession: w.providerSession, historyThrough, temporary, model: selected, permission: "once" }
-				: { via: "ollama", historyThrough, temporary, model: selected, permission },
+				? {
+						via: "cloud",
+						providerSession: w.providerSession,
+						historyThrough,
+						temporary: !saveResult,
+						model: selected,
+						permission: "once",
+					}
+				: { via: "ollama", historyThrough, temporary: !saveResult, model: selected, permission },
 		})
 		setApprove(undefined)
 		if (result) {
 			setImages(undefined)
 			setPrompt("")
 			setRemember(false)
-			setTemporary(false)
+			setSaveResult(false)
 		}
 	}
 	const ask = function () {
@@ -207,7 +220,7 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 					maxLength={8000}
 					value={prompt}
 					placeholder={
-						personalFor
+						!revising && owner
 							? "Describe a view, such as a board grouped by category…"
 							: revising
 								? "What would you like to change about this view?"
@@ -223,7 +236,16 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 					}}
 				/>
 				<PlanUsage w={w} model={selected} />
-				{building && <AppInputs w={w} inputs={inputs} change={setInputs} request={request} />}
+				{appMode && (
+					<AppInputs
+						w={w}
+						inputs={revising ? additions : inputs}
+						change={revising ? setAdditions : setInputs}
+						request={request}
+						app={revising}
+						setOwner={setOwner}
+					/>
+				)}
 				{!appMode && images && (
 					<div className="row">
 						<img src={images[0]} /> A <img src={images[1]} /> B{" "}
@@ -290,8 +312,8 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 			</div>
 			{!appMode && selected && (
 				<label className="muted">
-					<input type="checkbox" checked={temporary} onChange={(e) => setTemporary(e.target.checked)} /> Keep
-					the next reply in this task only
+					<input type="checkbox" checked={saveResult} onChange={(e) => setSaveResult(e.target.checked)} />{" "}
+					Save the next result to Resources
 				</label>
 			)}
 			{pause && <small>{pause}</small>}
@@ -327,7 +349,7 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 			{review && (
 				<Modal
 					title={
-						request.personalFor ? "Review personal view" : revising ? "Review app revision" : "Review new app"
+						revising ? "Review revision" : request.personalFor ? "Review new view" : "Review new resource"
 					}
 					close={() => setReview(undefined)}
 				>

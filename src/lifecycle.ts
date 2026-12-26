@@ -10,6 +10,7 @@ export type Life = {
 export type Policy = { archiveDays: number; deleteDays?: number }
 
 export type Subject = {
+	permanent?: boolean
 	id: string
 	life: Life
 	pending: boolean
@@ -69,6 +70,7 @@ const schedule = function (life: Life, protectedNow: boolean, now: number, polic
 }
 
 export const settle = function (subject: Subject, policy: Policy, now: number): Life {
+	if (subject.permanent) return subject.life
 	if (subject.running) throw new Error("Finish or stop the running action before settling.")
 	if (subject.life.settledAt !== undefined) return subject.life
 	return schedule(
@@ -90,6 +92,12 @@ export const refresh = function (
 	const required = new Set(subjects.flatMap((subject) => subject.requires.filter((id) => id !== subject.id)))
 	return Object.fromEntries(
 		subjects.map((subject) => {
+			// Resources have no independent retention timer. Unsaved results
+			// leave with their conversation, including on automatic cleanup.
+			if (subject.permanent) {
+				const { pinned, snoozeUntil } = subject.life
+				return [subject.id, { life: { pinned, snoozeUntil }, reasons: [], due: false }]
+			}
 			const reasons = protections(subject, required.has(subject.id))
 			const life = schedule(subject.life, reasons.length > 0, now, applyPolicy)
 			const due =

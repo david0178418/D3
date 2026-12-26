@@ -3,6 +3,15 @@ import { fieldsSchema, matches, mutationSchema, programSchema, rowSchema } from 
 
 const id = z.uuid()
 const version = z.int().positive()
+export const viewRefSchema = z.strictObject({ resourceId: id, viewId: id })
+export const embeddedRefs = z
+	.array(
+		z.strictObject({
+			name: z.string().regex(/^source[1-9][0-9]?$/),
+			target: viewRefSchema,
+		}),
+	)
+	.max(12)
 export const accessSchema = z.enum(["read", "edit"])
 export const endedReason = z.enum(["expired", "deleted", "revoked"])
 export const credentials = z.strictObject({ id, code: z.string().regex(/^[a-f0-9]{20}$/) })
@@ -51,6 +60,9 @@ export type Replica = z.infer<typeof replicaSchema>
 const snapshot = z
 	.strictObject({
 		status: z.literal("active"),
+		resourceId: id.optional(),
+		viewId: id.optional(),
+		embeds: embeddedRefs.optional(),
 		builtin,
 		access: accessSchema,
 		expires: z.number(),

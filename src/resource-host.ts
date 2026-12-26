@@ -1,4 +1,5 @@
 import { canEdit, Denied, resourceSource, sourceFields, sourceRows } from "./bindings"
+import { defaultView } from "./resource-views"
 import { directFrame } from "./grants"
 import { indexView, RecordConflict, writeSource } from "./records"
 import { exchange, type ExchangeResult } from "./resource-protocol"
@@ -12,7 +13,7 @@ export const grantResource = function (state: State, share: Share) {
 		!share.access ||
 		!share.recipient ||
 		(root?.kind !== "application" && root?.kind !== "resource") ||
-		root.history.length !== share.version ||
+		defaultView(state.items, root).history.length !== share.version ||
 		(root.kind === "application" && root.received) ||
 		(share.access === "edit" && !canEdit(source))
 	)
@@ -33,6 +34,7 @@ export const serveResource = function (
 	input: unknown,
 	now: number,
 	commit: <T>(change: (draft: State) => T) => T,
+	includeViews = false,
 ): ExchangeResult {
 	const { id, code, write, seen } = exchange.parse(input)
 	const codeHash = digest(code)
@@ -62,6 +64,7 @@ export const serveResource = function (
 	const builtin = source.kind === "resource" ? latest(source).kind : undefined
 	if (builtin === "compare") throw new Denied("This resource is unavailable.")
 	const snapshot = {
+		...(includeViews && { resourceId: share.item, viewId: frame.path[0]?.id, embeds: frame.embeds }),
 		title: frame.title,
 		program: frame.program,
 		missing: frame.missing,

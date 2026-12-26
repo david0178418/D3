@@ -1,19 +1,74 @@
-import { useLayoutEffect, useRef, useState } from "react"
+import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { z } from "zod"
 import { mutationSchema, type AppInput, type Mutation, type Program } from "../applications"
+import { viewRefSchema } from "../resource-protocol"
+import type { ViewRef } from "../resource-views"
 import type { ToApplication } from "./app.frame"
+
+export type EmbedOptions = {
+	picker?: (choose: (ref: ViewRef | null) => void) => ReactNode
+	embedded?: boolean
+	renderEmbed?: (target: ViewRef | string, legacy?: boolean) => ReactNode
+	legacy?: string[]
+}
 
 type Props = {
 	program: Program
 	inputs: AppInput[]
 	mutate: (mutation: Mutation) => Promise<void>
 	onClosed?: (closed: boolean) => void
+} & EmbedOptions
+
+const reference = z.union([viewRefSchema, z.string().regex(/^source[1-9][0-9]?$/)])
+const box = z.strictObject({
+	id: z.int().positive(),
+	target: z.unknown(),
+	x: z.number(),
+	y: z.number(),
+	width: z.number().nonnegative(),
+	height: z.number().nonnegative(),
+	clip: z.array(z.number().nonnegative()).length(4),
+})
+type Box = z.infer<typeof box>
+
+// Bound fan-out over the entire tree, including independent repeated uses of
+// the same view. A removed slot makes room for the next waiting one.
+type Slots = Set<(allowed: boolean) => void>
+const ParentSlots = createContext<Slots | undefined>(undefined)
+const maxSlots = 64
+const Child = function ({
+	target,
+	renderEmbed,
+	legacy,
+}: Pick<Props, "renderEmbed"> & {
+	target: unknown
+	legacy?: boolean
+}) {
+	const slots = useContext(ParentSlots)
+	const [allowed, allow] = useState<boolean>()
+	useLayoutEffect(() => {
+		if (!slots) return
+		slots.add(allow)
+		allow(slots.size <= maxSlots)
+		return () => {
+			slots.delete(allow)
+			Array.from(slots)[maxSlots - 1]?.(true)
+		}
+	}, [slots])
+	if (allowed === undefined) return null
+	if (!allowed) return <small>Too many open views.</small>
+	const ref = reference.safeParse(target)
+	if (!ref.success || !renderEmbed) return <p className="danger">Resource unavailable</p>
+	return renderEmbed(ref.data, legacy)
 }
 
 const maxActiveWrites = 8
 const eventSchema = z.discriminatedUnion("type", [
 	z.strictObject({ type: z.literal("height"), height: z.int().nonnegative() }),
-	z.strictObject({ type: z.literal("started") }),
+	z.strictObject({ type: z.literal("started"), composing: z.boolean() }),
+	z.strictObject({ type: z.literal("layout"), boxes: z.array(box).max(32) }),
+	z.strictObject({ type: z.literal("pick") }),
+	z.strictObject({ type: z.literal("drag"), active: z.boolean() }),
 	z.strictObject({ type: z.literal("failure"), error: z.string().min(1).max(500) }),
 	z.strictObject({ type: z.literal("write"), request: z.int().positive(), mutation: z.unknown() }),
 ])
@@ -24,6 +79,16 @@ const send = function (port: MessagePort, data: ToApplication) {
 
 const Running = function (props: Props & { stop: (reason: string) => void }) {
 	const frame = useRef<HTMLIFrameElement>(null)
+	const parentSlots = useContext(ParentSlots)
+	const [slots] = useState<Slots>(() => parentSlots ?? new Set())
+	const [boxes, setBoxes] = useState<Box[]>([])
+	const [composing, setComposing] = useState(false)
+	const [dragging, setDragging] = useState(false)
+	const [picking, setPicking] = useState(false)
+	const choose = function (ref: ViewRef | null) {
+		setPicking(false)
+		if (channel.current) send(channel.current, { type: "selection", ref })
+	}
 	// An iframe sandbox on the initial request bypasses the service worker.
 	// Its cache-only route requires CSP sandbox allow-scripts from the start.
 	// Reinstate the attribute before sending data to cover later navigations.
@@ -54,6 +119,9 @@ const Running = function (props: Props & { stop: (reason: string) => void }) {
 
 	useLayoutEffect(() => {
 		let activeWrites = 0
+		const release = function () {
+			setDragging(false)
+		}
 		const timeout = window.setTimeout(() => stop("Application did not start."), 15000)
 		const connect = function (event: MessageEvent<unknown>) {
 			if (stopped.current || channel.current) return
@@ -76,7 +144,19 @@ const Running = function (props: Props & { stop: (reason: string) => void }) {
 				const data = message.data
 				if (data.type === "started") {
 					clearTimeout(timeout)
+					setComposing(data.composing)
 					setReady(true)
+					return
+				}
+				if (data.type === "layout") {
+					setComposing(true)
+					setBoxes(data.boxes)
+					return
+				}
+				if (data.type === "drag") return setDragging(data.active)
+				if (data.type === "pick") {
+					if (latest.current.picker && navigator.userActivation.isActive) setPicking(true)
+					else send(port, { type: "selection", ref: null })
 					return
 				}
 				if (data.type === "failure") return stop(data.error)
@@ -112,8 +192,10 @@ const Running = function (props: Props & { stop: (reason: string) => void }) {
 			send(port, { type: "start", program, inputs })
 		}
 		window.addEventListener("message", connect)
+		for (const event of ["pointerup", "pointercancel", "blur"]) window.addEventListener(event, release)
 		return () => {
 			window.removeEventListener("message", connect)
+			for (const event of ["pointerup", "pointercancel", "blur"]) window.removeEventListener(event, release)
 			clearTimeout(timeout)
 			channel.current?.close()
 			channel.current = undefined
@@ -121,24 +203,49 @@ const Running = function (props: Props & { stop: (reason: string) => void }) {
 	}, [])
 
 	return (
-		<>
-			<iframe
-				ref={frame}
-				title="Generated application"
-				sandbox={cached ? undefined : "allow-scripts"}
-				referrerPolicy="no-referrer"
-				src={cached ? "/offline-isolated.html" : "/isolated.html"}
-				style={{ display: "block", border: 0, width: "100%", height }}
-				onLoad={() => {
-					if (loaded.current) stop("The application tried to navigate away.")
-					loaded.current = true
-				}}
-			/>
-			<div className="row controls">
-				{!ready && <small>Opening isolated view…</small>}
-				<button onClick={() => stop("")}>Close application</button>
+		<ParentSlots.Provider value={slots}>
+			<div className="isolated-bounds" style={{ height: props.embedded ? "100%" : height }}>
+				<iframe
+					ref={frame}
+					title="Generated application"
+					sandbox={cached ? undefined : "allow-scripts"}
+					referrerPolicy="no-referrer"
+					src={cached ? "/offline-isolated.html" : "/isolated.html"}
+					onLoad={() => {
+						if (loaded.current) stop("The application tried to navigate away.")
+						loaded.current = true
+					}}
+				/>
+				{boxes.map(({ id, x, y, width, height, target, clip }) => (
+					<div
+						className="embed-slot"
+						key={id}
+						style={{
+							left: x,
+							top: y,
+							width,
+							height,
+							pointerEvents: dragging ? "none" : undefined,
+							clipPath: "inset(" + clip.join("px ") + "px)",
+						}}
+					>
+						<Child target={target} renderEmbed={props.renderEmbed} />
+					</div>
+				))}
 			</div>
-		</>
+			{picking && props.picker?.(choose)}
+			{!props.embedded && (
+				<div className="row controls">
+					{!ready && <small>Opening isolated view…</small>}
+					<button onClick={() => stop("")}>Close application</button>
+				</div>
+			)}
+			{ready &&
+				!composing &&
+				props.legacy?.map((name) => (
+					<Child key={name} target={name} renderEmbed={props.renderEmbed} legacy />
+				))}
+		</ParentSlots.Provider>
 	)
 }
 

@@ -5,6 +5,15 @@ import type { Program } from "./applications"
 // against "self" in the same isolated guest/recipient runtime as generated apps.
 export const builtinProgram = function (resource: Resource, editable: boolean): Program {
 	const kind = latest(resource).kind
+	if (kind === "compare")
+		return {
+			html: '<div><img><img></div><input type="range" min="0" max="100">',
+			css: "body{margin:0}div{display:grid}img{grid-area:1/1;width:100%;max-height:78vh;object-fit:contain}input{width:98%;accent-color:#145e53}",
+			js: `const slider=document.querySelector("input"), images=document.querySelectorAll("img")
+			d3.subscribe("self", rows=>rows.forEach((row,i)=>images[i].src=row.values.image))
+			slider.oninput=()=>images[1].style.clipPath="inset(0 0 0 "+slider.value+"%)"
+			slider.oninput()`,
+		}
 	const list = kind === "list"
 	return {
 		html: "<main></main><p></p>",
@@ -22,7 +31,7 @@ export const builtinProgram = function (resource: Resource, editable: boolean): 
 						? `const check=document.createElement('input')
 				check.type='checkbox'
 				check.checked=v.done
-				check.disabled=${!editable}
+				check.disabled=${!editable} || (typeof d3.writable==="function" && !d3.writable("self"))
 				check.onchange=async () => {
 					check.disabled=true
 					try { await d3.update('self',row.id,row.version,{done:check.checked}) }

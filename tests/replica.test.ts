@@ -5,6 +5,8 @@ import { join } from "node:path"
 import type { AppRow, Mutation, Values } from "../src/applications"
 import { records } from "../src/bindings"
 import { change, maintain } from "../src/domain"
+import { readInputs } from "../src/grants"
+import { resolveEmbedded, viewRevision } from "../src/resource-views"
 import { RecordConflict, writeRecord } from "../src/records"
 import {
 	acknowledge,
@@ -91,7 +93,7 @@ const workspaces = function () {
 			access: "edit",
 			recipient: "Bob",
 			selected: [],
-			hours: 1,
+			hours: 168,
 			revision: "r",
 		},
 		2,
@@ -274,6 +276,57 @@ test("downgrade blocks offline delivery, keeps a readable copy and protects pend
 	expect(row().values).toEqual(task)
 })
 
+test("a received embed uses only active grants for the exact origin and view, falling back after expiry", () => {
+	const { credentials, states } = workspaces()
+	const { owner } = states()
+	const state = empty()
+	const snapshot = serveResource(owner, credentials, 3, (fn) => fn(owner), true)
+	if (snapshot.status !== "active" || !snapshot.resourceId || !snapshot.viewId)
+		throw Error("Missing upstream identity")
+	const ref = { resourceId: snapshot.resourceId, viewId: snapshot.viewId }
+	const origin = "https://owner.example"
+	const add = function (access: "read" | "edit", address = origin, viewId = ref.viewId, localId?: string) {
+		const id = crypto.randomUUID()
+		addReplica(
+			state,
+			{ id, code: credentials.code, origin: address },
+			{ ...snapshot, access, viewId, expires: Date.now() + 60_000 },
+			Date.now(),
+			localId,
+		)
+		const data = state.connections?.at(-1)?.data
+		if (!data) throw Error("Missing working copy")
+		return findReplica(state, data)
+	}
+	const parent = add("read", origin, crypto.randomUUID()).app
+	add("edit", "https://other.example")
+	expect(resolveEmbedded(state.items, parent, ref)).toBeUndefined()
+	const reader = add("read")
+	const editor = add("edit")
+	expect(resolveEmbedded(state.items, parent, ref)).toBe(editor.app)
+	editor.replica.expires = Date.now() - 1
+	expect(resolveEmbedded(state.items, parent, ref)).toBe(reader.app)
+	const path = [viewRevision(editor.app)]
+	expect(readInputs(state.items, path)[0]).toMatchObject({ writable: false, rows: [] })
+	expect(() =>
+		writeRecord(
+			state.items,
+			{
+				path,
+				write: { operation: crypto.randomUUID(), mutation: insert("No longer allowed") },
+			},
+			Date.now(),
+		),
+	).toThrow("denied")
+	maintain(state, Date.now())
+	expect(state.items.some((i) => i.id === editor.data.id)).toBeFalse()
+	expect(resolveEmbedded(state.items, parent, ref)).toBe(reader.app)
+	const replacement = add("edit", origin, ref.viewId, editor.app.id)
+	expect(resolveEmbedded(state.items, parent, ref)).toBe(replacement.app)
+	expect(() => readInputs(state.items, path)).toThrow("copy changed")
+	expect(readInputs(state.items, [viewRevision(replacement.app)])[0]?.writable).toBeTrue()
+})
+
 test("only a confirmed ending clears a replica and its views, leaving independent work across restart", () => {
 	for (const reason of ["expired", "revoked", "deleted"] as const) {
 		const { row, bob, credentials, request, local, states, restartBoth } = workspaces()
@@ -324,8 +377,11 @@ test("only a confirmed ending clears a replica and its views, leaving independen
 		expect(final.recipient.items.map((item) => item.id)).toEqual([independent.id])
 		expect(final.recipient.notices).toMatchObject([{ reason }])
 		const original = final.owner.items.find((item) => item.kind === "data")
-		if (original?.kind !== "data") throw Error("Missing original")
-		expect(records(original)[0]?.values.done).toBe(false)
+		if (reason === "deleted") expect(original).toBeUndefined()
+		else {
+			if (original?.kind !== "data") throw Error("Missing original")
+			expect(records(original)[0]?.values.done).toBe(false)
+		}
 	}
 })
 

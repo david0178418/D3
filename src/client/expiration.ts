@@ -10,7 +10,7 @@ const withoutReceived = function (w: Workspace, all: boolean): Workspace {
 			removed.add(item.id)
 	}
 	for (const item of w.items) {
-		if (item.kind === "application" && (removed.has(item.data) || (all && item.received)))
+		if (item.kind === "application" && ((item.data && removed.has(item.data)) || (all && item.received)))
 			removed.add(item.id)
 	}
 	if (!removed.size) return w

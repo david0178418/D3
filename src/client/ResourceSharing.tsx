@@ -2,6 +2,7 @@ import { useContext, useState } from "react"
 import { Link2, RefreshCw, Share2, Table2 } from "lucide-react"
 import type { AppInput, AppRow, Field, Mutation, Values } from "../applications"
 import { canEdit } from "../bindings"
+import { viewRevision } from "../resource-views"
 import type { Replica } from "../resource-protocol"
 import { latest, type Application, type Resource } from "../shared"
 import { date, type Panel } from "./api"
@@ -366,8 +367,12 @@ export const ResourceSharing = function ({ w, send, item, reload }: SharingProps
 		setDialog(undefined)
 	}
 	if (item.kind === "resource" && (item.temporary || latest(item).kind === "compare")) return null
-	if (item.kind === "application" && item.personalFor) return null
+	if (item.kind === "application" && (item.personalFor || item.temporary)) return null
 	const source = item.kind === "application" && w.items.find((i) => i.id === item.data)
+	const view = item.defaultView
+		? w.items.find((i) => i.id === item.defaultView && i.kind === "application")
+		: item
+	if (view?.kind !== "resource" && view?.kind !== "application") return null
 	const data = source && source.kind === "data" ? source : undefined
 	const replica = data?.replica
 	if (item.kind === "application" && (!data || (item.received && !replica))) return null
@@ -393,8 +398,8 @@ export const ResourceSharing = function ({ w, send, item, reload }: SharingProps
 				<Modal title={item.title} close={close}>
 					<Runtime
 						workspace={w}
-						key={item.history.length}
-						path={[{ id: item.id, version: item.history.length }]}
+						key={JSON.stringify(viewRevision(view))}
+						path={[viewRevision(view)]}
 						reload={reload}
 						render={(inputs, mutate) => {
 							const input = inputs.find((entry) => entry.name === "self")

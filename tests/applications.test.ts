@@ -48,6 +48,7 @@ const build = function (state: State, answer = output, references: Reference[] =
 	if (saved?.kind !== "application") throw Error("Missing application")
 	const data = state.items.find((i) => i.id === saved.data)
 	if (data?.kind !== "data") throw Error("Missing data")
+	if (saved.temporary) change(state, { op: "keep", id: saved.id, version: 1 }, 2, true, "", "r")
 	return { app: saved, data, task }
 }
 const pathOf = function (...apps: Application[]) {
@@ -265,7 +266,7 @@ test("overlapping edits conflict while disjoint field patches preserve both chan
 test("nested invitations cannot reveal private records or outlive revocation, expiry or reviewed code", () => {
 	const state = empty()
 	const child = build(state, { ...output, records: [{ asset: "Secret", pages: 42 }] })
-	const { app } = build(state, output, [
+	const { app, data } = build(state, output, [
 		{ name: "source1", id: child.app.id, access: "view" },
 		{ name: "source2", id: child.data.id, access: "edit" },
 	])
@@ -283,7 +284,7 @@ test("nested invitations cannot reveal private records or outlive revocation, ex
 				revision: "r",
 				permissions: [
 					{ id: child.app.id, access: "view" },
-					{ id: app.data, access: "read" },
+					{ id: data.id, access: "read" },
 				],
 			},
 			3,
@@ -359,7 +360,11 @@ test("a preferred view shares all rows without inheriting private inputs or chan
 		finishBuild(state, task, job, { ...output, title: "Board", records: [], program }, 5)
 		return task
 	}
-	expect(() => beginBuild(state, { ...request, references: [binding] }, 4)).toThrow("permissions")
+	const extra = beginBuild(state, { ...request, references: [{ ...binding, access: "read" }] }, 4)
+	expect(extra.job.sources.map((source) => [source.name, source.access])).toEqual([
+		["self", "edit"],
+		["source1", "read"],
+	])
 	const id = create().messages.at(-1)?.resource
 	const board = state.items.find((i) => i.id === id)
 	if (board?.kind !== "application") throw Error("Missing board")

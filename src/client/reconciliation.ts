@@ -1,4 +1,5 @@
 import { canEdit, sourceFields, sourceRows } from "../bindings"
+import { viewRevision } from "../resource-views"
 import { resolvePath } from "../grants"
 import type { Workspace } from "../shared"
 import type { Entry } from "./offline"
@@ -13,7 +14,9 @@ export const reviewTarget = function (w: Workspace, entry: Entry) {
 	const fields = sourceFields(source)
 	const path = r.path?.map(({ id }) => {
 		const app = w.items.find((i) => i.id === id)
-		return { id, version: app?.kind === "application" ? app.history.length : 0 }
+		if ((app?.kind === "application" || app?.kind === "resource") && !app.defaultView)
+			return viewRevision(app)
+		return { id, version: 0 }
 	})
 	let writable =
 		canEdit(source) && !(source.kind === "data" && source.replica && source.replica.expires <= Date.now())

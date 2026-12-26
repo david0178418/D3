@@ -1,6 +1,7 @@
 import { z } from "zod"
 import { fieldsSchema, mutationSchema, pathSchema } from "./applications"
-import { Denied, legacyValues, resourceSource } from "./bindings"
+import { Denied, legacyValues } from "./bindings"
+import { isDefault, isRoot, resolveView, saveResult, setHome } from "./resource-views"
 import { reopen, settle } from "./lifecycle"
 import { actionSchema, latest, sampleView, subjects, type Action, type Result, type Workspace } from "./shared"
 import { begin } from "./task-run"
@@ -40,6 +41,7 @@ export const isOwnerAction = function (action: Action) {
 			return action.request.via === "sample" || action.request.via === "reuse"
 		case "life":
 			return action.action !== "delete"
+		case "setHome":
 		case "preferView":
 		case "options":
 		case "keep":
@@ -78,7 +80,7 @@ export const ownerActionSchema = envelope
 		return creation.rows.length === legacyValues(sampleView(action.request.example)).length
 	})
 export type OwnerAction = z.infer<typeof ownerActionSchema>
-type LocalState = Pick<Workspace, "items" | "policy" | "detailed" | "presets" | "shares">
+type LocalState = Pick<Workspace, "items" | "home" | "policy" | "detailed" | "presets" | "shares">
 
 // Match only the parts of the workspace affected by the action. Content edits,
 // for example, don't invalidate a pin. Never use a transient server revision.
@@ -115,7 +117,15 @@ export const ownerActionBase = function (state: LocalState, action: Action): str
 		])
 	}
 	if (item.kind !== "resource" && item.kind !== "application") return ""
+	if (action.op === "setHome") return JSON.stringify([state.home])
 	if (action.op === "preferView") return JSON.stringify([item.preferredView])
+	// A queued private restore must never publish old code after promotion.
+	// Offline copies omit invitations, so shared defaults need online review.
+	if (action.op === "restore" && item.kind === "application" && isDefault(state.items, item)) {
+		const root = item.personalFor ?? item.id
+		const shared = state.shares.some((share) => share.mode === "resource" && share.item === root)
+		if (shared || item.personalFor) return JSON.stringify([item.history.length, root, shared])
+	}
 	return JSON.stringify([
 		item.history.length,
 		item.kind === "resource" && item.choiceVersion,
@@ -144,9 +154,10 @@ export const projectOwnerAction = function (state: LocalState, request: OwnerAct
 	const item = state.items.find((i) => i.id === action.id)
 	if (!item) throw new Denied("This item is unavailable.")
 	if (action.op === "life") {
-		if (item.kind === "resource" && item.temporary) throw new Denied("Keep the reply first.")
+		if (isRoot(item) && item.temporary) throw new Denied("Save to Resources first.")
 		switch (action.action) {
 			case "pin":
+				if (item.kind !== "task") throw new Denied("Use Add resource in a dashboard to keep this view there.")
 				item.life.pinned = !item.life.pinned
 				break
 			case "reopen":
@@ -168,12 +179,17 @@ export const projectOwnerAction = function (state: LocalState, request: OwnerAct
 		}
 		return {}
 	}
-	if (action.op === "preferView" && (item.kind === "application" || item.kind === "resource")) {
-		const source = resourceSource(state.items, item.id)
-		const view = state.items.find((i) => i.id === action.view)
+	if (action.op === "keep") {
+		saveResult(state.items, item.id, action.version)
+		return {}
+	}
+	if (action.op === "setHome") {
+		setHome(state, item.id, action.view)
+		return {}
+	}
+	if (action.op === "preferView" && isRoot(item)) {
 		if (
-			action.view &&
-			(view?.kind !== "application" || view.personalFor !== item.id || view.data !== source.id)
+			!resolveView(state.items, { resourceId: item.id, viewId: action.view ?? item.defaultView ?? item.id })
 		)
 			throw new Denied("Choose a view of this resource.")
 		item.preferredView = action.view
@@ -195,9 +211,6 @@ export const projectOwnerAction = function (state: LocalState, request: OwnerAct
 	if (item.kind !== "resource" || !("version" in action) || item.history.length !== action.version)
 		throw new Denied("The resource changed. Review the latest version.")
 	switch (action.op) {
-		case "keep":
-			item.temporary = false
-			break
 		case "edit":
 		case "choose":
 			mutate(state, item, action, now)

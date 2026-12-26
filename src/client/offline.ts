@@ -3,6 +3,7 @@ import { z } from "zod"
 import { reviewTarget } from "./reconciliation"
 import { matches, type Values, rowSchema, type Mutation, type ViewPath } from "../applications"
 import { canEdit, sourceFields, sourceRows } from "../bindings"
+import { saveReferences } from "../resource-views"
 import { resolvePath } from "../grants"
 import { latest, viewSchema, workspaceSchema, type Workspace, type Action, type Result } from "../shared"
 import {
@@ -146,6 +147,7 @@ const apply = function (w: Workspace, e: Entry): Result {
 		item.rowHistory?.push(after.map(({ id, version }) => ({ id, version })))
 	}
 	item.updated = e.time
+	if (item.kind === "data") saveReferences(w.items)
 	return {}
 }
 export const project = function (copy: Copy, online?: Workspace) {

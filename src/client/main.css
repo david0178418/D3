@@ -918,3 +918,62 @@ main:has(.with-side) {
 		flex: 1 0 auto;
 	}
 }
+
+/* Embedded programs are sibling frames, clipped to their enclosing view. */
+.isolated-bounds {
+	position: relative;
+	isolation: isolate;
+	overflow: clip;
+	min-height: 0;
+}
+.isolated-bounds > iframe {
+	display: block;
+	width: 100%;
+	height: 100%;
+	border: 0;
+}
+.embed-slot {
+	position: absolute;
+	overflow: clip;
+	background: white;
+}
+.embed-view {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	overflow: auto;
+}
+.embed-view > .isolated-bounds {
+	flex: 1 1 auto;
+}
+.embed-title {
+	display: block;
+	flex-shrink: 0;
+	height: 28px;
+	font-size: 14px;
+	line-height: 24px;
+	font-weight: 650;
+	color: var(--teal);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.view-choices {
+	max-height: 54dvh;
+	overflow: auto;
+}
+.view-choices button + button {
+	border-top: 1px solid var(--line);
+}
+main.wide {
+	width: min(100%, 1260px);
+}
+.wide > .page > .composer {
+	width: min(100%, 780px);
+	align-self: center;
+}
+@media (max-width: 650px) {
+	main.wide > .page > .card {
+		padding: 10px;
+	}
+}

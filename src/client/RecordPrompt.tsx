@@ -267,7 +267,11 @@ const PromptDialog = function ({ item, w, reload, close }: Props & { close: () =
 export const RecordPrompt = function (props: Props) {
 	const [open, setOpen] = useState(false)
 	const { item } = props
-	if (item.kind === "resource" ? item.temporary || latest(item).kind === "compare" : item.personalFor)
+	if (
+		item.kind === "resource"
+			? item.temporary || latest(item).kind === "compare"
+			: item.personalFor || item.temporary || !item.data
+	)
 		return null
 	return (
 		<>

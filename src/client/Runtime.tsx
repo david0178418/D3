@@ -1,19 +1,22 @@
-import { useEffect, useRef, useState, type ReactNode } from "react"
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react"
 import { flushSync } from "react-dom"
 import type { AppInput, AppRow, Mutation, Program, ViewPath } from "../applications"
 import { AuthError, call, RecordConflict, RequestDenied } from "./api"
 import { readInputs } from "../grants"
-import type { Workspace } from "../shared"
+import type { Item, Workspace } from "../shared"
+import type { ViewRef } from "../resource-views"
 import { enqueueMutation, hasCopy, isLocal } from "./offline"
 import { pruneExpired } from "./expiration"
-import { Isolated } from "./Isolated"
+import { Isolated, type EmbedOptions } from "./Isolated"
+import { childFrame, ResourcePicker } from "./Composition"
 import { inputsSchema, subscribe, type Invitation } from "./subscriptions"
 
-type FrameProps = {
+type FrameProps = EmbedOptions & {
 	workspace?: Workspace
 	path: ViewPath
 	guest?: Invitation
 	preview?: boolean
+	previewItems?: Item[]
 	onClosed?: (closed: boolean) => void
 	reload?: () => Promise<void>
 } & (
@@ -25,6 +28,60 @@ type Decision = {
 	latest?: AppRow
 	conflict: boolean
 	resolve: (retry: boolean) => void
+}
+
+const Ancestors = createContext<string[]>([])
+const Content = function ({
+	frame,
+	inputs,
+	mutate,
+	onClosed = frame.onClosed,
+}: {
+	frame: FrameProps
+	inputs: AppInput[]
+	mutate: (mutation: Mutation) => Promise<void>
+	onClosed?: (closed: boolean) => void
+}) {
+	const chain = useContext(Ancestors)
+	if ("render" in frame) return frame.render(inputs, mutate)
+	const { program, embedded, renderEmbed, legacy, workspace, path, preview, previewItems, reload } = frame
+	const props = { inputs, mutate, onClosed, program, embedded, renderEmbed, legacy, picker: frame.picker }
+	const parent = workspace?.items.find((item) => item.id === path.at(-1)?.id)
+	if (!workspace || frame.guest || parent?.kind !== "application") return <Isolated {...props} />
+
+	const context = { parent, items: workspace.items }
+	const embed = function (target: ViewRef | string, stacked = false) {
+		const child = childFrame(context, path, target, stacked)
+		if (!child) return <p className="danger">Resource unavailable</p>
+		return (
+			<section className={stacked ? "nested-app stack" : "embed-view"}>
+				<small className="embed-title" title={child.title}>
+					{child.title}
+				</small>
+				{child.offline && <small className="danger">Connection error · using local copy</small>}
+				<Runtime
+					key={child.key}
+					workspace={workspace}
+					path={child.path}
+					preview={preview}
+					previewItems={previewItems}
+					program={child.program}
+					reload={reload}
+					embedded={!stacked}
+				/>
+			</section>
+		)
+	}
+	return (
+		<Isolated
+			{...props}
+			picker={
+				preview ? undefined : (choose) => <ResourcePicker {...context} ancestors={chain} choose={choose} />
+			}
+			legacy={parent.bindings.filter((b) => b.access === "view").map((b) => b.name)}
+			renderEmbed={embed}
+		/>
+	)
 }
 
 // Project every local view from the same workspace transaction. A live
@@ -60,9 +117,12 @@ const LocalRuntime = function (props: FrameProps & { workspace: Workspace }) {
 	}
 	return (
 		<>
-			{"render" in props ? props.render(inputs, mutate) : (
-				<Isolated program={props.program} inputs={inputs} mutate={mutate} onClosed={props.onClosed} />
-			)}
+			<Content
+				key={JSON.stringify(inputs.map((input) => [input.name, input.writable]))}
+				frame={props}
+				inputs={inputs}
+				mutate={mutate}
+			/>
 			{failure && <p className="danger">{failure}</p>}
 		</>
 	)
@@ -70,10 +130,22 @@ const LocalRuntime = function (props: FrameProps & { workspace: Workspace }) {
 
 export const Runtime = function (props: FrameProps) {
 	const { workspace } = props
-	if (!props.guest && workspace && !workspace.desktop && hasCopy(workspace) &&
-		(isLocal(workspace) || navigator.serviceWorker?.controller))
-		return <LocalRuntime {...props} workspace={workspace} />
-	return <ConnectedRuntime {...props} />
+	const chain = useContext(Ancestors)
+	const id = props.path.at(-1)?.id
+	if (!id || chain.includes(id) || chain.length >= 6)
+		return <p className="danger">Resource unavailable · circular or too deeply nested</p>
+	// A proposed revision can include bindings that are not live yet.
+	// Project them locally and retain read-only mode through every embed.
+	const owner = !props.guest && workspace
+	const local =
+		owner && !owner.desktop && hasCopy(owner) && (isLocal(owner) || navigator.serviceWorker?.controller)
+	const projection =
+		owner && props.preview && props.previewItems ? { ...owner, items: props.previewItems } : local && owner
+	return (
+		<Ancestors.Provider value={[...chain, id]}>
+			{projection ? <LocalRuntime {...props} workspace={projection} /> : <ConnectedRuntime {...props} />}
+		</Ancestors.Provider>
+	)
 }
 
 const ConnectedRuntime = function (props: FrameProps) {
@@ -189,8 +261,10 @@ const ConnectedRuntime = function (props: FrameProps) {
 		setClosed(value)
 		props.onClosed?.(value)
 	}
-	if (error) return <p className="danger">{error}</p>
-	const connection = offline && <p className="danger">Desktop unreachable · reconnecting…</p>
+	if (error) return <p className="danger">{props.embedded ? "Resource unavailable" : error}</p>
+	const connection = offline && (
+		<p className="danger">{props.embedded ? "Connection error" : "Desktop unreachable"} · reconnecting…</p>
+	)
 	if (!inputs) return connection || <small>Opening application…</small>
 	return (
 		<>
@@ -203,12 +277,14 @@ const ConnectedRuntime = function (props: FrameProps) {
 						</p>
 					),
 			)}
-			{"render" in props ? (
-				props.render(inputs, mutate)
-			) : (
-				<Isolated program={props.program} inputs={inputs} mutate={mutate} onClosed={changeClosed} />
-			)}
-			{status && <small>{status}</small>}
+			<Content
+				key={JSON.stringify(inputs.map((input) => [input.name, input.writable, !!input.error]))}
+				frame={props}
+				inputs={inputs}
+				mutate={mutate}
+				onClosed={changeClosed}
+			/>
+			{status && !(props.embedded && status === "Saved") && <small>{status}</small>}
 			{decision && (
 				<section className="card stack">
 					<strong>{decision.conflict ? "Conflict · this record changed" : "Save not confirmed"}</strong>

@@ -39,7 +39,7 @@ export const finish = function (
 	task: Task,
 	output: { title: string; view: View; reply: string },
 	now: number,
-	temporary = false,
+	temporary = true,
 	creation?: Creation,
 ) {
 	const result = resource(output.title, output.view, now)
@@ -59,7 +59,7 @@ export const finish = function (
 	state.items.push(result)
 	if (task.messages.length === 1) task.title = output.title
 	task.messages.push({ role: "assistant", text: output.reply, resource: result.id })
-	task.activity.push("Saved " + output.view.kind + " · version 1")
+	task.activity.push((temporary ? "Created " : "Saved ") + output.view.kind + " · version 1")
 	task.updated = now
 	task.status = "finished"
 }
@@ -124,7 +124,7 @@ export const begin = function (
 				id: open,
 				prompt,
 				history,
-				temporary: request.temporary,
+				temporary: request.temporary ?? true,
 				model: request.model,
 				images,
 				source: input,
@@ -143,7 +143,7 @@ export const begin = function (
 					reply: "Compare the new pair. The original is unchanged.",
 				},
 				now,
-				false,
+				true,
 				creation,
 			)
 		} else {
@@ -175,7 +175,7 @@ export const begin = function (
 				}[request.example],
 			},
 			now,
-			false,
+			true,
 			creation,
 		)
 	}
