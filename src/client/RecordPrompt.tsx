@@ -1,7 +1,7 @@
 import { submitModel, useModelPause } from "./connection"
 import { useEffect, useRef, useState } from "react"
 import { createPortal } from "react-dom"
-import { Bot, Plug, ShieldCheck } from "lucide-react"
+import { Bot, ShieldCheck } from "lucide-react"
 import { z } from "zod"
 import { canEdit, resourceSource } from "../bindings"
 import { promptRequest, promptResult, recordInput, type Selection } from "../record-selection"
@@ -9,7 +9,6 @@ import { latest, type Application, type Resource, type Workspace } from "../shar
 import { call, RequestDenied } from "./api"
 import { Modal } from "./Compose"
 import { itemNoun } from "./item-labels"
-import { ConnectAI } from "./Providers"
 import { ProviderDetails, useAI, type AIProvider } from "./RemoteAI"
 
 type Props = { item: Application | Resource; w: Workspace; reload: () => Promise<void> }
@@ -66,9 +65,7 @@ const Changes = function ({ selection, input }: { selection: Selection; input: R
 const PromptDialog = function ({ item, w, reload, close }: Props & { close: () => void }) {
 	const pause = useModelPause()
 	const [prompt, setPrompt] = useState("")
-	const [setup, setSetup] = useState(false)
-	const { picker, model, provider, available, supported } = useAI(w, undefined, undefined, () => setSetup(true))
-	const canConnect = !pause && supported && !!w.desktopId
+	const { picker, settings, connection, model, provider, available, canConnect } = useAI(w, reload)
 	const [edit, setEdit] = useState(false)
 	const [review, setReview] = useState<Review>()
 	const [answer, setAnswer] = useState<z.infer<typeof promptResult>>()
@@ -195,14 +192,10 @@ const PromptDialog = function ({ item, w, reload, close }: Props & { close: () =
 							</button>
 						</div>
 					)}
-					{canConnect && (!available || setup) && (
-						<button className={setup ? "" : "primary"} onClick={() => setSetup(!setup)}>
-							<Plug /> {setup ? "Close setup" : "Connect AI"}
-						</button>
-					)}
-					{canConnect && setup && <ConnectAI w={w} reload={reload} />}
+					{!pause && settings}
+					{!pause && connection}
 					{!pause && !canConnect && <small>Update the connected desktop to choose an AI provider.</small>}
-					{canConnect && !available && !setup && (
+					{!pause && canConnect && !available && (
 						<small>
 							Questions and suggested changes use AI.
 							{writable && " You can edit by hand without it."}

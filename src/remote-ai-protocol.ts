@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { modelMenu, providerModels } from "./providers"
 
 export const aiTarget = z.strictObject({
 	desktopId: z.uuid(),
@@ -7,18 +8,15 @@ export const aiTarget = z.strictObject({
 })
 export type AITarget = z.infer<typeof aiTarget>
 
-// Advertise only the selected plan model and billing label. Login links,
+// Advertise only the selected models, effort and billing labels. Login links,
 // API keys, device codes and provider configuration stay on their desktop.
 export const aiCatalog = z.object({
 	desktopId: z.uuid(),
 	models: z.array(aiTarget.shape.model),
 	providerSession: z.uuid(),
 	sandbox: z.string(),
-	chatgpt: z.object({
-		account: z.string().optional(),
-		selected: z.string().optional(),
-		models: z.array(z.object({ slug: z.string(), name: z.string() })),
-	}),
+	providerModels: providerModels.optional(),
+	chatgpt: modelMenu.extend({ account: z.string().optional() }),
 	claudeBilling: z.string().optional(),
 })
 export type AICatalog = z.infer<typeof aiCatalog>

@@ -1,5 +1,41 @@
 import { expect, test } from "bun:test"
+import { planModels, restorePlan, updatePlan } from "../src/chatgpt-models"
 import { PlanLimit, readReply } from "../src/chatgpt-responses"
+import { modelSelection, visibleMenu } from "../src/providers"
+
+test("plan defaults respect account visibility and advertised effort, including on older caches", () => {
+	const models = planModels([
+		{ slug: "gpt-6.2-sol", display_name: "Sol", visibility: "hide" },
+		{ slug: "other", display_name: "Other", visibility: "list" },
+		{ slug: "limited", display_name: "Limited", visibility: "list",
+			supported_reasoning_levels: [{ effort: "low" }, { effort: "medium" }] },
+	])
+	const initial = updatePlan({ clientId: "personal", models: [] }, models)
+	expect(initial.selected).toBe("limited")
+	expect(initial.effort).toBe("medium")
+	expect(modelSelection(models, "limited", "high")).toBeUndefined()
+	expect(modelSelection(models, "gpt-6.2-sol")).toBeUndefined()
+	expect(modelSelection(models, "other")?.effort).toBeUndefined()
+	const legacy = [{ slug: "gpt-6.3-astra", name: "Astra" }, { slug: "gpt-6.2-sol", name: "Sol" }]
+	const plan = restorePlan({ clientId: "work", models: legacy })
+	expect(plan.selected).toBe("gpt-6.2-sol")
+	expect(plan.effort).toBe("medium")
+	expect(visibleMenu(plan, false).models).toEqual(legacy.slice(1))
+})
+
+test("a catalog refresh cannot resume a paused plan or replace a reviewed model or effort", () => {
+	const models = planModels([
+		{ slug: "gpt-6.2-sol", display_name: "Sol", visibility: "list" },
+		{ slug: "gpt-6-luna", display_name: "Luna", visibility: "list" },
+	])
+	const saved = { clientId: "work", models, selected: "gpt-6-luna", effort: "high" } as const
+	expect(updatePlan(saved, models)).toMatchObject({ selected: "gpt-6-luna", effort: "high" })
+	expect(updatePlan({ ...saved, paused: true }, models).selected).toBeUndefined()
+	const removed = updatePlan(saved, models.slice(0, 1))
+	expect(removed.selected).toBeUndefined()
+	expect(restorePlan(updatePlan(removed, models)).selected).toBeUndefined()
+	expect(updatePlan(saved, models.map(model => ({ ...model, efforts: ["low"] }))).selected).toBeUndefined()
+})
 
 const stream = function (...events: object[]) {
 	const body = events.map((item) => "data: " + JSON.stringify(item) + "\n\n").join("")

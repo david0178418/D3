@@ -237,73 +237,81 @@
 	display: block;
 	margin-top: 8px;
 }
-.draft-notice {
-	display: flex;
+.model-picker {
+	gap: 6px 16px;
+	font-size: 13px;
+	color: var(--muted);
+}
+.model-picker label {
+	display: inline-flex;
 	align-items: center;
-	gap: 13px;
-	padding: 14px 17px;
-	background: #eff5f1;
-	color: #296252;
-	border: 1px solid #d7e8dc;
-	border-radius: 12px;
+	min-width: 0;
+	max-width: 100%;
+	gap: 3px;
 }
-.draft-notice svg,
-.provider-icon svg {
-	width: 20px;
-	height: 20px;
+.model-picker select {
+	color: var(--teal);
+	font-weight: 600;
+	border: 0;
+	background: transparent;
+	padding: 4px 3px;
+	cursor: pointer;
 }
-.compose-block > small,
-.connect-ai small {
-	font-size: 14px;
+.model-picker select:hover {
+	background: var(--soft);
+}
+.compose-block > .model-picker + .provider-details {
+	margin-top: -8px;
+}
+.provider-details {
+	gap: 3px 12px;
 }
 .connect-ai {
-	padding: 20px 24px;
+	display: grid;
+	gap: 9px;
 }
-.connect-ai,
-.connect-ai details {
+.sign-ins {
+	gap: 8px;
+}
+.sign-ins b {
+	margin-right: 4px;
+	font-size: 14px;
+}
+.sign-ins button {
+	padding: 7px 13px;
+}
+.sign-ins .chosen {
+	background: var(--soft);
+	color: var(--teal);
+	border-color: #96cabb;
+}
+.sign-ins .plain {
+	color: var(--muted);
+	font-size: 13px;
+	padding-inline: 4px;
+	gap: 3px;
+}
+.setup-panel {
 	scroll-margin-block: 16px;
 }
-.compose-block:has(.connect-ai) + .example-block {
+.local-provider {
+	gap: 7px;
+}
+.side-footer:has(.setup-panel) {
+	overflow-y: auto;
+	max-height: 70dvh;
+}
+.side-footer:has(.setup-panel) > * {
+	flex-shrink: 0;
+}
+.compose-block:has(.setup-panel) + .example-block {
 	display: none;
 }
-.connect-ai > small {
-	display: block;
-	margin: 4px 0 14px;
+.advanced-providers > .stack {
+	margin-top: 16px;
 }
-.connect-ai > details {
-	border-top: 1px solid #e2eae4;
-}
-.connect-ai summary {
-	display: flex;
-	align-items: center;
-	gap: 14px;
-	color: inherit;
-	font-size: 16px;
+.advanced-providers summary {
 	cursor: pointer;
-	padding: 14px 0;
-}
-.connect-ai summary small {
-	display: block;
-}
-.connect-ai details[open] summary > svg {
-	transform: rotate(90deg);
-}
-.provider-icon {
-	background: #e3f0e8;
-	color: var(--teal);
-	padding: 11px;
-	border-radius: 12px;
-	display: flex;
-}
-.provider-icon.online {
-	background: #eaeaf6;
-	color: #525695;
-}
-.connect-ai details > div {
-	padding-bottom: 15px;
-}
-.connect-ai .draft-notice {
-	margin-top: 14px;
 }
 .connect-ai select,
 .app-inputs select {
@@ -363,10 +371,10 @@
 	.draft-actions .attach { font-size: 13px; gap: 5px; }
 	.draft-actions .model { order: -1; flex-basis: 100%; max-width: 100%; }
 	.compose-block > small, .connect-ai small { font-size: 13px; }
-	.connect-ai { padding: 14px; }
-	.connect-ai summary { gap: 9px; font-size: 14px; }
-	.draft-notice { padding: 11px; gap: 9px; font-size: 13px; }
-	.provider-icon { padding: 8px; }
+	.sign-ins b { flex-basis: 100%; }
+	.sign-ins button { padding: 6px 9px; font-size: 13px; }
+	.sign-ins .plain { padding-inline: 0; }
+	.setup-panel { padding: 14px; }
 }
 @media (max-width: 360px) {
 	.example-block > .row small { font-size: 11px; }

@@ -6,7 +6,7 @@ import {
 	replicaSchema,
 	viewRefSchema,
 } from "./resource-protocol"
-import { clouds, isCloud } from "./providers"
+import { clouds, isCloud, modelMenu, providerModels } from "./providers"
 import { z } from "zod"
 import {
 	appFieldsSchema,
@@ -438,12 +438,11 @@ export const workspaceSchema = stateSchema
 		desktop: z.boolean(),
 		background: z.boolean().optional(),
 		models: z.array(z.string()),
-		chatgpt: z.object({
+		providerModels: providerModels.optional(),
+		chatgpt: modelMenu.extend({
 			account: z.string().optional(),
 			paused: z.boolean().optional(),
 			registrations: z.array(z.object({ clientId: z.string(), label: z.string() })),
-			models: z.array(z.object({ slug: z.string(), name: z.string() })),
-			selected: z.string().optional(),
 		}),
 		claudeBilling: z.string().optional(),
 		claudeProfile: z.boolean().optional(),

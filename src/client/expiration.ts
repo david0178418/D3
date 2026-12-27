@@ -41,6 +41,7 @@ export const privateCopy = function (workspace: Workspace): Workspace {
 		deviceCode: undefined,
 		providerSession: "00000000-0000-0000-0000-000000000000",
 		chatgpt: { registrations: [], models: [] },
+		providerModels: undefined,
 		claudeBilling: undefined,
 		claudeProfile: undefined,
 		items: w.items.map((item) => {

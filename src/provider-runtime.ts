@@ -7,6 +7,7 @@ import { join } from "node:path"
 import { claudeStatus, claudeLogin, claudeLogout, claudeInfer } from "./claude"
 import { grokConnected, grokInfer, grokLogin, grokLogout } from "./grok"
 import { providerHome, runCLI, type OnDeviceCode } from "./provider-cli"
+import { choiceFor, forgetChoice } from "./provider-models"
 import { clouds, type Cloud } from "./providers"
 
 const credentialStore = ["-c", 'cli_auth_credentials_store="file"']
@@ -48,6 +49,7 @@ export const logout = async function (provider: Cloud) {
 		}
 		await clearProfile()
 	} finally {
+		if (provider !== "ChatGPT") forgetChoice(provider)
 		changing.delete(provider)
 	}
 }
@@ -97,8 +99,10 @@ export const login = async function (
 }
 
 const codexArgs = function (system: string) {
+	const { selected, effort } = choiceFor("Codex")
 	return [
 		"exec", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules",
+		"--model", selected, "--effort", effort ?? "medium",
 		"--web-search", "disabled", "--no-subagents",
 		"-c", 'default_permissions="d3"',
 		"-c", 'permissions.d3.filesystem={":root"="none",":project_roots"="read"}',

@@ -3,24 +3,19 @@ import { join } from "node:path"
 import { z } from "zod"
 import { accessToken, account, activeClientId, ChatGPTAuthError, registrations, signIn } from "./chatgpt-auth"
 import { ChatGPTError, PlanLimit, readReply, request } from "./chatgpt-responses"
+import { planCatalog, planModels, restorePlan, updatePlan } from "./chatgpt-models"
 import { providerHome } from "./provider-cli"
+import { modelSelection, visibleMenu, type Effort } from "./providers"
 
 const cache = join(providerHome("ChatGPT"), "models.json")
-const slug = z.string().min(1).max(200)
-const catalog = z.object({
-	clientId: z.string(),
-	models: z.array(z.object({ slug, name: z.string().min(1) })),
-	selected: slug.optional(),
-	paused: z.boolean().optional(),
-})
-type Catalog = z.infer<typeof catalog>
+type Catalog = z.infer<typeof planCatalog>
 
 // No network on launch. A saved choice is valid only for this registration.
 // Never substitute a new model when a previously chosen one disappears.
 const restore = function () {
 	try {
-		const saved = catalog.parse(JSON.parse(readFileSync(cache, "utf8")))
-		if (saved.clientId === activeClientId()) return saved
+		const saved = planCatalog.parse(JSON.parse(readFileSync(cache, "utf8")))
+		if (saved.clientId === activeClientId()) return restorePlan(saved)
 	} catch {
 		// Missing or unreadable cache. The desktop can request a fresh catalog.
 	}
@@ -34,14 +29,12 @@ export const clearModels = function () {
 	current = undefined
 }
 export const chatgptStatus = function (desktop: boolean) {
-	const list = current?.clientId === activeClientId() ? current?.models ?? [] : []
-	const selected = current?.paused ? undefined : list.find((model) => model.slug === current?.selected)
+	const plan = current?.clientId === activeClientId() ? current : undefined
 	return {
 		account: account(),
 		registrations: desktop ? registrations() : [],
-		models: desktop ? list : selected ? [selected] : [],
-		selected: selected?.slug,
-		paused: current?.paused,
+		...visibleMenu(plan ?? { models: [] }, desktop),
+		paused: plan?.paused,
 	}
 }
 export const connectChatGPT = async function (clientId: string | undefined, signal: AbortSignal, onLink: (url: string) => void) {
@@ -60,26 +53,22 @@ export const connectChatGPT = async function (clientId: string | undefined, sign
 }
 
 const listing = z.object({ models: z.array(z.unknown()) })
-const visible = z.object({ slug, display_name: z.string().min(1), visibility: z.literal("list") })
 export const refreshModels = async function (signal: AbortSignal) {
 	const clientId = activeClientId()
 	if (!clientId) throw new ChatGPTError("Connect ChatGPT on the desktop first.")
 	const lifetime = AbortSignal.any([signal, AbortSignal.timeout(30_000)])
 	const response = await request(await accessToken(lifetime), lifetime).catch(pauseOnLimit)
-	const models = listing.parse(await response.json()).models.flatMap((entry) => {
-		const item = visible.safeParse(entry)
-		return item.success ? [{ slug: item.data.slug, name: item.data.display_name }] : []
-	})
+	const models = planModels(listing.parse(await response.json()).models)
 	lifetime.throwIfAborted()
 	if (clientId !== activeClientId()) throw new ChatGPTError("ChatGPT account changed.")
-	const selected = current?.clientId === clientId ? current.selected : undefined
-	save({ clientId, models, paused: current?.paused, selected: models.some((m) => m.slug === selected) ? selected : undefined })
+	save(updatePlan(current?.clientId === clientId ? current : { clientId, models: [] }, models))
 	if (!models.length) throw new ChatGPTError("No eligible models for this ChatGPT account or workspace.")
 }
-export const selectModel = function (model: string) {
-	if (!current || current.clientId !== activeClientId() || !current.models.some((m) => m.slug === model))
+export const selectModel = function (model: string, effort?: Effort) {
+	const choice = current && modelSelection(current.models, model, effort)
+	if (!current || current.clientId !== activeClientId() || !choice)
 		throw new ChatGPTError("Refresh models and choose an available ChatGPT model.")
-	save({ ...current, selected: model, paused: false })
+	save({ ...current, ...choice, paused: false, needsSelection: false })
 }
 
 let notifyPause: (() => void) | undefined
@@ -89,7 +78,7 @@ export const onPlanLimit = function (notify: () => void) {
 
 const pauseOnLimit = function (error: unknown): never {
 	if (error instanceof PlanLimit && current) {
-		current = { ...current, selected: undefined, paused: true }
+		current = { ...current, selected: undefined, effort: undefined, paused: true }
 		notifyPause?.()
 		save(current)
 	}
@@ -97,12 +86,13 @@ const pauseOnLimit = function (error: unknown): never {
 }
 
 export const chatgptInfer = async function (instructions: string, content: string, signal: AbortSignal) {
-	const model = chatgptStatus(false).selected
+	const { selected: model, effort } = chatgptStatus(false)
 	if (!model) throw new ChatGPTError("Choose a ChatGPT model on the desktop first.")
 	const token = await accessToken(signal)
 	try {
 		const response = await request(token, signal, {
 			model, instructions, store: false, stream: true,
+			reasoning: effort && { effort },
 			input: [{ role: "user", content }],
 		})
 		return await readReply(response, signal)

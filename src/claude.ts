@@ -3,6 +3,7 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { z } from "zod"
 import { providerHome, runCLI } from "./provider-cli"
+import { choiceFor } from "./provider-models"
 
 const home = providerHome("Claude")
 const connection = join(home, "connection.json")
@@ -97,11 +98,13 @@ export const claudeLogout = async function () {
 }
 
 export const claudeInfer = async function (instructions: string, content: string, signal: AbortSignal) {
+	const { selected, effort } = choiceFor("Claude")
 	const account = await readProfile()
 	if (account.method !== connected) throw Error("Claude connection changed.")
 	const apiKey = await verify(account, signal)
 	return runCLI("Claude", [
-		"-p", "--safe-mode", "--strict-mcp-config", "--no-session-persistence",
+		"-p", "--model", selected, "--effort", effort ?? "medium",
+		"--safe-mode", "--strict-mcp-config", "--no-session-persistence",
 		"--disable-slash-commands", "--tools", "", "--system-prompt", instructions,
 	], signal, { input: content, apiKey })
 }
