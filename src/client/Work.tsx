@@ -1,3 +1,4 @@
+import { conversationApp } from "../conversation"
 import { deletionSet, isRoot } from "../resource-views"
 import { discard, prepare } from "./PreparedActions"
 import { ContentEditor } from "./ContentEditor"
@@ -223,7 +224,21 @@ export const Work = function ({
 	const { w, busy, open, send } = props
 	const task = item.kind === "task" ? item : undefined
 	const side = useSideChats(task, chatRequest)
-	const [draft, setDraft] = useState("")
+	const [conversation, setConversation] = useState("")
+	const [proposal, setProposal] = useState<{ index: number; text: string; active: boolean }>()
+	const suggestion = task?.messages.findLast((message) => message.role === "assistant")?.appSuggestion
+	const original = suggestion && task?.messages[suggestion.requestIndex]
+	const pending = original?.role === "you" ? suggestion : undefined
+	const saved = proposal && proposal.index === pending?.requestIndex ? proposal : undefined
+	const preparing = !!saved?.active
+	const draft = preparing ? saved.text : conversation
+	const setDraft = function (text: string) {
+		if (preparing) setProposal({ ...saved, text })
+		else setConversation(text)
+	}
+	const prepareApp = function (active: boolean) {
+		if (pending && original) setProposal({ index: pending.requestIndex, text: saved?.text ?? original.text, active })
+	}
 	const editor = useRef<HTMLTextAreaElement>(null)
 	const add = function (text: string) {
 		const next = draft ? draft + "\n\n" + text : text
@@ -536,8 +551,8 @@ export const Work = function ({
 							{...props}
 							task={item}
 							source={source}
-							app={app}
-							draft={{ text: draft, change: setDraft, editor, side: side.start }}
+							app={conversationApp(w.items, item)}
+							draft={{ text: draft, change: setDraft, editor, side: side.start, suggestion: pending, preparing, prepare: prepareApp }}
 						/>
 					)}
 					{dialog === "share" && (

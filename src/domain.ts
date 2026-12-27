@@ -90,6 +90,8 @@ export type Job =
 			prompt: string
 			history?: History
 			temporary?: boolean
+			requestIndex: number
+			revisionTarget?: string
 			images?: [string, string]
 			source?: View
 	  }

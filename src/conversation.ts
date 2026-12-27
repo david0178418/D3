@@ -1,5 +1,5 @@
 import { Denied } from "./bindings"
-import type { Task } from "./shared"
+import type { Item, Task } from "./shared"
 
 export type MessageText = Pick<Task["messages"][number], "role" | "text">
 export type History = { messages: MessageText[]; omitted: number }
@@ -26,4 +26,13 @@ export const reviewedHistory = function (task: Task, through: number | undefined
 		throw new Denied("The conversation changed. Review the messages again.")
 	if (through === 0) return
 	return recentMessages(task.messages, 20_000)
+}
+
+// A conversational answer can follow an app without replacing the revision target.
+export const conversationApp = function (items: readonly Item[], task: Task) {
+	const apps = new Map(items.flatMap((item) =>
+		item.kind === "application" && !item.received && !item.defaultView ? [[item.id, item] as const] : [],
+	))
+	const id = task.messages.findLast((m) => m.resource && apps.has(m.resource))?.resource ?? task.source
+	return id ? apps.get(id) : undefined
 }
