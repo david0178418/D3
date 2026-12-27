@@ -135,7 +135,7 @@ export const begin = function (
 		}
 		task.model = request.model
 		task.status = "working"
-		task.activity.push("Approved · request to " + destination(request.model))
+		task.activity.push("Request to " + destination(request.model))
 		return {
 			open,
 			job: {

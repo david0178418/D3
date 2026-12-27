@@ -110,8 +110,7 @@ export const useNewDraft = function (w?: Workspace) {
 		chooseDestination: (destination: string) => change({ destination }),
 		setImages: (images?: [string, string]) => change({ images, loading: undefined, error: undefined }),
 		attach,
-		// The owner may have left the approval screen and started a new
-		// draft before the desktop acknowledged the submitted one.
+		// The owner may have started a new draft before the desktop acknowledged the submitted one.
 		clearSubmitted: () => setDraft(current => current === draft ? { scope, text: "" } : current),
 	}
 }
@@ -162,28 +161,11 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 		picker, settings, connection, destination, model: selected, provider, available, canConnect, error: hostError, unavailable,
 	} = useAI(w, reload, task?.model ?? task?.grant, task?.executionHost ?? task?.grantHost, newDraft)
 	const setPrompt = draft?.change ?? ((text: string) => content.change(text, destination))
-	const [approve, setApprove] = useState<string>()
 	const [saveResult, setSaveResult] = useState(false)
-	const [remember, setRemember] = useState(false)
 	const online = isCloud(selected)
-	const rememberable = !online && !!provider && !provider.remote
-	const remembered = rememberable && !appMode && task?.grantHost === w.desktopId && task?.grant === selected
-	const allowed = remembered && task?.grantIncludesHistory
 	const historyThrough = task?.messages.length ?? 0
 	const history = task && reviewedHistory(task, historyThrough)
 	const input = source ? latest(source) : undefined
-	const scope = JSON.stringify([
-		task?.id,
-		historyThrough,
-		selected,
-		provider?.target,
-		w.revision,
-		context?.id,
-		context?.history.length,
-		!!images,
-		saveResult,
-		prompt,
-	])
 	const request: Build = {
 		op: "build",
 		historyThrough,
@@ -205,9 +187,8 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 			setAdditions([])
 		}
 	}
-	const run = async function (permission: "once" | "remember" | "granted") {
+	const run = async function () {
 		if (pause || busy || loading || appMode || !provider || !prompt.trim()) return
-		if (permission === "granted" ? !allowed : approve !== scope) return
 		const result = await send({
 			op: "run",
 			task: task?.id,
@@ -224,18 +205,16 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 						model: selected,
 						permission: "once",
 					}
-				: { via: "ollama", historyThrough, temporary: !saveResult, model: selected, permission },
+				: { via: "ollama", historyThrough, temporary: !saveResult, model: selected, permission: "once" },
 		}, provider.target)
-		setApprove(undefined)
 		if (result) {
 			content.clearSubmitted()
 			draft?.clearSubmitted()
-			setRemember(false)
 			setSaveResult(false)
 		}
 	}
 	const ask = function () {
-		if (busy || loading || review || approve || !prompt.trim()) return
+		if (busy || loading || review || !prompt.trim()) return
 		if (draft && command) {
 			draft.side(command[1] ?? "")
 			setPrompt("")
@@ -243,8 +222,7 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 		}
 		if (pause || !selected) return
 		if (appMode) return setReview(requestScope)
-		if (allowed) return run("granted")
-		setApprove(scope)
+		return run()
 	}
 	return (
 		<div className="stack compose-block">
@@ -276,10 +254,16 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 						Using {context.title}
 					</div>
 				)}
-				{allowed && <HistoryPreview history={history} />}
+				{!appMode && !command && <HistoryPreview history={history} />}
+				{!appMode && !command && source && input && input.kind !== "compare" && (
+					<details>
+						<summary>Included data · {source.title} v{source.history.length}</summary>
+						<div className="message-preview">{resourceText(input)}</div>
+					</details>
+				)}
 				<textarea
 					ref={draft?.editor}
-					readOnly={!!approve || !!review}
+					readOnly={!!review}
 					rows={newDraft ? 2 : 3}
 					maxLength={8000}
 					value={prompt}
@@ -360,10 +344,10 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 						>
 							{command ? (
 								<><MessagesSquare /> Side chat</>
-							) : allowed ? (
-								<><ArrowUp /> Send</>
-							) : (
+							) : appMode ? (
 								<><ShieldCheck /> Review request</>
+							) : (
+								<><ArrowUp /> Send</>
 							)}
 						</button>
 					)}
@@ -384,12 +368,6 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 						Save the next result separately so it stays if you delete this conversation
 					</label>
 				</details>
-			)}
-			{!command && allowed && (
-				<small>
-					Allowed for this conversation · request, recent messages and selected content to local Ollama{" "}
-					<button onClick={() => task && send({ op: "forget", id: task.id })}>Revoke</button>
-				</small>
 			)}
 			{!appMode && source && !task && (
 				<button
@@ -429,53 +407,6 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 						/>
 					) : (
 						<p className="danger">The request or workspace changed. Close and review again.</p>
-					)}
-				</Modal>
-			)}
-			{approve && (
-				<Modal
-					title="Allow this request?"
-					close={() => {
-						setRemember(false)
-						setApprove(undefined)
-					}}
-				>
-					{pause && <small>{pause}</small>}
-					{appMode || !provider || approve !== scope ? (
-						<p className="danger">The request or conversation changed. Close and review again.</p>
-					) : (
-						<>
-							{remembered && !allowed && <p>Your previous approval didn’t include conversation history.</p>}
-							<p>
-								Send this request{history && " with recent messages"} to <b>{provider.description}</b>.
-							</p>
-							<ProviderDetails provider={provider} />
-							<div className="quote">{prompt}</div>
-							<HistoryPreview history={history} />
-							{app && <small>The model can suggest revising {app.title}. Its code and connected records stay out of this request.</small>}
-							{source && input && input.kind !== "compare" && (
-								<details>
-									<summary>
-										Included data · {source.title} v{source.history.length}
-									</summary>
-									<p style={{ whiteSpace: "pre-wrap" }}>{resourceText(input)}</p>
-								</details>
-							)}
-							<p>
-								App generation and revisions require separate approval. Image pixels, side chats and other conversations stay out. The model can request a calculation. {provider.catalog.sandbox}
-							</p>
-							{saveResult && <p>The next result will stay saved if you delete this conversation.</p>}
-							{rememberable && (
-								<label>
-									<input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />{" "}
-									Allow future requests in this conversation for this model, including recent messages, guest
-									replies and selected content. Revoke in Settings.
-								</label>
-							)}
-							<button className="primary" disabled={busy || !!pause} onClick={() => run(rememberable && remember ? "remember" : "once")}>
-								<ShieldCheck /> {rememberable && remember ? "Allow for this conversation" : "Allow once"}
-							</button>
-						</>
 					)}
 				</Modal>
 			)}
