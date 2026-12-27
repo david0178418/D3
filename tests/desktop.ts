@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs"
 import { once } from "node:events"
 import { setTimeout as delay } from "node:timers/promises"
 import { chromium, _electron } from "playwright-core"
+import { z } from "zod"
 import manifest from "../package.json" with { type: "json" }
 
 const [, , executable, ...args] = process.argv
@@ -42,10 +43,21 @@ for (let attempt = 0; attempt < 90; attempt++) {
 }
 const getWindow = async function () {
 	if (linux) return linux.firstWindow()
-	const browser = await chromium.connectOverCDP(endpoint)
-	const context = browser.contexts()[0]
-	assert(context)
-	return context.pages()[0] ?? context.waitForEvent("page")
+	// The host can answer before Electron has created its window. Wait for
+	// the workspace renderer to load and remove the desktop login fragment.
+	const targets = z.array(z.object({ type: z.string(), url: z.string() }))
+	const workspace = host + "/"
+	for (let attempt = 0; attempt < 60; attempt++) {
+		const response = await fetch(endpoint + "/json/list").catch(() => undefined)
+		if (response?.ok && targets.parse(await response.json()).some(t => t.type === "page" && t.url === workspace)) {
+			const browser = await chromium.connectOverCDP(endpoint, { noDefaults: true })
+			const page = browser.contexts().flatMap(context => context.pages()).find(p => p.url() === workspace)
+			assert(page, "Workspace disappeared while attaching to Electron")
+			return page
+		}
+		await delay(250)
+	}
+	assert.fail("Electron did not load the workspace before the desktop check")
 }
 const page = await getWindow()
 assert(page)

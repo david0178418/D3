@@ -3,7 +3,7 @@ import { expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { change, Denied, maintain, requireItem, respond, sharedView } from "../src/domain"
+import { change, Denied, finish, maintain, requireItem, respond, sharedView } from "../src/domain"
 import {
 	actionSchema,
 	latest,
@@ -169,6 +169,31 @@ const askSide = function (
 	if (!job || !("parent" in job)) throw Error("Expected a side chat")
 	return job
 }
+
+test("an app suggestion keeps the approved prompt across guest replies without creating a resource", () => {
+	const { state, task, resource } = sample("compare")
+	const link = invite(state, resource, "decision")
+	const prompt = "Build a voting dashboard"
+	const { job } = owner(state, {
+		op: "run",
+		task: task.id,
+		prompt,
+		request: { via: "ollama", model: "local", permission: "remember", historyThrough: task.messages.length, temporary: false },
+	})
+	if (!job || "parent" in job || "references" in job) throw Error("Missing conversation request")
+	respond(state, link, decision, now)
+	finish(state, task, {
+		title: "Dashboard",
+		reply: "I can build a dashboard.",
+		appSuggestion: { requestIndex: job.requestIndex },
+	}, now, job.temporary)
+	const suggestion = task.messages.at(-1)?.appSuggestion
+	if (!suggestion) throw Error("Missing app suggestion")
+	expect(task.messages[suggestion.requestIndex]?.text).toBe(prompt)
+	expect(task.status).toBe("finished")
+	expect(state.items).toHaveLength(2)
+	expect(task.buildingWith).toBeUndefined()
+})
 
 test("follow-ups use only the reviewed conversation text and reject a guest reply added during review", () => {
 	const { state, task, resource } = sample("compare")

@@ -62,6 +62,7 @@ const message = z.object({
 	text: z.string(),
 	images: imagesSchema.optional(),
 	resource: id.optional(),
+	appSuggestion: z.object({ requestIndex: z.int().nonnegative(), revise: id.optional() }).optional(),
 })
 // Parent messages and resource versions are append-only. A side chat can
 // refer to a fixed point in both histories without copying their contents.

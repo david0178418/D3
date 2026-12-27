@@ -80,6 +80,9 @@ type Props = Panel & {
 	task?: Task
 	busy: boolean
 	draft?: {
+		suggestion?: Task["messages"][number]["appSuggestion"]
+		preparing: boolean
+		prepare: (active: boolean) => void
 		text: string
 		change: (text: string) => void
 		editor: Ref<HTMLTextAreaElement>
@@ -89,7 +92,9 @@ type Props = Panel & {
 
 export const Compose = function ({ w, send, source, app, personalFor, data, task, busy, draft, reload }: Props) {
 	const pause = useModelPause()
-	const [building, setBuilding] = useState(!!data)
+	const suggestion = draft?.suggestion
+	const preparing = !!draft?.preparing
+	const canPrepare = suggestion && (!suggestion.revise || suggestion.revise === app?.id)
 	const [owner, setOwner] = useState(personalFor)
 	const [inputs, setInputs] = useState<Reference[]>(() => {
 		const initial = data ?? source
@@ -97,8 +102,9 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 	})
 	const [additions, setAdditions] = useState<Reference[]>([])
 	const [review, setReview] = useState<string>()
-	const revising = building ? undefined : app
-	const appMode = building || !!revising || !!personalFor
+	const revising = preparing && suggestion?.revise ? app : undefined
+	const context = source ?? (!task ? app : undefined)
+	const appMode = !!data || !!personalFor || preparing
 	const [localPrompt, setLocalPrompt] = useState("")
 	const prompt = draft?.text ?? localPrompt
 	const setPrompt = draft?.change ?? setLocalPrompt
@@ -124,8 +130,8 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 		selected,
 		provider?.target,
 		w.revision,
-		source?.id,
-		source?.history.length,
+		context?.id,
+		context?.history.length,
 		!!images,
 		saveResult,
 		prompt,
@@ -143,11 +149,11 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 	}
 	const requestScope = JSON.stringify([request, provider?.target])
 	const approveApp = async function (selectSkills: boolean) {
-		if (pause || !provider || review !== requestScope) return
+		if (pause || (preparing && !canPrepare) || !provider || review !== requestScope) return
 		const result = await send({ ...request, selectSkills }, provider.target)
 		setReview(undefined)
 		if (result) {
-			setPrompt("")
+			if (!preparing) setPrompt("")
 			setAdditions([])
 		}
 	}
@@ -159,8 +165,8 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 			task: task?.id,
 			prompt,
 			images,
-			source: source?.id,
-			version: source?.history.length,
+			source: context?.id,
+			version: context?.history.length,
 			request: online
 				? {
 						via: "cloud",
@@ -195,14 +201,21 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 	return (
 		<div className="stack">
 			<div className="composer">
-				{!data && !personalFor && (
-					<div className="compose-modes">
-						<button className={!building ? "chosen" : ""} onClick={() => setBuilding(false)}>
-							{app?.personalFor ? "Revise view" : app ? "Revise app" : "Ask"}
-						</button>
-						<button className={building ? "chosen" : ""} onClick={() => setBuilding(true)}>
-							<PanelsTopLeft /> Build app
-						</button>
+				{suggestion && draft && (
+					<div className="row between">
+						{preparing ? (
+							<>
+								<b>{revising ? "Proposed revision" : "Proposed app"}</b>
+								<button onClick={() => draft.prepare(false)}>Back to conversation</button>
+							</>
+						) : canPrepare ? (
+							<>
+								<small>Generation requires your approval. You can also continue chatting.</small>
+								<button onClick={() => draft.prepare(true)}>
+									<PanelsTopLeft /> {suggestion.revise ? "Prepare revision" : "Prepare app"}
+								</button>
+							</>
+						) : <small>The suggested app is no longer available to revise.</small>}
 					</div>
 				)}
 				{revising && (
@@ -210,9 +223,9 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 						Revising {revising.title} · v{revising.history.length}
 					</div>
 				)}
-				{!appMode && source && (
+				{!appMode && context && (
 					<div className="context">
-						Using {source.title} · v{source.history.length}
+						Using {context.title} · v{context.history.length}
 					</div>
 				)}
 				{allowed && <HistoryPreview history={history} />}
@@ -227,7 +240,7 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 							? "Describe a view, such as a board grouped by category…"
 							: revising
 								? "What would you like to change about this view?"
-								: building
+								: appMode
 									? "Describe an app and how you want to use it…"
 									: task
 										? "Continue this task…"
@@ -353,7 +366,7 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 					close={() => setReview(undefined)}
 				>
 					{pause && <small>{pause}</small>}
-					{appMode && provider && review === requestScope ? (
+					{appMode && (!preparing || canPrepare) && provider && review === requestScope ? (
 						<AppReview
 							provider={provider}
 							w={w}
@@ -388,6 +401,7 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 							<ProviderDetails provider={provider} />
 							<div className="quote">{prompt}</div>
 							<HistoryPreview history={history} />
+							{app && <small>The model can suggest revising {app.title}. Its code and connected records stay out of this request.</small>}
 							{source && input && input.kind !== "compare" && (
 								<details>
 									<summary>
@@ -397,12 +411,12 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 								</details>
 							)}
 							<p>
-								Image pixels, side chats and other tasks stay out. The model can request a calculation. {provider.catalog.sandbox}
+								App generation and revisions require separate approval. Image pixels, side chats and other tasks stay out. The model can request a calculation. {provider.catalog.sandbox}
 							</p>
 							{rememberable && (
 								<label>
 									<input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />{" "}
-									Allow future Ask requests in this task for this model, including recent messages, guest
+									Allow future conversation requests in this task for this model, including recent messages, guest
 									replies and selected content. Revoke in Settings.
 								</label>
 							)}

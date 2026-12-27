@@ -1,5 +1,5 @@
 import { destination } from "./providers"
-import { reviewedHistory } from "./conversation"
+import { conversationApp, reviewedHistory } from "./conversation"
 import { Denied, legacyValues } from "./bindings"
 import {
 	latest,
@@ -34,14 +34,27 @@ export const resource = function (title: string, view: View, now: number): Resou
 	return { ...record(title, now), kind: "resource", history: [view], fixed: false }
 }
 
+export type ConversationResult = { title: string; reply: string } & (
+	| { view: View }
+	| { appSuggestion: { requestIndex: number; revise?: string } }
+)
+
 export const finish = function (
 	state: Pick<State, "items">,
 	task: Task,
-	output: { title: string; view: View; reply: string },
+	output: ConversationResult,
 	now: number,
 	temporary = true,
 	creation?: Creation,
 ) {
+	if ("appSuggestion" in output) {
+		if (task.messages.length === 1) task.title = output.title
+		task.messages.push({ role: "assistant", text: output.reply, appSuggestion: output.appSuggestion })
+		task.activity.push("Suggested an app request · generation requires separate approval")
+		task.updated = now
+		task.status = "finished"
+		return
+	}
 	const result = resource(output.title, output.view, now)
 	if (creation) {
 		result.id = creation.resource
@@ -89,7 +102,12 @@ export const begin = function (
 			}
 	if (task.kind !== "task" || task.status === "working" || task.proposal || task.life.settledAt !== undefined)
 		throw new Denied("Open an idle, active task first.")
-	const source = a.source ? current(requireItem(state, a.source), a.version) : undefined
+	const selected = a.source ? requireItem(state, a.source) : undefined
+	// Starting from an app identifies a revision target only. Its program and
+	// bindings stay out of the conversation request.
+	const app = selected?.kind === "application" && !a.task && !selected.received && !selected.defaultView &&
+		selected.history.length === a.version && (request.via === "ollama" || request.via === "cloud")
+	const source = selected && !app ? current(selected, a.version) : undefined
 	if (source?.temporary && source.task !== task.id) throw new Denied("Keep the reply as a resource first.")
 	if (source && task.source !== source.id && !task.messages.some((m) => m.resource === source.id))
 		throw new Denied("Start a new task for this resource.")
@@ -125,6 +143,8 @@ export const begin = function (
 				prompt,
 				history,
 				temporary: request.temporary ?? true,
+				requestIndex: task.messages.length - 1,
+				revisionTarget: conversationApp(state.items, task)?.id,
 				model: request.model,
 				images,
 				source: input,
