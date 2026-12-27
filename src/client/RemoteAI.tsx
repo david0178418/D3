@@ -11,6 +11,7 @@ export type AIProvider = {
 	target: AITarget
 	catalog: AICatalog
 	description: string
+	host: string
 	remote: boolean
 }
 
@@ -84,7 +85,7 @@ const keyOf = function (id: string, model: string) {
 	return JSON.stringify([id, model])
 }
 
-export const useAI = function (w: Workspace, preferred?: string, executionHost?: string) {
+export const useAI = function (w: Workspace, preferred?: string, executionHost?: string, connect?: () => void) {
 	const { hosts: peers, error } = useHosts(w)
 	const supported = !w.features || w.features.includes("remote-ai")
 	const hosts: AIHost[] = w.desktopId && supported ? [{
@@ -106,19 +107,23 @@ export const useAI = function (w: Workspace, preferred?: string, executionHost?:
 			catalog,
 			target: { desktopId: host.id, model, providerSession: catalog.providerSession },
 			description: option(model) + " via " + label(host),
+			host: w.desktop && host.id === w.desktopId ? host.name : label(host),
 			remote: host.id !== w.desktopId,
 		}
 	}
 	const available = hosts.some((host) => host.catalog?.models.length)
 	const placeholder = !supported ? "Update the desktop for provider selection" : value && !provider ? "Selected provider unavailable"
-		: error ? "Other desktops unavailable"
-		: available ? "Choose host and provider" : "No provider connected"
+		: available ? "Choose desktop and AI"
+		: error ? "Other desktops unavailable" : "No provider connected"
 	const picker = (
 		<select
 			className="grow"
 			value={provider ? value : ""}
 			title={provider?.description}
-			onChange={(event) => select(event.target.value)}
+			onChange={(event) => {
+				if (event.target.value === "connect") connect?.()
+				else select(event.target.value)
+			}}
 		>
 			<option value="" disabled>{placeholder}</option>
 			{hosts.map((host) => (
@@ -132,14 +137,17 @@ export const useAI = function (w: Workspace, preferred?: string, executionHost?:
 					)}
 				</optgroup>
 			))}
+			{connect && <option value="connect">Connect another AI…</option>}
 		</select>
 	)
-	return { picker, provider, model: provider?.target.model ?? "", available }
+	return { picker, provider, model: provider?.target.model ?? "", available, supported, error, unavailable: !!value && !provider }
 }
 
 export const ProviderDetails = function ({ provider }: { provider?: AIProvider }) {
 	if (!provider) return null
 	const { catalog, target } = provider
 	if (target.model === "Claude" && catalog.claudeBilling) return <small>{catalog.claudeBilling}</small>
+	if (isCloud(target.model) && target.model !== "ChatGPT")
+		return <small>Your provider’s usage limits and charges may apply.</small>
 	return <PlanUsage chatgpt={catalog.chatgpt} model={target.model} />
 }

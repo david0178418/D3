@@ -31,7 +31,7 @@ const application = function (state: State, id: string, version?: number) {
 	)
 		throw new Denied("The application changed or is unavailable. Review the latest version.")
 	if (app.received)
-		throw new Denied("Only the owner can change the default view. Create a personal view instead.")
+		throw new Denied("Only the owner can change the default layout. You can create your own layout.")
 	return app
 }
 
@@ -72,7 +72,7 @@ export const beginBuild = function (state: State, action: Build, now: number) {
 		task.life.settledAt !== undefined ||
 		task.proposal
 	)
-		throw new Denied("Open an active task and finish reviewing any proposed changes first.")
+		throw new Denied("Open an active conversation and finish reviewing any proposed changes first.")
 	const history = reviewedHistory(task, action.historyThrough)
 	if (!action.task) state.items.push(task)
 	task.messages.push({ role: "you", text: prompt })
@@ -183,7 +183,7 @@ export const finishBuild = function (
 		app.task = task.id
 		if (!job.personalFor) app.temporary = true
 		task.activity.push(
-			job.personalFor ? "Added a view · version 1" : "Created a resource in this task · version 1",
+			job.personalFor ? "Created another layout" : "Created an app in this conversation",
 		)
 	}
 	if (task.messages.length === 1) task.title = title
@@ -201,11 +201,11 @@ export const manageApp = function (state: State, action: Management, now: number
 	if (action.op === "preferView") {
 		const root = state.items.find((i) => i.id === action.id)
 		if (root?.kind !== "application" && root?.kind !== "resource")
-			throw new Denied("Open a saved resource first.")
+			throw new Denied("Open a saved item first.")
 		const source = viewSource(state.items, root.id)
 		const view = action.view && application(state, action.view)
 		if (view && (view.personalFor !== root.id || view.data !== source?.id))
-			throw new Denied("Choose a view of this resource.")
+			throw new Denied("Choose a layout for this item.")
 		root.preferredView = action.view
 		root.updated = now
 		return

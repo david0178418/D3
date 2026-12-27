@@ -1,4 +1,5 @@
 import { DesktopSettings } from "./DesktopSettings"
+import { shareTitles } from "./Sharing"
 import { GuestInvitations } from "./GuestInvitations"
 import { ManagedSettings } from "./Managed"
 import { WorkspaceSettings, LocalLinks, InstallHelp } from "./Companion"
@@ -84,7 +85,7 @@ export const Settings = function ({
 					<button
 						className="danger"
 						onClick={async () => {
-							if (confirm("Quit D3? This disconnects all devices and interrupts running tasks."))
+							if (confirm("Quit D3? This disconnects all devices and interrupts running requests."))
 								await call("/shutdown", {})
 						}}
 					>
@@ -100,7 +101,7 @@ export const Settings = function ({
 						checked={w.detailed}
 						onChange={(e) => send({ op: "options", detailed: e.target.checked })}
 					/>{" "}
-					Always show detailed activity for my tasks
+					Always show detailed activity for my conversations
 				</label>
 				<h3>Snooze presets</h3>
 				<p className="muted">Adds shortcuts to the return menu. Snoozing never starts a model run.</p>
@@ -138,8 +139,8 @@ export const Settings = function ({
 					<p>Offline schedules are estimates. Reconnect to review active shares and confirm changes.</p>
 				)}
 				<p>
-					Settling hides a conversation immediately. By default, D3 archives it right away and keeps it
-					indefinitely. Saved resources stay in Resources until you delete them.
+					Finishing a conversation removes it from the active list. By default, D3 archives it right away and keeps it
+					indefinitely. Saved items stay in your Library until you delete them.
 				</p>
 				<label>
 					Days before archiving{" "}
@@ -264,7 +265,7 @@ export const Settings = function ({
 				<p>{w.sandbox}</p>
 				<h3>Remembered requests</h3>
 				<p className="muted">
-					Remembered Ollama approvals cover one task and model. They include the request and selected content.
+					Remembered Ollama approvals cover one conversation and model. They include the request and selected content.
 					Recent messages can include guest replies. Image pixels and side chats stay out.
 				</p>
 				{w.items.map(
@@ -288,7 +289,7 @@ export const Settings = function ({
 				{!w.shares.length && <p className="muted">No active links.</p>}
 				{w.shares.some((s) => s.mode === "resource") && (
 					<small>
-						Changing Edit to View blocks pending edits. Revoking a resource removes its copy, personal views
+						Changing Edit to View blocks pending edits. Revoking access removes the shared copy, personal layouts
 						and pending edits when the recipient’s D3 connects. Outside copies and data sent to providers
 						cannot be recalled.
 					</small>
@@ -296,7 +297,7 @@ export const Settings = function ({
 				{w.shares.map((s) => (
 					<div key={s.id} className="row">
 						<div className="grow">
-							{w.items.find((i) => i.id === s.item)?.title} · {s.recipient ?? s.mode}
+							{w.items.find((i) => i.id === s.item)?.title} · {s.recipient ?? shareTitles[s.mode]}
 							{s.mode === "resource" && (s.access === "edit" ? " · Edit" : " · View")}
 							<small style={{ display: "block" }}>
 								{s.id.slice(-6)} until {date(s.expires)}
@@ -373,7 +374,7 @@ export const Settings = function ({
 						<button
 							className="danger"
 							onClick={async () => {
-								if (confirm("Stop D3 for all devices? Running tasks will be interrupted.")) {
+								if (confirm("Stop D3 for all devices? Running requests will be interrupted.")) {
 									await call("/shutdown", {})
 									location.reload()
 								}

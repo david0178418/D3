@@ -112,7 +112,7 @@ export const viewChoices = function (items: Item[], parent?: Application): Choic
 export const saveResult = function (items: Item[], id: string, version: number) {
 	const item = items.find((i) => i.id === id)
 	if (!isRoot(item) || item.history.length !== version)
-		throw new Denied("The resource changed. Review the latest version.")
+		throw new Denied("This item changed. Review the latest version.")
 	item.temporary = false
 	saveReferences(items)
 }
@@ -121,7 +121,7 @@ export const setHome = function (state: Pick<State, "items" | "home">, id: strin
 	const ref = { resourceId: id, viewId: view }
 	const root = state.items.find((i) => i.id === id)
 	if (!isRoot(root) || !resolveView(state.items, ref))
-		throw new Denied("Choose an available resource and view.")
+		throw new Denied("Choose an available item and layout.")
 	if (root.temporary) saveResult(state.items, id, root.history.length)
 	state.home = ref
 }

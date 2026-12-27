@@ -81,7 +81,10 @@ try {
 	const page = await context.newPage()
 	const nav = async function (name: string) {
 		await page.locator("header button").first().click()
-		await page.locator("aside").getByText(name, { exact: true }).click()
+		const destination = page.locator("aside").getByText(name, { exact: true })
+		if (name === "Resources" && !await destination.isVisible())
+			await page.locator("aside").getByText("Library", { exact: true }).click()
+		await destination.click()
 	}
 	const open = async function (title: string) {
 		await nav("Resources")

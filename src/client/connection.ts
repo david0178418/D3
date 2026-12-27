@@ -7,6 +7,15 @@ import { createContext, useContext, useSyncExternalStore } from "react"
 export const OfflineContext = createContext(false)
 export const PendingContext = createContext(false)
 
+// Sharing uses the desktop copy. A queued edit can hide data from the
+// local preview that a guest would still receive from that desktop.
+export const useSharingPause = function () {
+	const offline = useContext(OfflineContext)
+	const pending = useContext(PendingContext)
+	if (offline) return "Reconnect to the desktop to create a link or invitation."
+	if (pending) return "Finish syncing edits before sharing so you can review exactly what guests will receive."
+}
+
 const listeners = new Set<() => void>()
 const subscribe = function (listener: () => void) {
 	listeners.add(listener)

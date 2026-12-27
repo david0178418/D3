@@ -27,7 +27,7 @@ export const ContentEditor = function ({ id, view, version, busy, send, close }:
 	)
 	const stale = version !== base
 	return (
-		<Modal title={"Edit " + view.kind + " · v" + base} close={close}>
+		<Modal title={"Edit " + view.kind} close={close}>
 			{view.kind === "document" ? (
 				<textarea rows={12} maxLength={100000} value={text} onChange={(e) => setText(e.target.value)} />
 			) : (
@@ -59,7 +59,7 @@ export const ContentEditor = function ({ id, view, version, busy, send, close }:
 				</>
 			)}
 			{stale && (
-				<p className="danger">This resource changed. Copy your edits and reopen the latest version.</p>
+				<p className="danger">This {view.kind} changed. Copy your edits and reopen the latest version.</p>
 			)}
 			<button
 				className="primary"
@@ -68,7 +68,7 @@ export const ContentEditor = function ({ id, view, version, busy, send, close }:
 					if (next.success && (await send({ op: "edit", id, version: base, view: next.data }))) close()
 				}}
 			>
-				Save as version {base + 1}
+				Save changes
 			</button>
 		</Modal>
 	)

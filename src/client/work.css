@@ -1,0 +1,246 @@
+@media (min-width: 851px) {
+	main:not(.wide):has(.work):not(:has(.with-side)) {
+		width: min(100%, 924px);
+		padding-top: 39px;
+	}
+}
+.work-nav > .plain {
+	color: #53766b;
+	font-weight: 650;
+}
+.work-nav .controls .plain,
+.work-links button,
+.conversation-status button {
+	color: var(--teal);
+}
+.work-title h1 {
+	min-width: 0;
+}
+.work-actions > .item-share {
+	background: var(--teal);
+	border-color: var(--teal);
+	color: white;
+}
+.work-actions > .item-share:hover:enabled {
+	background: #06493d;
+}
+.saved-status {
+	display: inline-flex;
+	width: fit-content;
+	align-items: center;
+	gap: 6px;
+	font-weight: 650;
+	color: var(--teal);
+	background: var(--soft);
+	padding: 6px 10px;
+	border-radius: 8px;
+}
+.saved-status svg {
+	width: 14px;
+	height: 14px;
+}
+.work-options {
+	padding: 15px;
+	gap: 12px;
+}
+.work-options label,
+.work-options select {
+	max-width: 100%;
+}
+.work-options > .row.controls {
+	font-size: 13px;
+}
+.work-options > .row.controls:empty {
+	display: none;
+}
+.work-links button {
+	font-size: 13px;
+}
+.work-links .record-prompt {
+	padding: 6px 10px;
+}
+.new-conversation {
+	display: block;
+	margin-bottom: 10px;
+}
+.conversation-message .message {
+	font-size: 16px;
+}
+.conversation-message .you {
+	max-width: 84%;
+	padding: 14px 19px;
+}
+.conversation-message .assistant {
+	max-width: none;
+	display: flex;
+	align-items: flex-start;
+	gap: 12px;
+}
+.conversation-message .assistant p {
+	flex: 1;
+	min-width: 0;
+}
+.conversation-message .reply-icon {
+	width: 28px;
+	border-radius: 8px;
+}
+.conversation-message .side-quote {
+	margin: 0;
+	padding: 5px;
+	color: var(--muted);
+}
+.conversation-message .side-quote:hover {
+	color: var(--teal);
+}
+.result-status {
+	border-radius: 15px;
+	border: 1px solid var(--line);
+	background: #f2f7f4;
+	padding: 17px 21px;
+}
+.result-status.saved {
+	background: #e9f4ee;
+}
+.result-status b {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.result-status.saved b {
+	color: var(--teal);
+}
+.result-status small {
+	display: block;
+	margin-top: 2px;
+}
+.result-status .saved-status {
+	display: inline-flex;
+}
+.result-buttons button {
+	min-height: 42px;
+}
+.inline-result {
+	--inset: 22px;
+	padding: var(--inset) var(--inset) 10px;
+}
+.inline-result .result-status {
+	margin: calc(-1 * var(--inset)) calc(-1 * var(--inset)) 3px;
+	border: 0;
+	border-bottom: 1px solid var(--line);
+	border-radius: 16px 16px 0 0;
+}
+.inline-actions {
+	margin-top: -8px;
+	justify-content: flex-end;
+}
+.inline-actions button {
+	display: inline-flex;
+	background: transparent;
+	border: none;
+	color: var(--teal);
+	padding: 4px 7px;
+	gap: 5px;
+}
+.inline-actions button svg,
+.conversation-status svg {
+	width: 15px;
+	height: 15px;
+}
+.conversation-status {
+	font-size: 14px;
+}
+.conversation-status summary {
+	padding: 0;
+}
+.conversation-status summary svg {
+	vertical-align: text-bottom;
+	margin-right: 6px;
+}
+.conversation-status summary:has(svg) {
+	display: block;
+}
+.conversation-status details[open] {
+	width: 100%;
+}
+.conversation-status button {
+	margin-left: auto;
+}
+.deletion-result {
+	border-top: 1px solid var(--line);
+	padding-top: 14px;
+}
+.deletion-result > div {
+	display: grid;
+	gap: 4px;
+}
+@media (max-width: 610px) {
+	main:has(.work) {
+		padding-top: 17px;
+	}
+	.work.stack,
+	.conversation-message {
+		gap: 10px;
+	}
+	.work-nav,
+	.work-nav .controls,
+	.work-actions {
+		gap: 6px;
+	}
+	.work-nav button,
+	.work-nav .controls button {
+		gap: 5px;
+		font-size: 12px;
+	}
+	.work-nav .controls .plain {
+		padding-inline: 2px;
+	}
+	.work-nav svg,
+	.result-buttons svg,
+	.work-actions svg {
+		width: 14px;
+		height: 14px;
+	}
+	.work-actions button {
+		padding: 9px;
+		font-size: 13px;
+	}
+	.conversation-message .message {
+		font-size: 14px;
+	}
+	.conversation-message .you {
+		max-width: 94%;
+		padding: 10px 14px;
+	}
+	.conversation-message .assistant {
+		gap: 9px;
+	}
+	.conversation-message .reply-icon {
+		width: 25px;
+	}
+	.inline-result {
+		--inset: 13px;
+	}
+	.result-status {
+		padding: 13px;
+		gap: 12px;
+	}
+	.result-status small {
+		font-size: 12px;
+	}
+	.result-buttons {
+		width: 100%;
+		gap: 7px;
+	}
+	.result-buttons button {
+		font-size: 12px;
+		flex: 1 0 auto;
+		gap: 5px;
+		padding: 8px;
+		min-height: 39px;
+	}
+	.conversation-status,
+	.conversation-status button {
+		gap: 5px;
+		font-size: 12px;
+	}
+}

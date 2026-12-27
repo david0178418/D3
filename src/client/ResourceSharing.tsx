@@ -1,10 +1,11 @@
 import { useContext, useState } from "react"
+import { createPortal } from "react-dom"
 import { Link2, RefreshCw, Share2, Table2 } from "lucide-react"
 import type { AppInput, AppRow, Field, Mutation, Values } from "../applications"
 import { canEdit } from "../bindings"
-import { viewRevision } from "../resource-views"
+import { isRoot, resolveView, viewRevision } from "../resource-views"
 import type { Replica } from "../resource-protocol"
-import { latest, type Application, type Resource } from "../shared"
+import type { Application, Resource } from "../shared"
 import { date, type Panel } from "./api"
 import { Modal } from "./Compose"
 import { Runtime } from "./Runtime"
@@ -24,20 +25,20 @@ export const ReceiveResource = function ({ w, send }: Panel) {
 	}
 	if (!w.desktop) return (
 		<details className="card">
-			<summary>Open shared resource</summary>
+			<summary>Open shared item</summary>
 			<p>
 				Open a single-recipient invitation in your browser and enter the separate code there.
-				For a reusable D3 import link, choose Resources → Open shared resource on your desktop.
+				For a reusable D3 import link, choose Library → Resources → Open shared item on your desktop.
 			</p>
 		</details>
 	)
 	return (
 		<div className="row">
 			<button onClick={() => setOpen(true)}>
-				<Link2 /> Open shared resource
+				<Link2 /> Open shared item
 			</button>
 			{open && (
-				<Modal title="Open shared resource" close={close}>
+				<Modal title="Open shared item" close={close}>
 					<p>
 						Paste a reusable D3 import link from someone you trust. Open a single-recipient invitation
 						directly in your browser instead. Check the owner’s address before connecting.
@@ -82,7 +83,7 @@ export const ReceiveResource = function ({ w, send }: Panel) {
 							}
 						}}
 					>
-						{busy ? "Connecting…" : "Add to Resources"}
+						{busy ? "Connecting…" : "Add to Library"}
 					</button>
 				</Modal>
 			)}
@@ -90,7 +91,7 @@ export const ReceiveResource = function ({ w, send }: Panel) {
 	)
 }
 
-const SyncStatus = function ({ id, replica, send }: Pick<Panel, "send"> & { id: string; replica: Replica }) {
+export const SyncStatus = function ({ id, replica, send }: Pick<Panel, "send"> & { id: string; replica: Replica }) {
 	const offline = useContext(OfflineContext)
 	const { access, pending, conflict, error, expires } = replica
 	const online = replica.online && !offline
@@ -359,42 +360,64 @@ export const Records = function ({ fields, input, mutate, builtin }: EditorProps
 	)
 }
 
-type SharingProps = Panel & { item: Application | Resource; reload: () => Promise<void> }
+type Shareable = Application | Resource
+
+export const ShareItem = function ({ w, send, busy, item, view }: Panel & { busy: boolean; item: Shareable; view?: Shareable }) {
+	const [open, setOpen] = useState(false)
+	const [saving, setSaving] = useState(false)
+	const offline = useContext(OfflineContext)
+	const root = isRoot(item) ? item : w.items.find((candidate) => candidate.id === item.personalFor)
+	if (!isRoot(root) || (root.kind === "application" && root.received)) return null
+	const current = resolveView(w.items, {
+		resourceId: root.id,
+		viewId: view?.id ?? item.defaultView ?? item.id,
+	})
+	if (!current) return null
+	const share = async function () {
+		if (root.temporary) {
+			setSaving(true)
+			try {
+				if (!await send({ op: "keep", id: root.id, version: root.history.length })) return
+			} finally {
+				setSaving(false)
+			}
+		}
+		setOpen(true)
+	}
+	return <>
+		<button className="item-share" disabled={saving || busy || offline} title={offline ? "Reconnect to share" : undefined} onClick={share}>
+			<Share2 /> {saving ? "Saving…" : root.temporary ? "Save and share" : "Share"}
+		</button>
+		{open && !root.temporary && createPortal(
+			<Modal title={"Share " + root.title} close={() => setOpen(false)}>
+				<Sharing key={current.id} workspace={w} item={root} view={current} send={send} />
+			</Modal>,
+			document.body,
+		)}
+	</>
+}
+
+type SharingProps = Panel & { item: Shareable; reload: () => Promise<void> }
 
 export const ResourceSharing = function ({ w, send, item, reload }: SharingProps) {
-	const [dialog, setDialog] = useState<"share" | "records">()
+	const [dialog, setDialog] = useState(false)
 	const close = function () {
-		setDialog(undefined)
+		setDialog(false)
 	}
-	if (item.kind === "resource" && (item.temporary || latest(item).kind === "compare")) return null
-	if (item.kind === "application" && (item.personalFor || item.temporary)) return null
-	const source = item.kind === "application" && w.items.find((i) => i.id === item.data)
+	if (item.kind !== "application" || item.personalFor || item.temporary) return null
+	const data = w.items.find((i) => i.id === item.data)
+	if (data?.kind !== "data" || (item.received && !data.replica)) return null
 	const view = item.defaultView
 		? w.items.find((i) => i.id === item.defaultView && i.kind === "application")
 		: item
 	if (view?.kind !== "resource" && view?.kind !== "application") return null
-	const data = source && source.kind === "data" ? source : undefined
-	const replica = data?.replica
-	if (item.kind === "application" && (!data || (item.received && !replica))) return null
+	const replica = data.replica
 	return (
 		<>
-			{replica && <SyncStatus id={item.id} replica={replica} send={send} />}
-			{!replica && (
-				<button onClick={() => setDialog("share")}>
-					<Share2 /> Share resource
-				</button>
-			)}
-			{data && (
-				<button onClick={() => setDialog("records")}>
-					<Table2 /> {canEdit(data) ? "Manage records" : "View records"}
-				</button>
-			)}
-			{!replica && dialog === "share" && (
-				<Modal title="Share resource" close={close}>
-					<Sharing direct workspace={w} item={item} send={send} />
-				</Modal>
-			)}
-			{dialog === "records" && data && (
+			<button onClick={() => setDialog(true)}>
+				<Table2 /> {canEdit(data) ? "Manage records" : "View records"}
+			</button>
+			{dialog && createPortal(
 				<Modal title={item.title} close={close}>
 					<Runtime
 						workspace={w}
@@ -411,7 +434,8 @@ export const ResourceSharing = function ({ w, send, item, reload }: SharingProps
 							)
 						}}
 					/>
-				</Modal>
+				</Modal>,
+				document.body,
 			)}
 		</>
 	)

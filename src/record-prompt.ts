@@ -100,7 +100,7 @@ export const recordPrompt = async function (body: unknown, host: Host) {
 	const edit = mode === "edit"
 	const source = function (state: State) {
 		const data = resourceSource(state.items, id)
-		if (edit && !canEdit(data)) throw new Denied("This resource is read-only.")
+		if (edit && !canEdit(data)) throw new Denied("This item is read-only.")
 		return data
 	}
 	const data = source(host.current())
@@ -123,7 +123,7 @@ export const recordPrompt = async function (body: unknown, host: Host) {
 	host.signal.throwIfAborted()
 	const current = source(host.current())
 	if (data.id !== current.id || JSON.stringify(input.fields) !== JSON.stringify(sourceFields(current)))
-		throw new Denied("The resource changed. Review the current records and try again.")
+		throw new Denied("This item changed. Check the latest data and try again.")
 	if (!edit) {
 		const answer = query.safeParse(result)
 		if (!answer.success) throw new Denied("Expected a read-only reply. Nothing was changed.")
@@ -144,7 +144,7 @@ export const recordPrompt = async function (body: unknown, host: Host) {
 export const applyRecordPrompt = function (state: State, body: unknown, now: number) {
 	const selection = selectionSchema.parse(body)
 	const source = resourceSource(state.items, selection.id)
-	if (!canEdit(source)) throw new Denied("This resource is read-only.")
+	if (!canEdit(source)) throw new Denied("This item is read-only.")
 	const expires = reviews.get(fingerprint(source, selection))
 	if (!expires || expires <= now) {
 		// No new writes after expiry or a restart. writeSource also verifies

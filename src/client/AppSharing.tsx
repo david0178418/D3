@@ -31,7 +31,7 @@ const Permissions = function ({ items, app, permissions, change }: ReviewProps) 
 				The guest receives the current code for {app.title}. Check for private details in the code. Changing a
 				shared code version ends the invitation.
 			</p>
-			<h3>Live resources</h3>
+			<h3>Live data and views</h3>
 			<p className="muted">
 				Each choice applies across this invitation. Sharing a view includes its code only. Editing allows
 				additions, changes and deletions in the original data.
@@ -168,7 +168,7 @@ export const GuestApplications = function ({ frames, guest, embedded, connect, p
 							typeof target === "string"
 								? frame.embeds?.find((entry) => entry.name === target)?.target
 								: target
-						if (!ref) return <p className="danger">Resource unavailable</p>
+						if (!ref) return <p className="danger">Shared item unavailable</p>
 						const child = childOf(ref)
 						return child && stacked ? render(child, false) : connect(ref)
 					}}
@@ -177,5 +177,5 @@ export const GuestApplications = function ({ frames, guest, embedded, connect, p
 		)
 	}
 	const root = frames[0]
-	return root ? render(root, !!embedded) : <p className="danger">Resource unavailable</p>
+	return root ? render(root, !!embedded) : <p className="danger">Shared item unavailable</p>
 }

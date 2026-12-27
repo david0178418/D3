@@ -11,7 +11,7 @@ const writable = function (items: State["items"], request: OwnerWrite, now: numb
 	const { path, source, mutation, fields } = request
 	const item = items.find((i) => i.id === source)
 	if ((item?.kind !== "resource" && item?.kind !== "data") || !canEdit(item))
-		throw new Denied("The resource is missing or no longer editable.")
+		throw new Denied("This item is missing or no longer editable.")
 	if (path) {
 		const binding = resolvePath(items, path).find((b) => b.name === mutation.name)
 		if (!binding?.writable || binding.source !== item)
@@ -20,7 +20,7 @@ const writable = function (items: State["items"], request: OwnerWrite, now: numb
 		throw new Denied("Open this record through its application.")
 	}
 	if (item.kind === "data" && item.replica && item.replica.expires <= now)
-		throw new Denied("This resource invitation has expired.")
+		throw new Denied("This invitation has expired.")
 	if (JSON.stringify(sourceFields(item)) !== JSON.stringify(fields))
 		throw new Denied("The field definitions changed. Review the latest records.")
 	return item

@@ -1,6 +1,8 @@
-import { useState } from "react"
+import { createContext, useContext, useState, type ReactNode } from "react"
 import { createPortal } from "react-dom"
-import { ArrowRight } from "lucide-react"
+import { ArrowRight, LockKeyhole, Plus } from "lucide-react"
+import { isDashboardProgram } from "../dashboard/program"
+import { itemType } from "./item-labels"
 import type { ViewPath } from "../applications"
 import { canEdit, currentProgram } from "../bindings"
 import { builtinProgram } from "../builtin-program"
@@ -18,6 +20,8 @@ import { Modal } from "./Compose"
 
 type Context = { items: Item[]; parent: Application }
 
+export const PickerExamples = createContext<ReactNode>(null)
+
 export const ResourcePicker = function ({
 	items,
 	parent,
@@ -32,53 +36,78 @@ export const ResourcePicker = function ({
 	choose: (ref: ViewRef | null) => void
 }) {
 	const [search, setSearch] = useState("")
+	const examples = useContext(PickerExamples)
 	const remote = useRemoteChoices(items, parent.received ? undefined : index, search, reload, ancestors)
 	const owner = parent.personalFor ? items.find((i) => i.id === parent.personalFor) : parent
 	const seen = new Set<string>()
-	const choices = viewChoices(items, parent).filter(({ ref, title, viewTitle }) => {
-		if (seen.has(ref.viewId)) return false
+	const dashboard = isDashboardProgram(parent.history.at(-1))
+	const saves = isRoot(owner) && !owner.temporary
+	const layouts = new Map<string, number>()
+	const available = viewChoices(items, parent).flatMap(choice => {
+		const { ref } = choice
+		if (seen.has(ref.viewId)) return []
 		seen.add(ref.viewId)
 		const view = resolveEmbedded(items, parent, ref)
-		return (
-			view &&
-			!ancestors.includes(view.id) &&
-			(title + " " + viewTitle).toLowerCase().includes(search.trim().toLowerCase())
-		)
+		if (!view || ancestors.includes(view.id)) return []
+		layouts.set(ref.resourceId, (layouts.get(ref.resourceId) ?? 0) + 1)
+		const item = items.find(i => i.id === ref.resourceId)
+		return [{ ...choice, type: itemType(item ?? view) }]
 	})
+	const choices = available.filter(({ title, viewTitle, type }) =>
+		[title, viewTitle, type].join(" ").toLowerCase().includes(search.trim().toLowerCase()))
+	if (dashboard && !parent.received && !available.length && !remote.length && !search && examples)
+		return createPortal(
+			<Modal title="Nothing to add yet" close={() => choose(null)}>
+				<p>Start with an example, then return here to add it to your dashboard.</p>
+				{examples}
+			</Modal>,
+			document.body,
+		)
 	// Keep the catalog outside generated frames, including when this request
 	// originates in a deeply embedded view. Only the chosen IDs cross the port.
 	return createPortal(
-		<Modal title="Choose a resource and view" close={() => choose(null)}>
+		<Modal title="Choose what to add" close={() => choose(null)}>
+			{dashboard && <p>Choose a list, chart or app. Removing it from the dashboard later keeps it in your Library.</p>}
 			<input
 				type="search"
-				placeholder="Search resources and views"
+				placeholder="Search by name or type"
 				value={search}
 				onChange={(event) => setSearch(event.target.value)}
 			/>
-			<small>
-				{parent.title} receives the selected IDs. Sharing it won’t grant access to the source.
-				{isRoot(owner) &&
-					!owner.temporary &&
-					choices.some((choice) => choice.temporary) &&
-					" Saving a reference here keeps that result in Resources."}
-			</small>
 			{choices.length || remote.length ? (
 				<div className="rows view-choices">
-					{choices.map(({ ref, title, viewTitle, temporary }) => (
+					{choices.map(({ ref, title, viewTitle, type, temporary }) => (
 						<button key={ref.viewId} onClick={() => choose(ref)}>
 							<span className="grow">
 								<b>{title}</b>
-								<small>{viewTitle}</small>
+								<small>
+									{type}
+									{(layouts.get(ref.resourceId) ?? 0) > 1 && " · " + (ref.viewId === ref.resourceId ? "Original layout" : viewTitle)}
+									{temporary && " · From a conversation"}
+								</small>
 							</span>
-							{temporary && <span className="tag">Conversation result</span>}
-							<ArrowRight />
+							{dashboard ? (
+								<span className="add-label"><Plus /> {temporary && saves ? "Save & add" : "Add"}</span>
+							) : <ArrowRight />}
 						</button>
 					))}
 					{remote}
 				</div>
 			) : (
-				<p className="muted">{search ? "No matching views." : "No other views are available yet."}</p>
+				<p className="muted">{search ? "No matches. Try another name." : parent.received
+					? "Open a separate invitation for the item you want to add."
+					: "Nothing to add yet. Start a new conversation and try an example first."}</p>
 			)}
+			<small className="row picker-note">
+				<LockKeyhole />
+				<span className="grow">
+					{dashboard ? "Sharing this dashboard won’t give anyone access to the items you add." :
+						<>“{parent.title}” receives only the selected IDs. Sharing it won’t grant access to the original.
+							{saves && choices.some(choice => choice.temporary) &&
+								" If the app saves a link to a conversation result, D3 keeps that result in your Library."}
+						</>}
+				</span>
+			</small>
 		</Modal>,
 		document.body,
 	)

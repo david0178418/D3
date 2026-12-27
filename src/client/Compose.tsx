@@ -1,8 +1,12 @@
-import { useModelPause } from "./connection"
+import { OfflineContext, useModelPause } from "./connection"
 import { isCloud } from "../providers"
 import { ProviderDetails, useAI } from "./RemoteAI"
-import { useState, type ReactNode, type Ref } from "react"
-import { ArrowUp, Bot, ImagePlus, MessagesSquare, PanelsTopLeft, ShieldCheck, X } from "lucide-react"
+import { ConnectAI } from "./Providers"
+import { useContext, useState, type ReactNode, type Ref } from "react"
+import {
+	ArrowUp, ArrowUpRight, Check, ChevronDown, ChevronsLeftRight, ChevronUp, Circle, CircleCheck,
+	Globe, ImagePlus, Info, MessagesSquare, Monitor, PanelsTopLeft, Plug, ShieldCheck, X,
+} from "lucide-react"
 import type { Reference } from "../applications"
 import { canBind } from "../bindings"
 import { reviewedHistory } from "../conversation"
@@ -15,11 +19,13 @@ import {
 	type DataResource,
 	type Resource,
 	type Task,
+	type Workspace,
 } from "../shared"
 import { AppInputs, AppReview, type Build } from "./AppCompose"
 import { HistoryPreview } from "./HistoryPreview"
 import { type Panel } from "./api"
 import { sampleImages } from "./samples"
+import { itemNoun } from "./item-labels"
 
 export const Modal = function ({
 	title,
@@ -71,8 +77,46 @@ export const readImages = async function (files: FileList | null): Promise<[stri
 	return [await read(one), await read(two)]
 }
 
+type DraftContent = {
+	text: string
+	images?: [string, string]
+	loading?: Promise<[string, string]>
+	error?: string
+}
+
+// The workspace shell keeps the unsent draft through navigation, including provider setup.
+// Only user input belongs here. Context, destination and approvals stay with the composer.
+export const useNewDraft = function (w?: Workspace) {
+	const scope = JSON.stringify([w?.workspaceId ?? w?.desktopId, w?.deviceId])
+	const [draft, setDraft] = useState<DraftContent & { scope: string }>({ scope, text: "" })
+	if (draft.scope !== scope) setDraft({ scope, text: "" })
+	const change = function (next: Partial<DraftContent>) {
+		setDraft((current) => current.scope === scope ? { ...current, ...next } : current)
+	}
+	const attach = async function (files: FileList | null) {
+		const loading = readImages(files)
+		change({ loading, error: undefined })
+		try {
+			const images = await loading
+			setDraft(current => current.loading === loading ? { ...current, images, loading: undefined } : current)
+		} catch (error) {
+			setDraft(current => current.loading === loading ? { ...current, error: String(error), loading: undefined } : current)
+		}
+	}
+	return {
+		...draft,
+		change: (text: string) => change({ text }),
+		setImages: (images?: [string, string]) => change({ images, loading: undefined, error: undefined }),
+		attach,
+		// The owner may have left the approval screen and started a new
+		// draft before the desktop acknowledged the submitted one.
+		clearSubmitted: () => setDraft(current => current === draft ? { scope, text: "" } : current),
+	}
+}
+
 type Props = Panel & {
 	reload: () => Promise<void>
+	newDraft?: ReturnType<typeof useNewDraft>
 	source?: Resource
 	app?: Application
 	personalFor?: string
@@ -85,13 +129,15 @@ type Props = Panel & {
 		prepare: (active: boolean) => void
 		text: string
 		change: (text: string) => void
+		clearSubmitted: () => void
 		editor: Ref<HTMLTextAreaElement>
 		side: (question: string) => void
 	}
 }
 
-export const Compose = function ({ w, send, source, app, personalFor, data, task, busy, draft, reload }: Props) {
+export const Compose = function ({ w, send, source, app, personalFor, data, task, busy, draft, newDraft, reload }: Props) {
 	const pause = useModelPause()
+	const offline = useContext(OfflineContext)
 	const suggestion = draft?.suggestion
 	const preparing = !!draft?.preparing
 	const canPrepare = suggestion && (!suggestion.revise || suggestion.revise === app?.id)
@@ -105,15 +151,18 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 	const revising = preparing && suggestion?.revise ? app : undefined
 	const context = source ?? (!task ? app : undefined)
 	const appMode = !!data || !!personalFor || preparing
-	const [localPrompt, setLocalPrompt] = useState("")
-	const prompt = draft?.text ?? localPrompt
-	const setPrompt = draft?.change ?? setLocalPrompt
+	const localDraft = useNewDraft(w)
+	const content = newDraft ?? localDraft
+	const { images, setImages, loading, error } = content
+	const prompt = draft?.text ?? content.text
+	const setPrompt = draft?.change ?? content.change
 	const command = draft && prompt.trim().match(/^\/(?:side|btw)(?:\s+(.*))?$/is)
-	const { picker, model: selected, provider, available } = useAI(
+	const [setup, setSetup] = useState(false)
+	const { picker, model: selected, provider, available, supported, error: hostError, unavailable } = useAI(
 		w, task?.model ?? task?.grant, task?.executionHost ?? task?.grantHost,
+		offline ? undefined : () => setSetup(true),
 	)
-	const [images, setImages] = useState<[string, string]>()
-	const [error, setError] = useState("")
+	const canConnect = supported && !!w.desktopId && !offline
 	const [approve, setApprove] = useState<string>()
 	const [saveResult, setSaveResult] = useState(false)
 	const [remember, setRemember] = useState(false)
@@ -153,12 +202,12 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 		const result = await send({ ...request, selectSkills }, provider.target)
 		setReview(undefined)
 		if (result) {
-			if (!preparing) setPrompt("")
+			if (!preparing) content.clearSubmitted()
 			setAdditions([])
 		}
 	}
 	const run = async function (permission: "once" | "remember" | "granted") {
-		if (pause || busy || appMode || !provider || !prompt.trim()) return
+		if (pause || busy || loading || appMode || !provider || !prompt.trim()) return
 		if (permission === "granted" ? !allowed : approve !== scope) return
 		const result = await send({
 			op: "run",
@@ -180,26 +229,27 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 		}, provider.target)
 		setApprove(undefined)
 		if (result) {
-			setImages(undefined)
-			setPrompt("")
+			content.clearSubmitted()
+			draft?.clearSubmitted()
 			setRemember(false)
 			setSaveResult(false)
 		}
 	}
 	const ask = function () {
-		if (busy || review || approve || !prompt.trim()) return
+		if (busy || loading || review || approve || !prompt.trim()) return
 		if (draft && command) {
 			draft.side(command[1] ?? "")
 			setPrompt("")
 			return
 		}
+		if (!available && canConnect) return setSetup(true)
 		if (pause || !selected) return
 		if (appMode) return setReview(requestScope)
 		if (allowed) return run("granted")
 		setApprove(scope)
 	}
 	return (
-		<div className="stack">
+		<div className="stack compose-block">
 			<div className="composer">
 				{suggestion && draft && (
 					<div className="row between">
@@ -225,33 +275,32 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 				)}
 				{!appMode && context && (
 					<div className="context">
-						Using {context.title} · v{context.history.length}
+						Using {context.title}
 					</div>
 				)}
 				{allowed && <HistoryPreview history={history} />}
 				<textarea
 					ref={draft?.editor}
 					readOnly={!!approve || !!review}
-					rows={3}
+					rows={newDraft ? 2 : 3}
 					maxLength={8000}
 					value={prompt}
 					placeholder={
 						!revising && owner
-							? "Describe a view, such as a board grouped by category…"
+							? "Describe a layout, such as a board grouped by category…"
 							: revising
-								? "What would you like to change about this view?"
+								? "What would you like to change?"
 								: appMode
 									? "Describe an app and how you want to use it…"
 									: task
-										? "Continue this task…"
-										: "What would you like to work on?"
+										? "Continue this conversation…"
+										: "Ask a question or describe a tool…"
 					}
 					onChange={(e) => setPrompt(e.target.value)}
 					onKeyDown={(e) => {
 						if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) void ask()
 					}}
 				/>
-				<ProviderDetails provider={provider} />
 				{appMode && (
 					<AppInputs
 						reload={reload}
@@ -274,69 +323,86 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 					</div>
 				)}
 				{!appMode && error && <p className="danger">{error}</p>}
-				<div className="row">
-					{!appMode && (
-						<label className="button">
-							<ImagePlus /> Two images
+				<div className="row draft-actions">
+					{!appMode && !command && (
+						<label className="button attach">
+							<ImagePlus /> {loading ? "Reading images…" : images ? "Replace images" : "Attach two images"}
 							<input
 								type="file"
 								hidden
 								multiple
 								accept="image/jpeg,image/png,image/webp"
-								onChange={async (e) => {
-									const input = e.target
-									try {
-										setError("")
-										setImages(await readImages(input.files))
-									} catch (e) {
-										setError(String(e))
-									} finally {
-										input.value = ""
-									}
+								onChange={(e) => {
+									void content.attach(e.target.files)
+									e.target.value = ""
 								}}
 							/>
 						</label>
 					)}
-					<div className="row model">
-						<Bot />
-						{picker}
-					</div>
-					<button
-						className="primary submit"
-						disabled={busy || (!!pause && !command) || !prompt.trim() || (!selected && !command)}
-						onClick={ask}
-					>
-						{command ? (
-							<>
-								<MessagesSquare /> Side chat
-							</>
-						) : appMode ? (
-							<>
-								<ShieldCheck /> Review request
-							</>
-						) : (
-							<>
-								<ArrowUp /> Send
-							</>
-						)}
-					</button>
+					{canConnect && (setup || (!command && !available)) && (
+						<button className={setup ? "" : "primary"} onClick={() => setSetup(!setup)}>
+							{setup ? <><ChevronUp /> Close setup</> : <><Plug /> Connect AI</>}
+						</button>
+					)}
+					{!command && available && (
+						<div className="model">
+							{provider && (
+								<>
+									{online ? <Globe /> : <Monitor />}
+									<span>
+										<b>{provider.host}</b>
+										{!online && "Ollama · "}{selected}
+									</span>
+									<ChevronDown />
+								</>
+							)}
+							{picker}
+						</div>
+					)}
+					{(command || available) && (
+						<button
+							className="primary submit"
+							disabled={busy || !!loading || !prompt.trim() || (!command && (!!pause || !selected))}
+							onClick={ask}
+						>
+							{command ? (
+								<><MessagesSquare /> Side chat</>
+							) : allowed ? (
+								<><ArrowUp /> Send</>
+							) : (
+								<><ShieldCheck /> Review request</>
+							)}
+						</button>
+					)}
 				</div>
 			</div>
-			{!appMode && selected && (
-				<label className="muted">
-					<input type="checkbox" checked={saveResult} onChange={(e) => setSaveResult(e.target.checked)} />{" "}
-					Save the next result to Resources
-				</label>
-			)}
+			{!command && <ProviderDetails provider={provider} />}
 			{pause && <small>{pause}</small>}
-			{!pause && !available && (
-				<small>
-					Try the examples without a model. For custom requests, open Settings → Providers.
-				</small>
+			{!offline && !canConnect && <small>Update the connected desktop to choose an AI provider.</small>}
+			{canConnect && !available && unavailable && <small>The selected AI provider is unavailable.</small>}
+			{hostError && <small>Couldn’t check other desktops. D3 will check again.</small>}
+			{canConnect && setup && <ConnectAI w={w} reload={reload} />}
+			{!command && !pause && !setup && canConnect && !available && (
+				prompt.trim() || images ? (
+					<p className="draft-notice">
+						<Info /> Your draft stays here while you connect AI. You’ll review it before sending.
+					</p>
+				) : (
+					<small>Custom requests use AI. You’ll review your first request before sending.</small>
+				)
 			)}
-			{allowed && (
+			{!command && !appMode && selected && (
+				<details className="draft-options">
+					<summary>Advanced options{saveResult && " · Saving the next result separately"}</summary>
+					<label>
+						<input type="checkbox" checked={saveResult} onChange={(e) => setSaveResult(e.target.checked)} />{" "}
+						Save the next result separately so it stays if you delete this conversation
+					</label>
+				</details>
+			)}
+			{!command && allowed && (
 				<small>
-					Allowed for this task · request, recent messages and selected content to local Ollama{" "}
+					Allowed for this conversation · request, recent messages and selected content to local Ollama{" "}
 					<button onClick={() => task && send({ op: "forget", id: task.id })}>Revoke</button>
 				</small>
 			)}
@@ -347,7 +413,7 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 							op: "run",
 							source: source.id,
 							version: source.history.length,
-							prompt: images ? "Use this comparison with a new pair." : "Open this resource in a new task.",
+							prompt: images ? "Use this comparison with a new pair." : `Open this ${itemNoun(source)} in a new conversation.`,
 							images,
 							request: { via: "reuse" },
 						})
@@ -355,13 +421,13 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 				>
 					{input?.kind === "compare" && images
 						? "Compare new pair without AI"
-						: "Start with this resource without AI"}
+						: `Use this ${itemNoun(source)} without AI`}
 				</button>
 			)}
 			{review && (
 				<Modal
 					title={
-						revising ? "Review revision" : request.personalFor ? "Review new view" : "Review new resource"
+						revising ? "Review revision" : request.personalFor ? "Review new layout" : "Review new app"
 					}
 					close={() => setReview(undefined)}
 				>
@@ -411,17 +477,18 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 								</details>
 							)}
 							<p>
-								App generation and revisions require separate approval. Image pixels, side chats and other tasks stay out. The model can request a calculation. {provider.catalog.sandbox}
+								App generation and revisions require separate approval. Image pixels, side chats and other conversations stay out. The model can request a calculation. {provider.catalog.sandbox}
 							</p>
+							{saveResult && <p>The next result will stay saved if you delete this conversation.</p>}
 							{rememberable && (
 								<label>
 									<input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />{" "}
-									Allow future conversation requests in this task for this model, including recent messages, guest
+									Allow future requests in this conversation for this model, including recent messages, guest
 									replies and selected content. Revoke in Settings.
 								</label>
 							)}
 							<button className="primary" disabled={busy || !!pause} onClick={() => run(rememberable && remember ? "remember" : "once")}>
-								<ShieldCheck /> {rememberable && remember ? "Allow for this task" : "Allow once"}
+								<ShieldCheck /> {rememberable && remember ? "Allow for this conversation" : "Allow once"}
 							</button>
 						</>
 					)}
@@ -442,44 +509,47 @@ export const Examples = function ({ send, busy }: Pick<Panel, "send"> & { busy: 
 		})
 	}
 	return (
-		<div className="stack">
+		<div className="stack example-block">
 			<div className="row between">
 				<h2>Try an example</h2>
-				<small>No model needed</small>
+				<small><CircleCheck /> No sign-in or AI needed</small>
 			</div>
 			<div className="examples">
-				<button disabled={busy} onClick={() => run("compare")}>
-					<div className="art">
-						<img src={images[1]} />
-						<img src={images[0]} />
-						<i />
-					</div>
-					<b>Compare images</b>
-					<small>Slide, choose and share</small>
-				</button>
 				<button disabled={busy} onClick={() => run("list")}>
 					<div className="art paper">
 						<div>
-							✓　
-							<span /> <br />
-							○　
-							<span />
-							<br />
-							○　
-							<span />
+							<span><Check /><i /></span>
+							<span><Circle /><i /></span>
+							<span><Circle /><i /></span>
+							<span><Circle /><i /></span>
 						</div>
 					</div>
-					<b>Organize a list</b>
-					<small>Correct a group and keep it</small>
+					<div className="example-copy">
+						<b>Organize a list <ArrowUpRight /></b>
+						<small>Group groceries by aisle and check off items as you shop.</small>
+					</div>
+				</button>
+				<button disabled={busy} onClick={() => run("compare")}>
+					<div className="art split">
+						<img src={images[1]} />
+						<img src={images[0]} />
+						<span><ChevronsLeftRight /></span>
+					</div>
+					<div className="example-copy">
+						<b>Compare images <ArrowUpRight /></b>
+						<small>Slide between two pictures and choose your favorite.</small>
+					</div>
 				</button>
 				<button disabled={busy} onClick={() => run("chart")}>
 					<div className="art bars">
-						{[48, 72, 38, 92, 61].map((v) => (
+						{[47, 79, 40, 100, 65].map((v) => (
 							<i key={v} style={{ height: v + "%" }} />
 						))}
 					</div>
-					<b>Chart a budget</b>
-					<small>Review monthly spending</small>
+					<div className="example-copy">
+						<b>Chart a budget <ArrowUpRight /></b>
+						<small>Edit monthly expenses and see the chart change.</small>
+					</div>
 				</button>
 			</div>
 		</div>

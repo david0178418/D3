@@ -25,7 +25,7 @@ export const viewSource = function (items: Item[], rootId: string): DataResource
 		const source = items.find((item) => item.id === root.data)
 		if (source?.kind === "data" && !!source.replica === !!root.received) return source
 	}
-	throw new Denied("Choose an available resource.")
+	throw new Denied("Choose an available item.")
 }
 
 // Record requests and direct invitations operate on saved datasets only.
@@ -37,7 +37,7 @@ export const resourceSource = function (items: Item[], rootId: string): DataReso
 		(root?.kind === "application" && root.temporary) ||
 		(source.kind === "resource" && (source.temporary || latest(source).kind === "compare"))
 	)
-		throw new Denied("Choose an available saved resource.")
+		throw new Denied("Choose an available saved item.")
 	return source
 }
 
@@ -104,7 +104,7 @@ export const sourceRows = function (item: Resource | DataResource): AppRow[] {
 	if (item.kind === "data") return records(item)
 	return legacyValues(latest(item)).map((values, index) => {
 		const row = item.rowHistory?.at(-1)?.[index]
-		if (!row) throw new Denied("This resource needs a record index.")
+		if (!row) throw new Denied("This item needs a record index.")
 		return { ...row, values }
 	})
 }
@@ -117,7 +117,7 @@ export const dataContext = function (
 	access: "read" | "edit" | "model",
 ): AppContext {
 	if (!canBind(item)) throw new Denied("This input is no longer available.")
-	if (access === "edit" && !canEdit(item)) throw new Denied("This resource is read-only.")
+	if (access === "edit" && !canEdit(item)) throw new Denied("This item is read-only.")
 	const base = { name, access, title: item.title }
 	const fields = sourceFields(item)
 	if (item.kind === "data")
@@ -136,12 +136,12 @@ export const modelContext = function (items: Item[], references: Reference[], ap
 	const sources = references.map(({ id, name, access }): AppContext => {
 		const item = items.find((i) => i.id === id)
 		if (!item || !canBind(item) || item.kind === "task" || item.kind === "live")
-			throw new Denied("A selected resource is unavailable. Review the inputs.")
+			throw new Denied("A selected item is unavailable. Review the inputs.")
 		if (access === "view") {
 			if (item.kind === "data" || item.defaultView) throw new Denied("Choose a view to embed.")
 			return { name, access, title: item.title, kind: "view", fields: [], records: [] }
 		}
-		if (item.kind === "application") throw new Denied("Choose the resource’s data to access records.")
+		if (item.kind === "application") throw new Denied("Choose the item’s data to access its entries.")
 		return dataContext(item, name, access)
 	})
 	if (!app) return { sources }

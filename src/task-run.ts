@@ -63,7 +63,7 @@ export const finish = function (
 				creation.rows.length !== legacyValues(output.view).length ||
 				new Set(creation.rows).size !== creation.rows.length
 			)
-				throw new Denied("Missing or repeated row IDs in the new resource.")
+				throw new Denied("The new result contains missing or repeated row IDs.")
 			result.rowHistory = [creation.rows.map((id) => ({ id, version: 1 }))]
 		}
 	}
@@ -101,16 +101,16 @@ export const begin = function (
 				source: a.source,
 			}
 	if (task.kind !== "task" || task.status === "working" || task.proposal || task.life.settledAt !== undefined)
-		throw new Denied("Open an idle, active task first.")
+		throw new Denied("Open an active conversation and wait for any running request to finish.")
 	const selected = a.source ? requireItem(state, a.source) : undefined
 	// Starting from an app identifies a revision target only. Its program and
 	// bindings stay out of the conversation request.
 	const app = selected?.kind === "application" && !a.task && !selected.received && !selected.defaultView &&
 		selected.history.length === a.version && (request.via === "ollama" || request.via === "cloud")
 	const source = selected && !app ? current(selected, a.version) : undefined
-	if (source?.temporary && source.task !== task.id) throw new Denied("Keep the reply as a resource first.")
+	if (source?.temporary && source.task !== task.id) throw new Denied("Save this result before using it in another conversation.")
 	if (source && task.source !== source.id && !task.messages.some((m) => m.resource === source.id))
-		throw new Denied("Start a new task for this resource.")
+		throw new Denied("Start a new conversation about this item.")
 	const history =
 		request.via === "ollama" || request.via === "cloud"
 			? reviewedHistory(task, request.historyThrough)
@@ -152,7 +152,7 @@ export const begin = function (
 		}
 	}
 	if (request.via === "reuse") {
-		if (!source || !input) throw new Denied("Select a resource first.")
+		if (!source || !input) throw new Denied("Select an item first.")
 		if (input.kind === "compare" && images) {
 			finish(
 				state,
@@ -168,11 +168,12 @@ export const begin = function (
 			)
 		} else {
 			task.status = "finished"
+			if (!a.task) task.title = source.title
 			task.messages.push({
 				role: "assistant",
 				text: source.fixed
-					? "Here is a fixed snapshot. Changes to the original stay separate."
-					: "Here is the live resource. Changes carry over to every live view.",
+					? "This is a read-only copy. Changes to the original stay separate."
+					: "You’re using the original. Edits here will appear wherever you use it.",
 				resource: source.id,
 			})
 		}
@@ -190,7 +191,7 @@ export const begin = function (
 				view: sampleView(request.example, images),
 				reply: {
 					compare: "Move the divider to compare both versions, then choose one.",
-					list: "Coffee needs an aisle. You can correct any group here.",
+					list: "Coffee needs an aisle. Use Choose group to put it with the other groceries.",
 					chart: "Here is the monthly breakdown.",
 				}[request.example],
 			},

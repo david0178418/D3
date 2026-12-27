@@ -1,3 +1,4 @@
+import { itemType } from "./item-labels"
 import type { Workspace } from "../shared"
 import { restoreSchema } from "../recovery"
 import { z } from "zod"
@@ -69,12 +70,12 @@ export const Sync = function ({ copy, reload, offline }: { offline: boolean } & 
 						</small>
 						{m && !target?.writable && (
 							<small>
-								The original resource or view input is no longer editable. Check access or reopen the view.
-								This edit will not move to another resource.
+								You can no longer edit the original item here. Check access or reopen it.
+								This edit will not move to another item.
 							</small>
 						)}
 						{target?.viewChanged && target.writable && (
-							<small>View changed. Review this input on the same resource before applying.</small>
+							<small>The layout changed. Check this input on the original item before applying.</small>
 						)}
 						{target?.schemaChanged && (
 							<small>
@@ -270,7 +271,7 @@ export const Recovery = function ({ copy, reload, live }: Props & { live: Worksp
 						{stage.confirmed.items.map((i) => (
 							<details key={i.id}>
 								<summary>
-									{i.title} · {i.kind}
+									{i.title} · {itemType(i)}
 								</summary>
 								<button onClick={() => download("D3-item-" + i.id + ".json", JSON.stringify(i))}>
 									Extract item with attachments

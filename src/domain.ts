@@ -112,7 +112,7 @@ export const sharedView = function (state: State, share: Share): Guest {
 		return { ...base, title: item.title, frames: guestFrames(state.items, item, share) }
 	}
 	if (mode === "conversation") return { ...base, title: "Selected messages", snapshot }
-	if (item.kind !== "resource") throw new Denied("Resource unavailable.")
+	if (item.kind !== "resource") throw new Denied("This item is unavailable.")
 	if (mode === "template")
 		return { ...base, title: "Reusable " + latest(item).kind, view: template(latest(item)) }
 	if (mode === "decision")
@@ -173,7 +173,7 @@ const createShare = function (state: State, a: Extract<Action, { op: "share" }>,
 			mode === "decision" &&
 			(!pending(state.items, r) || !r.task || !state.items.some((i) => i.id === r.task))
 		)
-			throw new Denied("Choose a pending comparison with its original task.")
+			throw new Denied("Choose an undecided comparison in its original conversation.")
 		if (mode === "edit" && (r.fixed || latest(r).kind !== "list"))
 			throw new Denied("This view cannot be edited.")
 	}
@@ -192,14 +192,14 @@ export const change = function (
 	if ("revision" in a && a.revision !== revision) throw new Denied(conflict)
 	if ("id" in a && ["share", "life", "copy"].includes(a.op)) {
 		const target = requireItem(state, a.id)
-		if (isRoot(target) && target.temporary) throw new Denied("Save to Resources first.")
+		if (isRoot(target) && target.temporary) throw new Denied("Save this item first.")
 	}
 	switch (a.op) {
 		case "askSide":
 		case "stopSide":
 		case "deleteSide": {
 			const task = requireItem(state, a.task)
-			if (task.kind !== "task") throw new Denied("Choose a task.")
+			if (task.kind !== "task") throw new Denied("Choose a conversation.")
 			if (a.op === "askSide") return askSide(state.items, task, a)
 			manageSide(task, a)
 			break
@@ -215,11 +215,11 @@ export const change = function (
 		case "replaceDefault": {
 			const root = requireItem(state, a.id)
 			if (!isRoot(root) || root.temporary || (root.kind === "application" && root.received))
-				throw new Denied("Only the owner can replace the default view of a saved resource.")
+				throw new Denied("Only the owner can replace the original layout of a saved item.")
 			const current = defaultView(state.items, root)
 			const next = resolveView(state.items, { resourceId: root.id, viewId: a.replacement })
 			if (next?.kind !== "application" || next.personalFor !== root.id || next.id === current.id)
-				throw new Denied("Choose a different view of this resource first.")
+				throw new Denied("Choose a different layout for this item first.")
 			if (state.items.some((item) => item.kind === "task" && item.buildingWith?.includes(current.id)))
 				throw new Denied("Finish the active request first.")
 			// Individual view invitations end with their interface. A Phase 3
@@ -258,7 +258,7 @@ export const change = function (
 		case "stop":
 		case "forget": {
 			const task = requireItem(state, a.id)
-			if (task.kind !== "task") throw new Denied("Choose a task.")
+			if (task.kind !== "task") throw new Denied("Choose a conversation.")
 			if (a.op === "forget") {
 				delete task.grant
 				delete task.grantIncludesHistory
@@ -320,7 +320,7 @@ export const change = function (
 			switch (a.action) {
 				case "pin":
 					if (item.kind !== "task")
-						throw new Denied("Use Add resource in a dashboard to keep this view there.")
+						throw new Denied("Open a dashboard and choose Add to dashboard.")
 					item.life.pinned = !item.life.pinned
 					break
 				case "settle":
@@ -346,7 +346,7 @@ export const change = function (
 							s.requires.some((id) => removed.has(id)),
 					)
 					if (a.revision !== revision || subject.running || blocked)
-						throw new Denied("Stop work and remove dependent tasks or views first.")
+						throw new Denied("Stop work and remove dependent conversations or layouts first.")
 					removeItems(state, removed)
 					if (item.kind === "application" && item.personalFor) return { open: item.personalFor }
 					break
@@ -373,7 +373,7 @@ export const change = function (
 			break
 		case "downgrade": {
 			const share = state.shares.find(s => s.id === a.id && s.mode === "resource")
-			if (!share) throw new Denied("This resource link is unavailable.")
+			if (!share) throw new Denied("This sharing link is unavailable.")
 			share.access = "read"
 			break
 		}

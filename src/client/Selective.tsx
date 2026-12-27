@@ -1,3 +1,4 @@
+import { itemType } from "./item-labels"
 import { useContext, useMemo, useState } from "react"
 import { AppWindow, Check, ChevronRight, CloudDownload, Database, Layers3, MessageSquare } from "lucide-react"
 import { section } from "../lifecycle"
@@ -12,9 +13,12 @@ export const remoteRows = function (w: Workspace, tab: string, query: string, no
 	const local = new Set(w.items.map((item) => item.id))
 	return w.index
 		.filter((item) => {
-			if (item.hidden || local.has(item.id) || (item.expires !== undefined && item.expires <= now))
+			if (local.has(item.id) || (item.expires !== undefined && item.expires <= now))
 				return false
-			if (query) return item.title.toLowerCase().includes(query)
+			// Search includes work still in a conversation. Attached data and
+			// personal layouts are always reached through the item they belong to.
+			if (item.hidden && (!query || item.kind === "data" || item.personalFor)) return false
+			if (query) return [item.title, itemType(item)].join(" ").toLowerCase().includes(query)
 			const where = section(item.life, now)
 			if (tab === "Conversations") return where === "active" && item.kind === "task"
 			if (tab === "Resources") return where === "active" && item.kind !== "task"
@@ -43,6 +47,8 @@ export const SelectiveRows = function ({
 	return (
 		<div className="rows">
 			{rows.map((item) => {
+				const conversation = item.hidden && w.index?.find(entry =>
+					entry.kind === "task" && item.dependencies.includes(entry.id))
 				const Icon =
 					item.kind === "task"
 						? MessageSquare
@@ -53,13 +59,14 @@ export const SelectiveRows = function ({
 								: Layers3
 				return (
 					<div key={item.id} className="library-entry">
-						<button className="grow" onClick={() => open(item.id)}>
+						<button className="grow" onClick={() => open(conversation ? conversation.id : item.id)}>
 							<span className={"tile " + item.kind}>
 								<Icon />
 							</span>
 							<span className="grow">
 								<b>{item.title}</b>
 								<small>
+									{itemType(item)} · {item.hidden && "In conversation · "}
 									{offline ? "Reconnect to open" : "On desktop"} · {date(item.updated)}
 								</small>
 							</span>
@@ -164,7 +171,7 @@ export const SelectiveStorage = function ({ copy, reload }: Props) {
 				<b>{size(usage.recentBytes)}</b>
 			</div>
 			<p>
-				Home and offline pins include their inputs and views. Older unpinned items may be cleared when space
+				Home and offline pins include their inputs and layouts. Older unpinned items may be cleared when space
 				runs low.
 			</p>
 			{copy.cache.pins.map((id) => (
@@ -209,7 +216,7 @@ export const useRemoteChoices = function (
 				(!local.has(entry.id) || more.has(entry.id)) &&
 				!exclude.includes(entry.id) &&
 				(!entry.expires || entry.expires > Date.now()) &&
-				entry.title.toLowerCase().includes(query),
+				[entry.title, itemType(entry)].join(" ").toLowerCase().includes(query),
 		)
 		.map(({ id, title, hidden }) => (
 			<button
@@ -228,16 +235,16 @@ export const useRemoteChoices = function (
 				<span className="grow">
 					<b>
 						{title}
-						{hidden && " · Task only"}
+						{hidden && " · In conversation"}
 					</b>{" "}
 					<small>
 						{offline
-							? "Reconnect to load views"
+							? "Reconnect to open"
 							: loading === id
 								? "Loading…"
 								: local.has(id)
-									? "Load more views"
-									: "Load views"}
+									? "Load other layouts"
+									: "Load item"}
 					</small>
 				</span>
 				<CloudDownload />

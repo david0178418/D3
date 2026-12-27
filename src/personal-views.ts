@@ -20,7 +20,7 @@ export const personalContext = function (
 ) {
 	const source = viewSource(items, id)
 	if (view && (view.personalFor !== id || view.data !== source?.id))
-		throw new Denied("Choose a personal view of this resource.")
+		throw new Denied("Choose one of your layouts for this item.")
 	if (source && references.some((r) => r.id === source.id && r.access !== "view"))
 		throw new Denied("The owner’s records are already available in this view.")
 	const { sources } = modelContext(items, references)

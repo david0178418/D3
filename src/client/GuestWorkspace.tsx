@@ -183,7 +183,7 @@ export const GuestWorkspace = function ({ workspace, invite }: { workspace: stri
 	return <main className="guest stack">
 		<div className="row between">
 			<a className="brand" href="/">D3</a>
-			<span className="tag">Shared workspace</span>
+			<span className="tag">Shared with you</span>
 			<small>{status}{!!pending.length && " · " + pending.length + " pending"}</small>
 		</div>
 		{error && <p className="danger">{error}</p>}
@@ -199,7 +199,9 @@ export const GuestWorkspace = function ({ workspace, invite }: { workspace: stri
 		{copy && copy.access.length > 0 && <>
 			<InstallHelp />
 			{copy.catalog.length > 1 && <select value={copy.last} onChange={(e) => choose(e.target.value)}>
-				{copy.catalog.map((entry) => <option key={entry.key} value={entry.key}>{entry.title} · {entry.kind}</option>)}
+				{copy.catalog.map((entry) => <option key={entry.key} value={entry.key}>
+					{entry.title} · {entry.kind === "chat" ? "Conversation" : entry.kind === "view" ? "View" : "All records"}
+				</option>)}
 			</select>}
 			{!selected && <p>No shared items are available yet.</p>}
 			{selected && <section className="card stack" key={selected.key}>

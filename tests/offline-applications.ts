@@ -190,6 +190,7 @@ try {
 	await expectRows(page, "Butter✓")
 	await page.close()
 	page = await openItem(child.id)
+	await page.getByRole("button", { name: "More", exact: true }).click()
 	await page.getByRole("combobox").first().selectOption({ label: "Personal" })
 	await expectRows(page, "Milk Butter✓")
 	await clickInView(page, "Remove")
@@ -200,7 +201,7 @@ try {
 		(await rows(desktop, child)).map((r) => r.values),
 		[{ label: "Milk", done: false }],
 	)
-	await page.getByText("Make preferred").click()
+	await page.getByText("Open this layout first").click()
 	await page.getByText("Opens first").waitFor()
 	await page.close()
 
@@ -208,13 +209,14 @@ try {
 	// still points to the same resource and has the same schema.
 	await context.setOffline(true)
 	page = await openItem(child.id)
+	await page.getByRole("button", { name: "More", exact: true }).click()
 	await page.getByText("Opens first").waitFor()
-	await page.getByRole("combobox").first().selectOption({ label: "Default view" })
+	await page.getByRole("combobox").first().selectOption({ label: "Default layout" })
 	await clickInView(page, "Rename")
 	await expectRows(page, "Oat")
 	await desktop.action({ op: "restore", id: child.id, version: 1, from: 1 })
 	await online(page)
-	await page.getByText(/View changed. Review this input/).waitFor()
+	await page.getByText(/The layout changed. Check this input/).waitFor()
 	assert.equal((await rows(desktop, child))[0]?.values.label, "Milk")
 	await page.getByText("Discard change").click()
 	await page.getByText(/pending on this device/).waitFor({ state: "hidden" })
@@ -319,6 +321,7 @@ try {
 	page = await openItem(child.id, false, true)
 	await page.getByText(/Network isolation unavailable/).waitFor()
 	assert.equal(await page.locator("iframe").count(), 0)
+	await page.getByRole("button", { name: "More", exact: true }).click()
 	await page.getByText("Manage records").click()
 	await page.getByText("Milk", { exact: true }).waitFor()
 	console.log("Offline search and refusal to execute without isolation passed")

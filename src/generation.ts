@@ -33,7 +33,7 @@ const creation = z.strictObject({
 const createFormat = outputFormat(creation)
 const reviseFormat = outputFormat(presentation)
 
-const instructions = `Write a complete compact interactive application. Include functional controls for EVERY requested user action. Return JSON only with title, reply (one sentence) and program {html, css, js}.
+const instructions = `Write a complete compact interactive application. Include functional controls for EVERY requested user action. In replies and interface labels, use the item’s name or type. Call alternate views layouts. Return JSON only with title, reply (one sentence) and program {html, css, js}.
 ${conversationGuide}
 html is a body fragment. css and js contain plain CSS and vanilla JavaScript without tags. Use a polished responsive design. No external dependencies, networking, navigation, browser storage, dialogs, inline handlers or script tags. Start immediately: the DOM is already loaded. Use addEventListener for user actions. Use textContent for data. Keep code concise.
 Only use this lowercase d3 API for persistence:
@@ -130,7 +130,7 @@ export const discover = async function (
 	)
 	const selection = schema.safeParse(response)
 	if (!selection.success)
-		throw Error("The model did not return a valid selection. Choose resources manually.")
+		throw Error("The model did not return a valid selection. Choose items manually.")
 	const { data } = selection
 	const owner = "viewOf" in data && typeof data.viewOf === "number" ? data.viewOf : 0
 	return { matches: new Set(data.matches), owner }

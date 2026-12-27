@@ -37,7 +37,7 @@ const Privacy = function () {
 			</small>
 			<small>
 				D3 keeps credentials on this desktop. Your paired devices can use the connection and see
-				your account label, saved tasks and replies. Sign out to revoke the session or disconnect in ChatGPT settings.
+				your account label, saved conversations and replies. Sign out to revoke the session or disconnect in ChatGPT settings.
 				D3 retains the desktop ID, email label and account and workspace registration IDs for reconnection.
 			</small>
 		</div>
@@ -112,7 +112,7 @@ export const ChatGPT = function ({ w, reload }: WorkspaceProps & { reload: () =>
 					<div className="row">
 						{pending === "login" ? (
 							<>
-								<small>Finish in your desktop browser. Keep Settings open.</small>
+								<small>Finish in your desktop browser. Keep this panel open.</small>
 								<button onClick={() => running.current?.abort()}>Cancel</button>
 							</>
 						) : (
@@ -164,7 +164,7 @@ export const ChatGPT = function ({ w, reload }: WorkspaceProps & { reload: () =>
 			{welcome && (
 				<Modal title="You’re using your ChatGPT plan" close={close}>
 					<p>
-						Choose a model in Settings, then select ChatGPT in the composer.
+						Choose a model under ChatGPT, then select ChatGPT beside your draft.
 						Requests you approve use your plan allowance or permitted credits.
 						Review limits and credit permissions in ChatGPT settings.
 					</p>

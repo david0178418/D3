@@ -154,10 +154,10 @@ export const projectOwnerAction = function (state: LocalState, request: OwnerAct
 	const item = state.items.find((i) => i.id === action.id)
 	if (!item) throw new Denied("This item is unavailable.")
 	if (action.op === "life") {
-		if (isRoot(item) && item.temporary) throw new Denied("Save to Resources first.")
+		if (isRoot(item) && item.temporary) throw new Denied("Save this item first.")
 		switch (action.action) {
 			case "pin":
-				if (item.kind !== "task") throw new Denied("Use Add resource in a dashboard to keep this view there.")
+				if (item.kind !== "task") throw new Denied("Open a dashboard and choose Add to dashboard.")
 				item.life.pinned = !item.life.pinned
 				break
 			case "reopen":
@@ -191,7 +191,7 @@ export const projectOwnerAction = function (state: LocalState, request: OwnerAct
 		if (
 			!resolveView(state.items, { resourceId: item.id, viewId: action.view ?? item.defaultView ?? item.id })
 		)
-			throw new Denied("Choose a view of this resource.")
+			throw new Denied("Choose a layout for this item.")
 		item.preferredView = action.view
 		item.updated = now
 		return {}
@@ -209,7 +209,7 @@ export const projectOwnerAction = function (state: LocalState, request: OwnerAct
 		return {}
 	}
 	if (item.kind !== "resource" || !("version" in action) || item.history.length !== action.version)
-		throw new Denied("The resource changed. Review the latest version.")
+		throw new Denied("This item changed. Review the latest version.")
 	switch (action.op) {
 		case "edit":
 		case "choose":
@@ -223,7 +223,7 @@ export const projectOwnerAction = function (state: LocalState, request: OwnerAct
 		}
 		case "copy": {
 			if (item.temporary || state.items.some((i) => i.id === operation))
-				throw new Denied("Cannot copy this resource.")
+				throw new Denied("Cannot copy this item.")
 			const common = { id: operation, updated: now, title: action.title, life: { pinned: false } }
 			state.items.push(
 				action.live

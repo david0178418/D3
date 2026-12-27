@@ -52,7 +52,7 @@ const Preview = function ({ review }: { review: Review }) {
 		<>
 			<p>
 				Send this question and the context below to <b>{review.provider.description}</b>.
-				Only text is included. The reply can’t run tools or change the task.
+				Only text is included. The reply can’t run tools or change the conversation.
 			</p>
 			<div className="quote">{question}</div>
 			<HistoryPreview history={parent} label="Main conversation" />
@@ -192,8 +192,8 @@ export const SidePanel = function ({ task, w, busy, send, side, add }: Props) {
 					<div className="side-intro stack">
 						<MessagesSquare />
 						<h3>Ask a question on the side</h3>
-						<p>Start with the current conversation. Follow-ups stay here, even while the main task runs.</p>
-						<small>Saved with this task. Guests can’t see side chats.</small>
+						<p>Start with the current conversation. Follow-ups stay here, even while the main request runs.</p>
+						<small>Saved with this conversation. Guests can’t see side chats.</small>
 					</div>
 				)}
 				{chat?.turns.map(({ prompt: question, result }, index) => (
@@ -241,7 +241,7 @@ export const SidePanel = function ({ task, w, busy, send, side, add }: Props) {
 			<div className="stack side-footer">
 				{error && <small className="danger">{error}</small>}
 				{settled ? (
-					<small>Reopen the main task to continue.</small>
+					<small>Reopen the main conversation to continue.</small>
 				) : chat && working ? (
 					<div className="row controls">
 						<span className="spin" />

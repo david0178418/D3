@@ -24,6 +24,21 @@ const workspace = function () {
 	return { state, commit, issue, first, second, board, fields, program }
 }
 
+test("a guest invitation cannot include inputs added after access was reviewed", () => {
+	const { state, commit, first, board } = workspace()
+	const request = { op: "issue", scope: "view", target: first.id, name: "A", access: "view", conversations: false }
+	const reviewed = crypto.randomUUID()
+	first.bindings = [...board.bindings]
+	const current = crypto.randomUUID()
+	expect(() => serveInvitations(state, { ...request, revision: reviewed }, commit, current)).toThrow(Denied)
+	expect(state.invitations?.length ?? 0).toBe(0)
+	const issued = serveInvitations(state, { ...request, revision: current }, commit, current).issued
+	if (!issued) throw Error("Missing invitation")
+	const access = visit(state, { device: crypto.randomUUID(), invite: issued.id, code: issued.code,
+		reads: [{ key: "view:" + first.id }] }, commit)
+	expect(access.contents[0]?.inputs).toHaveLength(2)
+})
+
 test("a view inherits the least effective dependency, follows future views and loses revoked inputs", () => {
 	const { state, commit, issue, first, second, board, fields, program } = workspace()
 	const device = crypto.randomUUID()

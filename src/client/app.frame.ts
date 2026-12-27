@@ -177,7 +177,7 @@ const connect = function (safe: boolean) {
 	const read = function (name: string) {
 		const input = sources.get(name)
 		if (!input || input.error)
-			throw Error(input?.error || "Access denied. Check the resource name and permissions.")
+			throw Error(input?.error || "Access denied. Check the input name and permissions.")
 		return structuredClone(input.rows)
 	}
 	const subscribe = function (name: string, listener: Listener) {

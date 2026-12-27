@@ -1,0 +1,120 @@
+.modal:has(.share-flow) {
+	width: min(100%, 660px);
+	padding: clamp(16px, 4vw, 30px);
+}
+.modal:has(.share-flow) > .row h2 {
+	font: normal clamp(25px, 4vw, 32px)/1.15 Georgia, serif;
+	flex: 1;
+}
+.share-connection {
+	display: flex;
+	gap: 12px;
+	padding: 15px 17px;
+	border-radius: 12px;
+	color: #7c4e20;
+	background: #fff3dd;
+	font-size: 14px;
+}
+.share-connection > svg {
+	margin-top: 2px;
+}
+.share-connection p {
+	margin-top: 4px;
+}
+.share-connection summary {
+	padding: 6px 0 0;
+	color: inherit;
+	font-weight: 650;
+}
+.share-menu h3 {
+	margin-top: 3px;
+	font-size: 17px;
+}
+.share-menu .share-option {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr) auto;
+	gap: 14px;
+	text-align: left;
+	width: 100%;
+	background: transparent;
+	border-color: transparent;
+	font-size: 16px;
+	padding: 13px 0;
+}
+.share-option + .share-option {
+	border-top: 1px solid var(--line);
+	border-radius: 0;
+}
+.share-menu .share-option:hover {
+	border-color: transparent;
+	border-radius: 10px;
+}
+.share-option > svg {
+	color: var(--teal);
+}
+.share-option small {
+	display: block;
+	margin-top: 4px;
+	font-size: 14px;
+	line-height: 1.45;
+	font-weight: normal;
+}
+.share-symbol {
+	display: grid;
+	place-items: center;
+	width: 42px;
+	height: 42px;
+	border-radius: 12px;
+	background: var(--soft);
+	color: var(--teal);
+}
+.share-symbol svg {
+	width: 20px;
+	height: 20px;
+}
+.share-symbol[data-tone="amber"] {
+	background: #f9e9ca;
+	color: #945313;
+}
+.share-symbol[data-tone="purple"] {
+	background: #e9e8f7;
+	color: #5d5b9f;
+}
+.share-advanced {
+	border-top: 1px solid var(--line);
+	padding-top: 4px;
+	margin-top: -10px;
+}
+.share-advanced summary {
+	color: var(--teal);
+	font-weight: 600;
+}
+.share-fields {
+	align-items: end;
+}
+.share-fields > label {
+	display: grid;
+	gap: 4px;
+	min-width: 0;
+}
+.share-fields > label:first-child,
+.share-fields small {
+	flex: 1 1 200px;
+}
+.share-review summary {
+	color: var(--teal);
+}
+.share-review pre {
+	max-height: 240px;
+	overflow: auto;
+}
+@media (max-width: 480px) {
+	.share-menu .share-option {
+		gap: 9px;
+	}
+	.share-symbol {
+		width: 34px;
+		height: 34px;
+		border-radius: 10px;
+	}
+}

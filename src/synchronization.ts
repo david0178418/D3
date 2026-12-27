@@ -20,7 +20,7 @@ const invitation = function (link: string, code: string) {
 		link !== url.origin + "/" + url.hash ||
 		!url.hash.startsWith("#guest=")
 	)
-		throw new Denied("Use the original D3 resource link from a trusted HTTPS or loopback address.")
+		throw new Denied("Use the original D3 sharing link from a trusted HTTPS or loopback address.")
 	const input = credentials.safeParse({ id: url.hash.slice(7), code })
 	if (!input.success) throw new Denied("Check the invitation link and access code.")
 	return { origin: url.origin, ...input.data }
@@ -55,7 +55,7 @@ const contact = async function (
 		size += part.value.byteLength
 		if (size > 68_000_000) {
 			await reader.cancel()
-			throw new Denied("The shared resource is too large.")
+			throw new Denied("The shared item is too large.")
 		}
 		chunks.push(part.value)
 	}
@@ -170,7 +170,7 @@ export const synchronize = function (current: () => State, commit: Commit, signa
 				if (error instanceof Denied) throw error
 				throw new Denied("Could not reach a compatible D3 owner. Check the link and private network.")
 			})
-			if (result.status !== "active") throw new Denied("This resource invitation is no longer active.")
+			if (result.status !== "active") throw new Denied("This invitation is no longer active.")
 			const key = localViewId(c.origin, result.resourceId, result.viewId)
 			return commit((draft) =>
 				addReplica(draft, c, result, Date.now(), key && (draft.legacyViewIds?.[key] ?? key)),
@@ -178,7 +178,7 @@ export const synchronize = function (current: () => State, commit: Commit, signa
 		}
 		const data = resourceSource(current().items, action.id)
 		const c = current().connections?.find((c) => c.data === data.id)
-		if (!c) throw new Denied("Open a shared resource.")
+		if (!c) throw new Denied("Open a shared item.")
 		await run(c, action.op === "resolveSync" ? action : undefined)
 		return {}
 	}

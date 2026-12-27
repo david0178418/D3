@@ -26,7 +26,7 @@ export const SourceInvitation = function ({
 			const url = URL.parse(link.trim())
 			const invitation = credentials.safeParse({ id: url?.hash.slice(7), code: code.trim() })
 			if (!invitation.success || link.trim() !== location.origin + "/#guest=" + invitation.data.id)
-				throw Error("Use a resource link and code from this desktop.")
+				throw Error("Use a reusable link and code for this item from the same desktop.")
 			const guest = guestSchema.parse(await call("/guest", invitation.data))
 			const id = guest.frames?.[0]?.path[0]?.id
 			const resourceId = guest.frames?.[0]?.resourceId ?? id
@@ -45,8 +45,8 @@ export const SourceInvitation = function ({
 		}
 	}
 	return createPortal(
-		<Modal title={expected ? "Open source invitation" : "Choose a shared resource"} close={() => done()}>
-			<p>Use the separate invitation for this resource. D3 keeps the code private from the other views.</p>
+		<Modal title={expected ? "Open source invitation" : "Choose a shared item"} close={() => done()}>
+			<p>Use the separate invitation for this item. D3 keeps the code private from the other views.</p>
 			<label>
 				Invitation link
 				<input type="url" value={link} onChange={(e) => setLink(e.target.value)} />

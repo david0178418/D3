@@ -33,7 +33,7 @@ export const reviewGrant = function (items: Item[], app: Application, permission
 	if (app.received || !isDefault(items, app) || app.temporary)
 		throw new Denied("Only the owner’s current default view can be shared.")
 	if (new Set(permissions.map((p) => p.id)).size !== permissions.length)
-		throw new Denied("Choose one permission per resource.")
+		throw new Denied("Choose one permission per item.")
 	const views = [{ id: app.id, version: app.history.length }]
 	for (const { id, access } of permissions) {
 		const item = items.find((i) => i.id === id)
@@ -85,7 +85,7 @@ export const resolvePath = function (items: Item[], path: ViewPath, scope?: Scop
 		if (app?.kind !== "application" || app.defaultView || app.history.length !== version)
 			throw new Denied("The application changed or is unavailable. Reopen it.")
 		if (copy && (!app.received || app.data !== copy))
-			throw new Denied("This shared copy changed. Reopen the resource.")
+			throw new Denied("This shared copy changed. Reopen the item.")
 		if (
 			ancestors.some(
 				(parent) => parent.id === id || !parent.bindings.some((b) => b.id === id && b.access === "view"),
@@ -122,7 +122,7 @@ export const readInputs = function (items: Item[], path: ViewPath, scope?: Scope
 	return resolvePath(items, path, scope).map(({ name, writable, source }) =>
 		source
 			? { name, writable, rows: sourceRows(source) }
-			: { name, writable: false, rows: [], error: "Resource unavailable or access removed." },
+			: { name, writable: false, rows: [], error: "This item is unavailable or access was removed." },
 	)
 }
 
@@ -193,7 +193,7 @@ export const directFrame = function (items: Item[], share: Scope): GuestFrame {
 		!currentGrant(items, share) ||
 		(root?.kind !== "application" && root?.kind !== "resource")
 	)
-		throw new Denied("Resource unavailable.")
+		throw new Denied("This item is unavailable.")
 	const writable = share.access === "edit" && canEdit(resourceSource(items, root.id))
 	const view = defaultView(items, root)
 	return {

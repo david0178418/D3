@@ -58,7 +58,7 @@ export const mutate = function (
 		if (before.kind !== "compare" || item.choice)
 			throw new Denied("A decision is already recorded or unavailable.")
 		const origin = state.items.find((i) => i.id === item.task)
-		if (guest && origin?.kind !== "task") throw new Denied("The original task is no longer available.")
+		if (guest && origin?.kind !== "task") throw new Denied("The original conversation is no longer available.")
 		item.decisionShare = guest
 		item.choice = a.choice
 		item.choiceVersion = a.version

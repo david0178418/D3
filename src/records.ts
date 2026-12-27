@@ -56,7 +56,7 @@ const changedRows = function (
 	operation: string,
 ) {
 	if (mutation.op === "insert") {
-		if (rows.length >= 500) throw new Denied("This resource already contains 500 records.")
+		if (rows.length >= 500) throw new Denied("This item has reached the limit of 500 entries.")
 		// An interrupted insert may be retried against another full replica.
 		// Derive the row identity from the operation so both receipts agree.
 		if (rows.some(r => r.id === operation)) throw new Denied("This record already exists.")
@@ -104,7 +104,7 @@ const validatedView = function (kind: string, rows: AppRow[]) {
 					? { kind, ...values[0] }
 					: undefined,
 	)
-	if (!next.success) throw new Denied("This change is incompatible with the original resource.")
+	if (!next.success) throw new Denied("This change doesn’t fit the original item.")
 	return next.data
 }
 
@@ -120,7 +120,7 @@ export const writeRecord = function (items: Item[], request: AppRequest, now: nu
 	if (!write) throw new Denied("Missing operation.")
 	const { operation, mutation } = write
 	const target = resolvePath(items, path, share, now).find((b) => b.name === mutation.name)
-	if (!target?.writable || !target.source) throw new Denied("Write access denied for this resource.")
+	if (!target?.writable || !target.source) throw new Denied("Edit access denied for this item.")
 	writeSource(target.source, operation, mutation, now, path)
 }
 
@@ -133,7 +133,7 @@ export const writeSource = function (
 	bases: Delivery["bases"] = [],
 	receipt: "resource" | "workspace" = "resource",
 ) {
-	if (!canEdit(source)) throw new Denied("Write access denied for this resource.")
+	if (!canEdit(source)) throw new Denied("Edit access denied for this item.")
 	// Keep the original view-path receipt format for existing applications.
 	const fingerprint = digest(JSON.stringify(bases.length ? [scope, mutation, bases] : [scope, mutation]))
 	const prior = source.receipts?.find((r) => r.operation === operation)
@@ -149,7 +149,7 @@ export const writeSource = function (
 		throw new Denied("Invalid record. Check the field names and value types.")
 	// Keep the small-workspace host responsive even if a program writes in a loop.
 	if (JSON.stringify(source).length + JSON.stringify(next).length > 16_000_000)
-		throw new Denied("This resource has reached its local history limit. Export your work in Settings.")
+		throw new Denied("This item has reached its local history limit. Export your work in Settings.")
 	if (next !== before && source.kind === "data") {
 		source.history.push(
 			mutation.op === "remove"
