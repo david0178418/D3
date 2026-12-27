@@ -218,7 +218,7 @@ On iPhone or iPad, use **Share → Add to Home Screen** in Safari. On Android, u
 
 ### Managed access
 
-Packaged releases include the companion address and Cloudflare connector. Source builds default to local use. Operators can follow [D3 companion operations](managed/README.md) for HTTPS, Clerk, `D3_COMPANION_ORIGIN` and capacity limits.
+[D3 desktop releases](https://github.com/david0178418/D3/releases) from 0.5.0 include the [web companion](https://d3.davidgranado.com/) address and Cloudflare connector. Start on your desktop. The companion needs a connected desktop to open a workspace for the first time. Source builds default to local use. Operators can follow [D3 companion operations](managed/README.md) for HTTPS, Clerk, `D3_COMPANION_ORIGIN` and capacity limits.
 
 On a configured desktop, open **Settings → Managed access**, sign in to D3 and confirm the matching code in your browser. An account can register up to three desktops. Use **Allow managed remote access** to control connections and **Approve each new device on a registered desktop** to require review. Signing out stops managed connections and keeps local workspaces and the registration. **Unregister desktop** frees the slot. Direct pairings remain separate.
 

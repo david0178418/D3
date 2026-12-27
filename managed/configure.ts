@@ -26,11 +26,14 @@ const base = z.object({ compatibility_date: z.string() }).loose().parse(
 )
 const worker = {
 	...base, name, account_id: settings.CLOUDFLARE_ACCOUNT_ID,
+	// Persist aggregate capacity alerts, without logging requests or URLs.
+	observability: { redact_query_string: true, logs: { enabled: true, invocation_logs: false } },
 	ratelimits: [{
 		name: "REQUEST_LIMIT", namespace_id: production ? "330501" : "330502",
 		simple: { limit: 180, period: 60 },
 	}],
 	vars: {
+		ALERT_FALLBACK: "workers-logs",
 		COMPANION_ORIGIN: origin, CLERK_ISSUER: issuer, CLERK_PUBLISHABLE_KEY: key,
 		CF_ACCOUNT_ID: settings.CLOUDFLARE_ACCOUNT_ID, CF_ZONE_ID: settings.CF_ZONE_ID,
 		TUNNEL_ZONE: settings.TUNNEL_ZONE, CAPACITY: String(settings.CAPACITY),

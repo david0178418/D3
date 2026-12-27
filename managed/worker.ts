@@ -15,7 +15,8 @@ type Environment = ProviderConfig & {
 	COMPANION_ORIGIN: string
 	CAPACITY: string
 	MONTH_TO_DATE_USD: string
-	ALERT_URL: string
+	ALERT_URL?: string
+	ALERT_FALLBACK?: string
 	OPERATOR_TOKEN: string
 }
 
@@ -43,6 +44,10 @@ export class Coordination {
 				throw new Refusal("Sign in to D3 again.", 401)
 			},
 			async alert(event) {
+				if (!env.ALERT_URL && env.ALERT_FALLBACK === "workers-logs") {
+					console.warn("D3 capacity alert", event)
+					return
+				}
 				if (!env.ALERT_URL?.startsWith("https://")) throw Error("No alert destination.")
 				const res = await fetch(env.ALERT_URL, {
 					method: "POST", headers: { "Content-Type": "application/json" },
@@ -97,8 +102,10 @@ export default {
 		if (url.origin !== env.COMPANION_ORIGIN) return json({}, 404)
 		if (env.REQUEST_LIMIT && (path === "/coord" || path === "/sign-in" || path === "/operations")) {
 			const key = path + ":" + (req.headers.get("CF-Connecting-IP") ?? "unknown")
-			if (!(await env.REQUEST_LIMIT.limit({ key })).success)
-				return json({ error: "Too many requests. Try again in a minute." }, 429)
+			try {
+				if (!(await env.REQUEST_LIMIT.limit({ key })).success)
+					return json({ error: "Too many requests. Try again in a minute." }, 429)
+			} catch { return unavailable() }
 		}
 		if (req.method === "POST" && (path === "/coord" || path === "/operations")) {
 			const origin = req.headers.get("origin")
@@ -111,13 +118,17 @@ export default {
 		// Fixed filenames prevent HTML routing aliases from losing sandbox headers.
 		if (!shell.has(path) && !/^\/[\w-]+\.(html|js|css|png|webmanifest|txt)$/.test(path)) return json({}, 404)
 		const target = new URL(shell.has(path) ? "/index.html" : path, url.origin)
-		const response = await env.ASSETS.fetch(new Request(target, { method: req.method }))
+		let response: Response
+		try {
+			response = await env.ASSETS.fetch(new Request(target, { method: req.method }))
+		} catch { return unavailable() }
 		if (!response.ok) return json({}, 404)
 		const headers = new Headers(response.headers)
 		for (const [key, value] of Object.entries(staticHeaders(path))) headers.set(key, value)
 		return new Response(response.body, { headers })
 	},
 	async scheduled(_event: unknown, env: Environment) {
-		await object(env).fetch(new Request("https://internal/tick", { method: "POST" }))
+		const response = await object(env).fetch(new Request("https://internal/tick", { method: "POST" }))
+		if (!response.ok) throw Error("D3 scheduled maintenance failed.")
 	},
 }
