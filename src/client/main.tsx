@@ -8,15 +8,11 @@ import type { AITarget } from "../remote-ai-protocol"
 import { useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { createRoot } from "react-dom/client"
 import {
-	Archive,
 	AppWindow,
 	Database,
 	ChartColumn,
 	ChevronRight,
-	CircleCheck,
-	Clock3,
 	FileText,
-	Home,
 	Images,
 	Layers3,
 	ListChecks,
@@ -25,7 +21,6 @@ import {
 	Pin,
 	Plus,
 	Search,
-	Settings as Gear,
 	X,
 } from "lucide-react"
 import { z } from "zod"
@@ -62,8 +57,11 @@ import type { Mutation } from "../applications"
 import { ownerReceiptSchema } from "../owner-protocol"
 import { ManagedFailure } from "../managed-protocol"
 import { authorizationRefused, call, chooseWorkspace, date, hosted, params, RequestDenied, workspaceKey, selectionChanged, ownerKey, Incompatible, Unavailable } from "./api"
-import { Compose, Examples } from "./Compose"
-import { RecordPrompt } from "./RecordPrompt"
+import { Compose, Examples, useNewDraft } from "./Compose"
+import { PickerExamples } from "./Composition"
+import { Navigation } from "./Navigation"
+import { StarterHome, isEmptyDashboard, isDashboard } from "./StarterHome"
+import { itemNoun, itemType } from "./item-labels"
 import { ReceiveResource } from "./ResourceSharing"
 import { Work, Viewer } from "./Work"
 import { LiveView } from "./Applications"
@@ -71,15 +69,6 @@ import { isRoot, resolveView } from "../resource-views"
 import { GuestPage } from "./Sharing"
 import { Settings } from "./Settings"
 
-const tabs = [
-	{ name: "Home", icon: Home },
-	{ name: "Conversations", icon: MessageSquare },
-	{ name: "Resources", icon: Layers3 },
-	{ name: "Snoozed", icon: Clock3 },
-	{ name: "Settled", icon: CircleCheck },
-	{ name: "Archive", icon: Archive },
-	{ name: "Settings", icon: Gear },
-]
 const Pair = function ({ invitation }: { invitation?: string }) {
 	const [error, setError] = useState("")
 	const [name, setName] = useState("My phone")
@@ -171,6 +160,7 @@ const matchingChat = function (item: Item, query: string) {
 
 const App = function () {
 	const [w, setW] = useState<Workspace>()
+	const newDraft = useNewDraft(w)
 	const [locked, setLocked] = useState(false)
 	const refused = useSyncExternalStore(subscribeManagedLock, managedLocked)
 	const [tab, setTab] = useState("Home")
@@ -190,7 +180,8 @@ const App = function () {
 	const [alternatives, setAlternatives] = useState<Unavailable["alternatives"]>([])
 	const [previous, setPrevious] = useState<Copy>()
 	const [draft, setDraft] = useState<{ source: string; mutation: Mutation }>()
-	useDesktopActivity(!!w?.background, busy || !!draft || !!copy?.pending.length)
+	const composing = !!newDraft.text || !!newDraft.images || !!newDraft.loading
+	useDesktopActivity(!!w?.background, busy || composing || !!draft || !!copy?.pending.length)
 	const sending = useRef(false)
 	const invitation = params.get("pair") ?? undefined
 	const load = async function (force = true) {
@@ -461,20 +452,19 @@ const App = function () {
 	)
 	const hidden = new Set(w.index?.filter(row => row.hidden).map(row => row.id))
 	const items = w.items
-		.filter(i => !hidden.has(i.id))
+		.filter(i => !hidden.has(i.id) || (search && isRoot(i) && i.temporary))
 		.filter((i) => !(i.kind === "application" && i.personalFor) && !(i.kind === "data" && attached.has(i.id)))
-		.filter((i) => !isRoot(i) || !i.temporary)
+		.filter((i) => search || !isRoot(i) || !i.temporary)
 		.sort((a, b) => Number(pending(w.items, b)) - Number(pending(w.items, a)) || b.updated - a.updated)
 	const selectedItem = w.items.find((i) => i.id === selected)
 	const owner = selectedItem?.kind === "application" && selectedItem.personalFor
 	const item = owner ? w.items.find((i) => i.id === owner) : selectedItem
-	const pins = (w.index ?? items).filter((i) => i.kind === "task" && i.life.pinned && section(i.life, now) === "active")
 	const query = search.toLowerCase()
 	const chatMatches = new Map<string, string>()
 	const remote = remoteRows(w, tab, query, now)
 	const visible = items.filter((i) => {
 		if (search) {
-			if (searchable(i, w.items).includes(query)) return true
+			if (itemType(resolveResource(w.items, i) ?? i).toLowerCase().includes(query) || searchable(i, w.items).includes(query)) return true
 			const match = matchingChat(i, query)
 			if (match) chatMatches.set(i.id, match.id)
 			return !!match
@@ -490,43 +480,28 @@ const App = function () {
 				{list.map((i) => {
 					const Icon = iconFor(items, i)
 					const match = chatMatches.get(i.id)
-					const status = section(i.life, now)
+					const temporary = isRoot(i) && i.temporary
+					const conversation = temporary && w.items.find(entry => entry.id === i.task && entry.kind === "task")
+					const status = section(conversation ? conversation.life : i.life, now)
 					const waiting = pending(w.items, i)
-					const info =
-						i.kind === "task"
-							? i.sideChats?.some(runningTurn)
-								? "Side chat working"
-								: i.status
-							: i.kind === "live"
-								? "Live view"
-								: i.kind === "application"
-									? "Application"
-									: i.kind === "data"
-										? "Data"
-										: i.fixed
-											? "Snapshot"
-											: "Resource"
+					const type = itemType(resolveResource(w.items, i) ?? i)
 					const data = i.kind === "application" && w.items.find((d) => d.id === i.data)
 					const copy = data && data.kind === "data" && data.replica
-					const description = match
-						? "Side chat"
-						: status === "active"
-							? i.kind === "task"
-								? "Task"
-								: info
-							: status
 					const access = copy && (copy.access === "read" ? "View only" : "Shared")
 					const sync = copy && (copy.error ? "Sync paused" : copy.online ? access : "Offline")
 					return (
 						<div key={i.id} className="library-entry">
-							<button className="grow" onClick={() => open(i.id, "Home", match)}>
+							<button className="grow" onClick={() => open(conversation ? conversation.id : i.id, "Home", match)}>
 								<span className={"tile " + i.kind}>
 									<Icon />
 								</span>
 								<span className="grow">
 									<b>{i.title}</b>
 									<small>
-										{w.sharedIds?.includes(i.id) && "Shared · "}{sync || description} ·{" "}
+										{match ? "Side chat" : type} ·{" "}
+										{temporary && "In conversation · "}
+										{status !== "active" && status + " · "}
+										{sync ? sync + " · " : w.sharedIds?.includes(i.id) && "Shared · "}
 										{copy && copy.pending.length > 0 && `${copy.pending.length} pending · `}
 										{date(status === "snoozed" ? i.life.snoozeUntil : i.updated)}
 									</small>
@@ -535,13 +510,10 @@ const App = function () {
 								{waiting ? (
 									<span className="tag">{i.kind === "task" && i.proposal ? "Review" : "Choose"}</span>
 								) : (
-									i.kind === "task" && <small>{info}</small>
+									i.kind === "task" && <small>{i.sideChats?.some(runningTurn) ? "Side chat working" : i.status}</small>
 								)}
 								<ChevronRight />
 							</button>
-							{(i.kind === "application" || (i.kind === "resource" && latest(i).kind !== "compare")) && (
-								<RecordPrompt item={i} w={w} reload={load} />
-							)}
 						</div>
 					)
 				})}
@@ -557,7 +529,7 @@ const App = function () {
 			if (hasCopy(w)) await queueRow(w, source, mutation)
 			else {
 				const item = w.items.find((i) => i.id === source)
-				if (item?.kind !== "resource") throw Error("Missing resource.")
+				if (item?.kind !== "resource") throw Error("This item is unavailable.")
 				ownerReceiptSchema.parse(
 					await call("/owner-write", {
 						source,
@@ -590,9 +562,18 @@ const App = function () {
 	}
 	const atHome = tab === "Home" && !search && !selected
 	const home = atHome && w.home ? resolveView(w.items, w.home) : undefined
-	const firstTask = atHome && !(w.index ?? items).some((item) => item.kind === "task")
-	const compose = firstTask || tab === "New task"
-	return (
+	const starter = home?.kind === "application" && isEmptyDashboard(w.items, home) ? home : undefined
+	const missing = w.index?.some(row => row.id === selected)
+		? offline ? "Not saved here. Reconnect to open this item." : "Opening…"
+		: "This item is unavailable"
+	const heading = search ? "Search results" : selected ? missing : tab
+	const caption = search ? "All work" : tab === "New conversation" ? "Conversations" :
+		new Date(now).toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" })
+	const openHome = function () {
+		if (w.home) open(w.home.resourceId, "Home", undefined, w.home.viewId === w.home.resourceId ? "" : w.home.viewId)
+	}
+	const examples = <Examples send={send} busy={props.busy} />
+	const workspace = (
 		<OfflineContext value={offline}>
 			<PendingContext value={!!copy?.pending.length}>
 				<div className="app">
@@ -600,8 +581,8 @@ const App = function () {
 						<button onClick={() => setMenu(true)}>
 							<Menu /> D3
 						</button>
-						<button onClick={() => open("", "New task")}>
-							<Plus /> New task
+						<button onClick={() => open("", "New conversation")}>
+							<Plus /> New conversation
 						</button>
 					</header>
 					{menu && <div className="shade" onClick={() => setMenu(false)} />}
@@ -615,8 +596,8 @@ const App = function () {
 						</div>
 						<WorkspaceSwitcher w={w} busy={busy || !!draft} />
 						<GuestSwitcher />
-						<button className="primary" onClick={() => open("", "New task")}>
-							<Plus /> New task
+						<button className="primary" onClick={() => open("", "New conversation")}>
+							<Plus /> New conversation
 						</button>
 						<label className="search">
 							<Search />
@@ -625,6 +606,7 @@ const App = function () {
 								value={search}
 								onChange={(e) => {
 									setSelected("")
+									sessionStorage.removeItem("item")
 									setSearch(e.target.value)
 									setTab("Home")
 								}}
@@ -634,29 +616,7 @@ const App = function () {
 							/>
 						</label>
 						{search && <button onClick={() => setMenu(false)}>Show {visible.length + remote.length} results</button>}
-						<nav>
-							{tabs.map(({ icon: Icon, name }) => (
-								<button
-									className={!item && !search && tab === name ? "active" : ""}
-									key={name}
-									onClick={() => open("", name)}
-								>
-									<Icon />
-									{name}
-								</button>
-							))}
-						</nav>
-						{pins.length > 0 && (
-							<nav>
-								<small className="eyebrow">Pinned</small>
-								{pins.map((i) => (
-									<button key={i.id} onClick={() => open(i.id)}>
-										<Pin />
-										<span>{i.title}</span>
-									</button>
-								))}
-							</nav>
-						)}
+						<Navigation w={w} item={item} selected={selected} tab={search ? "" : tab} now={now} open={open} />
 						{(!w.background || offline || busy) && (
 							<div className="connection">
 								<i className={offline ? "off" : ""} />
@@ -672,7 +632,7 @@ const App = function () {
 							</div>
 						)}
 					</aside>
-					<main className={atHome || item?.kind === "application" ? "wide" : undefined}>
+					<main className={atHome || item?.kind === "application" ? "wide" : tab === "New conversation" ? "compose-page" : undefined}>
 						<ManagedSignIn controls={tab === "Settings"} />
 						{!w.desktop && <InstallHelp />}
 						<SubmissionStatus w={w} open={open} />
@@ -700,11 +660,11 @@ const App = function () {
 								<span className="grow">
 									<b>{n.title}</b> ·{" "}
 									{n.reason === "deleted"
-										? "The owner deleted this resource"
+										? "The owner deleted this item"
 										: n.reason === "expired"
 											? "The invitation expired"
 											: "The owner revoked access"}
-									. D3 removed the shared copy, personal views and pending edits. Conversations, independent
+									. D3 removed the shared copy, personal layouts and pending edits. Conversations, independent
 									work and copies outside D3 remain. Data sent to providers cannot be recalled.
 								</span>
 								<button onClick={() => send({ op: "dismissNotice", id: n.id })}>Dismiss</button>
@@ -725,27 +685,25 @@ const App = function () {
 								{copy && <Recovery live={w} copy={copy} reload={load} />}
 							</Settings>
 						) : (
-							<div className="stack page">
-								{atHome ? (
+							<div className={starter ? "stack page starter" : "stack page"}>
+								{starter ? (
+									<StarterHome {...props} dashboard={starter} openHome={openHome}>
+										{examples}
+										<section className="stack">
+											<h2>Have your own idea?</h2>
+											<Compose {...props} newDraft={newDraft} />
+										</section>
+									</StarterHome>
+								) : atHome ? (
 									<>
 										<div className="row between">
 											<div>
-												<small className="eyebrow">Home</small>
-												<h1>{home?.title ?? "Resource unavailable"}</h1>
+												<small className="eyebrow">Home on this device</small>
+												<h1>{home?.title ?? "Home is unavailable"}</h1>
 											</div>
 											{w.home && home && (
-												<button
-													onClick={() =>
-														w.home &&
-														open(
-															w.home.resourceId,
-															"Home",
-															undefined,
-															w.home.viewId === w.home.resourceId ? "" : w.home.viewId,
-														)
-													}
-												>
-													Open resource <ChevronRight />
+												<button onClick={openHome}>
+													{home.kind === "application" && isDashboard(home) ? "Dashboard options" : "Open " + itemNoun(home)} <ChevronRight />
 												</button>
 											)}
 										</div>
@@ -754,12 +712,12 @@ const App = function () {
 												<LiveView apps={[home]} w={w} reload={load} />
 											</section>
 										) : home ? (
-											<Viewer {...props} r={home} />
+											<section className="card stack"><Viewer {...props} r={home} /></section>
 										) : (
 											<div className="card stack">
-												<p>Open a resource and choose Set as Home, or return to a conversation.</p>
+												<p>Open a saved item and choose Set as Home, or return to a conversation.</p>
 												<div className="row">
-													<button onClick={() => open("", "Resources")}>Browse resources</button>
+													<button onClick={() => open("", "Resources")}>Browse saved items</button>
 													<button onClick={() => open("", "Conversations")}>View conversations</button>
 												</div>
 											</div>
@@ -767,24 +725,16 @@ const App = function () {
 									</>
 								) : (
 									<div>
-										<small className="eyebrow">
-											{search
-												? "All conversations and resources"
-												: new Date(now).toLocaleDateString([], {
-														weekday: "long",
-														month: "long",
-														day: "numeric",
-													})}
-										</small>
-										<h1>{search ? "Search results" : selected ? w.index?.some(row => row.id === selected) ? offline ? "Not saved here. Reconnect to open this item." : "Opening…" : "Resource unavailable" : tab}</h1>
+										<small className="eyebrow">{caption}</small>
+										<h1>{heading}</h1>
 									</div>
 								)}
 								{tab === "Resources" && <ReceiveResource {...props} />}
-								{compose && <Compose {...props} />}
-								{tab !== "New task" && visible.length > 0 && rows(visible)}
-								{compose && <Examples send={send} busy={busy} />}
+								{tab === "New conversation" && <Compose {...props} newDraft={newDraft} />}
+								{tab !== "New conversation" && visible.length > 0 && rows(visible)}
+								{tab === "New conversation" && examples}
 								<SelectiveRows w={w} tab={tab} query={query} now={now} open={open} offline={offline} />
-								{!visible.length && !remote.length && !atHome && !selected && tab !== "New task" && (
+								{!visible.length && !remote.length && !atHome && !selected && tab !== "New conversation" && (
 									<p className="muted">
 										{search
 											? "No matches. Search includes snoozed and archived work."
@@ -800,6 +750,7 @@ const App = function () {
 			</PendingContext>
 		</OfflineContext>
 	)
+	return <PickerExamples value={examples}>{workspace}</PickerExamples>
 }
 const root = document.getElementById("root")
 if (!root) throw Error("Workspace unavailable")

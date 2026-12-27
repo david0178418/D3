@@ -419,6 +419,7 @@ export const workspaceSchema = stateSchema
 		desktopId: id.optional(),
 		index: z.array(z.object({
 			...common, kind: z.enum(["resource", "data", "live", "application", "task"]),
+			contentKind: z.enum(["compare", "list", "chart", "document"]).optional(),
 			retention: z.object({
 				pending: z.boolean(), shared: z.boolean(), running: z.boolean(), requires: z.array(id),
 			}).optional(),

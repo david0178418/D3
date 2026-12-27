@@ -17,7 +17,7 @@ export const grantResource = function (state: State, share: Share) {
 		(root.kind === "application" && root.received) ||
 		(share.access === "edit" && !canEdit(source))
 	)
-		throw new Denied("Check the resource and access level before sharing.")
+		throw new Denied("Check the item and access level before sharing.")
 	if (source.kind === "resource" && !source.rowHistory) indexView(source)
 }
 
@@ -42,7 +42,7 @@ export const serveResource = function (
 	if (!share?.access) {
 		const ended = state.endedShares?.find((s) => s.id === id && s.codeHash === codeHash)
 		if (ended) return { status: "ended", reason: ended.reason, id }
-		throw new Denied("Check the resource invitation and code.")
+		throw new Denied("Check the invitation and code.")
 	}
 	if (share.expires <= now) return { status: "ended", reason: "expired", id }
 	const frame = directFrame(state.items, share)
@@ -62,7 +62,7 @@ export const serveResource = function (
 		}
 	}
 	const builtin = source.kind === "resource" ? latest(source).kind : undefined
-	if (builtin === "compare") throw new Denied("This resource is unavailable.")
+	if (builtin === "compare") throw new Denied("This item is unavailable.")
 	const snapshot = {
 		...(includeViews && { resourceId: share.item, viewId: frame.path[0]?.id, embeds: frame.embeds }),
 		title: frame.title,

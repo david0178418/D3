@@ -4,7 +4,7 @@ import { call } from "./api"
 
 type Review = { peer: string; workspace: WorkspaceSummary; merge?: WorkspaceSummary }
 const contents = function (summary: WorkspaceSummary) {
-	return summary.resources + " resources · " + summary.records + " records · " +
+	return summary.resources + " items · " + summary.records + " records · " +
 		summary.conversations + " conversations · " + summary.grants + " invitations"
 }
 

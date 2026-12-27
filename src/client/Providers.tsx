@@ -1,4 +1,5 @@
-import { LoginLink } from "./CopyField"
+import { ChevronRight, Globe, Monitor, ShieldCheck } from "lucide-react"
+import { CopyField, LoginLink } from "./CopyField"
 import { ChatGPT } from "./ChatGPT"
 import { useEffect, useRef, useState } from "react"
 import { clouds, destination, isCloud, type Cloud } from "../providers"
@@ -114,6 +115,93 @@ const Provider = function ({ provider, w, reload }: Setup & { provider: Exclude<
 	)
 }
 
+const OnlineProviders = function ({ w, reload, inline }: Setup & { inline?: boolean }) {
+	const [choice, select] = useState<Cloud>("ChatGPT")
+	const providers = inline ? [choice] : clouds
+	return (
+		<>
+			{inline && (
+				<label className="row">
+					Provider
+					<select value={choice} onChange={({ target }) => {
+						if (isCloud(target.value)) select(target.value)
+					}}>
+						{clouds.toSorted().map((name) => (
+							<option key={name} value={name}>{name === "Grok" ? "Grok Build" : name}</option>
+						))}
+					</select>
+				</label>
+			)}
+			<small>
+				{!w.desktop && "Manage sign-ins on the desktop. "}
+				All paired owner devices can use connected providers. Review each online request before sending.
+				Your provider’s usage limits and charges may apply.
+			</small>
+			{providers.map((provider) => provider === "ChatGPT"
+				? <ChatGPT key={provider} w={w} reload={reload} />
+				: <Provider key={provider} provider={provider} w={w} reload={reload} />)}
+		</>
+	)
+}
+
+const reveal = function (element: HTMLElement | null) {
+	element?.scrollIntoView({ block: "nearest" })
+}
+
+export const ConnectAI = function ({ w, reload }: Setup) {
+	const local = w.models.filter((model) => !isCloud(model))
+	return (
+		<section className="card connect-ai" ref={reveal}>
+			<h2>Connect AI</h2>
+			<small>Choose where to run your request. Connecting won’t send your draft.</small>
+			<details onToggle={({ currentTarget }) => currentTarget.open && reveal(currentTarget)}>
+				<summary>
+					<span className="provider-icon"><Monitor /></span>
+					<span className="grow">
+						<b>Ollama on {w.desktop ? "this computer" : "the connected desktop"}</b>
+						<small>
+							{local.length
+								? `${local.length} local ${local.length === 1 ? "model" : "models"} available beside your draft.`
+								: "Uses a local model. Start Ollama and install a model to continue."}
+						</small>
+					</span>
+					<ChevronRight />
+				</summary>
+				<div className="stack">
+					<small>
+						Start Ollama on {w.desktop ? "this computer" : "the connected desktop"} and install a local GGUF
+						model that supports structured output. D3 checks for models automatically.
+						Choose one beside your draft when it appears.
+					</small>
+					{w.desktop && !local.length && <CopyField label="Ollama download page" value="https://ollama.com/download" />}
+				</div>
+			</details>
+			<details onToggle={({ currentTarget }) => currentTarget.open && reveal(currentTarget)}>
+				<summary>
+					<span className="provider-icon online"><Globe /></span>
+					<span className="grow">
+						<b>Online providers</b>
+						<small>ChatGPT, Claude, Codex or Grok Build. Usage limits and charges may apply.</small>
+					</span>
+					<ChevronRight />
+				</summary>
+				<div className="stack">
+					{w.desktop ? <OnlineProviders w={w} reload={reload} inline /> : (
+						<small>
+							Open Settings → Providers on the connected desktop to sign in or choose a ChatGPT model.
+							Then choose the connection beside your draft here.
+						</small>
+					)}
+				</div>
+			</details>
+			{!w.desktop && <button onClick={reload}>Refresh connections</button>}
+			<p className="draft-notice">
+				<ShieldCheck /> Before sending, review the provider, model and information you’ll share.
+			</p>
+		</section>
+	)
+}
+
 export const Providers = function ({ w, reload }: Setup) {
 	const local = w.models.filter((model) => !isCloud(model))
 	return (
@@ -124,14 +212,7 @@ export const Providers = function ({ w, reload }: Setup) {
 				<b>Ollama · {w.desktop ? "This desktop" : "Connected desktop"} · {w.desktopId?.slice(0, 8)}</b>
 				<p>{local.join(", ") || "Start Ollama with a local model on your desktop."}</p>
 			</div>
-			{clouds.map((provider) => provider === "ChatGPT"
-				? <ChatGPT key={provider} w={w} reload={reload} />
-				: <Provider key={provider} provider={provider} w={w} reload={reload} />)}
-			<p className="muted">
-				{!w.desktop && "Manage sign-ins on the desktop. "}
-				All paired owner devices can use connected providers. Review each online request before sending.
-				Your provider’s usage limits and charges may apply.
-			</p>
+			<OnlineProviders w={w} reload={reload} />
 		</section>
 	)
 }

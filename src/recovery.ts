@@ -75,7 +75,7 @@ export const restoreOwner = function (state: State, request: Restore) {
 				if (item.defaultView) item.defaultView = required(item.defaultView)
 				item.preferredView = optional(item.preferredView)
 				if (item.rowHistory?.length === 0 || item.history.some((v) => v.kind !== item.history[0]?.kind))
-					throw new Denied("Invalid resource history.")
+					throw new Denied("Invalid item history.")
 				for (const [offset, rows] of (item.rowHistory ?? []).toReversed().entries()) {
 					const view = item.history.at(-offset - 1)
 					if (
@@ -117,7 +117,7 @@ export const restoreOwner = function (state: State, request: Restore) {
 			item.personalFor &&
 			!resolveView(items, { resourceId: item.personalFor, viewId: item.id })
 		)
-			throw new Denied("A recovered view does not match its resource.")
+			throw new Denied("A recovered layout does not match its item.")
 		if (
 			isRoot(item) &&
 			item.defaultView &&

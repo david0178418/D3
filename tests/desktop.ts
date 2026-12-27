@@ -61,7 +61,7 @@ const getWindow = async function () {
 }
 const page = await getWindow()
 assert(page)
-const prompt = page.getByPlaceholder("What would you like to work on?")
+const prompt = page.getByPlaceholder("Ask a question or describe a tool…")
 await prompt.fill("Unsent draft")
 const agent = await page.evaluate(() => navigator.userAgent)
 assert(agent.split(" ").includes(`${manifest.name}/${manifest.version}`), agent)
@@ -114,7 +114,8 @@ assert.equal(await prompt.inputValue(), "Unsent draft")
 // The next keystrokes after a shortcut must not go to the main task, which
 // could have a remembered model grant. No model is required for this check.
 await page.getByRole("button", { name: /Chart a budget/ }).click()
-const mainDraft = page.getByPlaceholder("Continue this task…")
+await page.getByRole("button", { name: "Continue conversation" }).click()
+const mainDraft = page.getByPlaceholder("Continue this conversation…")
 await mainDraft.fill("/side")
 await mainDraft.press("Control+Enter")
 const sideDraft = page.getByPlaceholder("Ask a side question…")

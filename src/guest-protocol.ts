@@ -11,9 +11,10 @@ export const invitationRequest = z.discriminatedUnion("op", [
 	z.strictObject({ op: z.literal("list") }),
 	z.strictObject({ op: z.enum(["revoke", "downgrade"]), id }),
 	invitationSchema.pick({ scope: true, target: true, name: true, access: true, expires: true, conversations: true })
-		.extend({ op: z.literal("issue") }).strict(),
+		.extend({ op: z.literal("issue"), revision: z.string().optional() }).strict(),
 ])
 export const invitationList = z.object({
+	revision: z.string().optional(),
 	targets: z.array(z.object({ scope: z.enum(["resource", "view"]), title: z.string(), id })),
 	active: z.array(invitationSchema.omit({ codeHash: true, account: true, claimedBy: true, edits: true, revoked: true })
 		.extend({ accepted: z.boolean(), title: z.string() })),

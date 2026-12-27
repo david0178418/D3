@@ -7,25 +7,25 @@ import type { Reference } from "../applications"
 import { canBind, canEdit, catalog, modelContext } from "../bindings"
 import { personalContext } from "../personal-views"
 import { isRoot, viewChoices } from "../resource-views"
-import { latest, type Action, type Application, type Item, type Workspace } from "../shared"
+import type { Action, Application, Item, Workspace } from "../shared"
 import type { History } from "../conversation"
 import { HistoryPreview } from "./HistoryPreview"
 import { useRemoteChoices } from "./Selective"
+import { itemNoun, itemType } from "./item-labels"
 
 const accessLabel = {
 	read: "Read only",
 	edit: "Read and edit",
-	model: "Model only",
-	view: "Embed view",
+	model: "AI only",
+	view: "Embedded layout",
 } satisfies Record<Reference["access"], string>
 
 const description = function (item: Item) {
-	const kind = item.kind === "resource" ? latest(item).kind : item.kind
 	const snapshot = item.kind === "resource" && item.fixed ? " snapshot" : ""
 	return (
 		item.title +
 		" · " +
-		kind +
+		itemNoun(item) +
 		snapshot +
 		("history" in item && item.history.length ? " v" + item.history.length : "")
 	)
@@ -50,6 +50,7 @@ const Access = function ({
 				if (access) setAccess(access)
 			}}
 		>
+			{input.access === "edit" && !levels.includes("edit") && <option disabled value="edit">Editing unavailable</option>}
 			{levels.map((mode) => (
 				<option key={mode} value={mode}>
 					{accessLabel[mode]}
@@ -103,7 +104,7 @@ const SourceChoice = function ({ source, add }: { source: Source; add: Add }) {
 		<div className="row">
 			<span className="grow">
 				{description(root)}
-				{isRoot(root) && root.temporary && " · Task only"}
+				{isRoot(root) && root.temporary && " · Conversation only"}
 			</span>
 			{data && (
 				<button onClick={() => add(data.id, "read")}>
@@ -113,7 +114,7 @@ const SourceChoice = function ({ source, add }: { source: Source; add: Add }) {
 			{!!options.length && (
 				<select value="" onChange={(event) => add(event.target.value, "view")}>
 					<option value="" disabled>
-						Embed view…
+						Embed layout…
 					</option>
 					{options.map(({ ref, viewTitle }) => (
 						<option key={ref.viewId} value={ref.viewId}>
@@ -178,18 +179,18 @@ const Suggestions = function ({
 	}
 	if (!model || !prompt.trim() || !items.length) return null
 	if (items.length > 50)
-		return <small>Narrow the search to 50 resources to ask the model for suggestions.</small>
+		return <small>Narrow the search to 50 items to ask for suggestions.</small>
 	return (
 		<details>
-			<summary>Ask the model to suggest resources</summary>
+			<summary>Ask AI to suggest existing work to use</summary>
 			{results ? (
 				<>
 					<p>Choose which suggestions to add. Review their contents before building.</p>
 					{suggestOwner &&
 						(isRoot(suggested) ? (
-							<button onClick={() => setOwner(suggested.id)}>Add a new view to {suggested.title}</button>
+							<button onClick={() => setOwner(suggested.id)}>Add a layout to {suggested.title}</button>
 						) : (
-							<small>Suggested destination · New resource</small>
+							<small>Suggested destination · New app</small>
 						))}
 					{!results.ids.length && <small>No matches suggested.</small>}
 					{sources
@@ -204,7 +205,7 @@ const Suggestions = function ({
 					<p>
 						Send your prompt and only the checked titles, types and field names to {provider.description}. No
 						records, code or edit permissions are included.
-						{suggestOwner && " The model can also suggest adding a view to an existing resource."}
+						{suggestOwner && " The model can also suggest a new layout for an existing item."}
 					</p>
 					<ProviderDetails provider={provider} />
 					<div className="app-catalog catalog-selection">
@@ -270,7 +271,7 @@ export const AppInputs = function ({ w, provider, inputs, change, request, app, 
 	const remote = useRemoteChoices(items, w.index, search, reload)
 	const hasSources = available.length > 0 || remote.length > 0 || !!search
 	const matches = available.filter(({ root, options }) =>
-		[description(root), ...options.map((v) => v.viewTitle)]
+		[description(root), itemType(root), ...options.map((v) => v.viewTitle)]
 			.join(" ")
 			.toLowerCase()
 			.includes(search.trim().toLowerCase()),
@@ -287,70 +288,89 @@ export const AppInputs = function ({ w, provider, inputs, change, request, app, 
 		if (self) change(inputs.filter((r) => r.id !== self || r.access === "view"))
 		setOwner(root?.id)
 	}
-	if ((app || !roots.length) && !hasSources && !inputs.length) return null
+	const owner = roots.find((root) => root.id === (request.personalFor ?? app?.id))
+	const self = owner?.kind === "application" ? items.find((i) => i.id === owner.data) : owner
+	const writable = (self && canEdit(self)) || request.references.some((r) => r.access === "edit")
+	const chooseDestination = !app && roots.length > 0
+	const canAdd = request.references.length < 12 && name && hasSources
+	if (!chooseDestination && !canAdd && !request.references.length && !owner) return null
 	return (
 		<div className="app-inputs">
-			{!app && !!roots.length && (
-				<label className="row">
-					Create
-					<select value={request.personalFor ?? ""} onChange={(event) => chooseOwner(event.target.value)}>
-						<option value="">New resource</option>
-						{roots.map((root) => (
-							<option key={root.id} value={root.id}>
-								New view of {root.title}
-								{root.temporary ? " · Task only" : ""}
-							</option>
-						))}
-					</select>
-				</label>
+			{owner && (self || request.personalFor) && (
+				<div className="row">
+					<b className="grow">{request.personalFor ? "Layout for " : "Records from "}{owner.title}</b>
+					{self && <small>{canEdit(self) ? accessLabel.edit : accessLabel.read}</small>}
+				</div>
 			)}
-			{inputs.map((ref) => {
+			{request.references.map((ref) => {
 				const item = items.find((i) => i.id === ref.id && canBind(i))
+				const added = inputs.includes(ref)
 				return (
 					<div className="row" key={ref.name}>
-						<b className="grow">{item ? description(item) : "Resource unavailable"}</b>
-						{item && (
+						<b className="grow">{item ? description(item) : "Item unavailable"}</b>
+						{item && added ? (
 							<Access
 								item={item}
 								input={ref}
 								setAccess={(access) => change(inputs.map((r) => (r === ref ? { ...r, access } : r)))}
 							/>
+						) : <small>{accessLabel[ref.access]}</small>}
+						{added && (
+							<button onClick={() => change(inputs.filter((r) => r !== ref))}>
+								<X /> Remove
+							</button>
 						)}
-						<button onClick={() => change(inputs.filter((r) => r !== ref))}>
-							<X /> Remove
-						</button>
 					</div>
 				)
 			})}
-			{request.references.length === 12 && <small>Up to 12 inputs per view.</small>}
-			{!name && <small>No unused input names remain. Create a new view to add more inputs.</small>}
-			{request.references.length < 12 && name && hasSources && (
+			{writable && <small className="danger">Edit access lets the app change the original records.</small>}
+			{request.references.length === 12 && <small>Up to 12 inputs per layout.</small>}
+			{!name && <small>Create a new layout to add more inputs.</small>}
+			{(chooseDestination || canAdd) && (
 				<details>
-					<summary>{app ? "Add inputs to this revision" : "Add resources or conversation results"}</summary>
-					<input
-						type="search"
-						placeholder="Find a resource or view"
-						value={search}
-						onChange={(e) => setSearch(e.target.value)}
-					/>
-					{provider && (
-						<Suggestions
-							key={JSON.stringify([request.prompt, provider.target, w.revision, search])}
-							provider={provider}
-							w={w}
-							sources={matches}
-							request={request}
-							add={add}
-							setOwner={chooseOwner}
-						/>
+					<summary>Advanced options</summary>
+					{chooseDestination && (
+						<label className="row">
+							Create
+							<select value={request.personalFor ?? ""} onChange={(event) => chooseOwner(event.target.value)}>
+								<option value="">New app</option>
+								{roots.map((root) => (
+									<option key={root.id} value={root.id}>
+										New layout for {root.title}
+										{root.temporary ? " · Conversation only" : ""}
+									</option>
+								))}
+							</select>
+						</label>
 					)}
-					<div className="app-catalog">
-						{matches.map((source) => (
-							<SourceChoice key={source.root.id} source={source} add={add} />
-						))}
-						{remote}
-						{!matches.length && !remote.length && <small>No matching resources.</small>}
-					</div>
+					{canAdd && (
+						<>
+							<input
+								type="search"
+								placeholder="Find saved work or conversation results"
+								value={search}
+								onChange={(e) => setSearch(e.target.value)}
+							/>
+							{provider && (
+								<Suggestions
+									key={JSON.stringify([request.prompt, provider.target, w.revision, search])}
+									provider={provider}
+									w={w}
+									sources={matches}
+									request={request}
+									add={add}
+									setOwner={chooseOwner}
+								/>
+							)}
+							<div className="app-catalog">
+								{matches.map((source) => (
+									<SourceChoice key={source.root.id} source={source} add={add} />
+								))}
+								{remote}
+								{!matches.length && !remote.length && <small>No matching items.</small>}
+							</div>
+						</>
+					)}
 				</details>
 			)}
 		</div>
@@ -392,7 +412,7 @@ export const AppReview = function ({ w, provider, request, history, app, approve
 			<ProviderDetails provider={provider} />
 			<div className="quote">{request.prompt}</div>
 			{!previous && (
-				<p>{owner ? "Add view to " + owner.title : "Create a new resource in this conversation"}</p>
+				<p>{owner ? "Add a layout to " + owner.title : "Create a new app in this conversation"}</p>
 			)}
 			<HistoryPreview history={history} />
 			{history && <small>Details from this conversation can appear in the generated code or records.</small>}
@@ -404,7 +424,7 @@ export const AppReview = function ({ w, provider, request, history, app, approve
 			)}
 			{!!sources.length && (
 				<section className="app-preview">
-					<h3>Model inputs and view access</h3>
+					<h3>What AI receives and what the app can do</h3>
 					<small>
 						Expand each input to review what the model receives. Live data includes hidden records and future
 						changes.
@@ -422,13 +442,13 @@ export const AppReview = function ({ w, provider, request, history, app, approve
 			)}
 			{sources.some((s) => s.access === "view") && (
 				<p>
-					Embedded views use each viewer’s own access. Embedding gives this code no access to those records.
+					Embedded layouts use each viewer’s own access. Embedding gives this code no access to those records.
 				</p>
 			)}
 			{sharedRecords && (
 				<p>
 					This request sends shared records to the model. Live access follows the owner’s permissions. Sharing
-					this view cannot grant anyone else access to those records.
+					this layout cannot grant anyone else access to those records.
 				</p>
 			)}
 			{sources.some((r) => r.access === "edit") && (
@@ -438,7 +458,7 @@ export const AppReview = function ({ w, provider, request, history, app, approve
 			)}
 			{sources.some((s) => s.access === "model") && (
 				<p>
-					The model can copy values marked <b>Model only</b> into code or data. The app has no live access to
+					The model can copy values marked <b>AI only</b> into code or data. The app has no live access to
 					those sources.
 				</p>
 			)}
@@ -452,28 +472,31 @@ export const AppReview = function ({ w, provider, request, history, app, approve
 				{previous
 					? "You’ll review the proposed revision before applying it. Saved records stay in place."
 					: request.personalFor
-						? "This view stays with its resource in your workspace. The original view stays in place."
-						: "Use Save to Resources to keep the result independently of this conversation."}
-				{!!additions.length && " Saved resources automatically save any conversation results they use."}
+						? "Both layouts stay together in your workspace. The original layout stays in place."
+						: "Choose Save app to keep it if you delete this conversation."}
+				{!!additions.length && " Saving this app also saves any conversation results it uses."}
 			</p>
 			<small>Image attachments and side chats stay out. This approval covers one build.</small>
-			<label>
-				<input
-					type="checkbox"
-					checked={selectSkills}
-					disabled={busy}
-					onChange={(event) => setSelectSkills(event.target.checked)}
-				/>{" "}
-				Let the model choose built-in skills
-			</label>
 			{selectSkills && (
 				<small>
-					Before generation, D3 may send your prompt and skill descriptions to the same model.
-					This extra call may incur charges.
+					To choose guidance for building the app, D3 may first send your prompt and a list of available
+					guides to the same model. This extra request may incur charges.
 				</small>
 			)}
+			<details className="draft-options">
+				<summary>Advanced options</summary>
+				<label>
+					<input
+						type="checkbox"
+						checked={selectSkills}
+						disabled={busy}
+						onChange={(event) => setSelectSkills(event.target.checked)}
+					/>{" "}
+					Let the model choose built-in skills
+				</label>
+			</details>
 			<button className="primary" disabled={busy} onClick={() => approve(selectSkills)}>
-				<ShieldCheck /> {request.personalFor && !previous ? "Allow once and add view" : "Allow once"}
+				<ShieldCheck /> {request.personalFor && !previous ? "Allow once and add layout" : "Allow once"}
 			</button>
 		</>
 	)

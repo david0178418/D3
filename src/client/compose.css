@@ -1,0 +1,379 @@
+.example-block {
+	gap: 15px;
+}
+.example-block > .row small {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 14px;
+	font-weight: 530;
+	color: #477268;
+}
+.examples {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: 18px;
+}
+.examples button {
+	display: grid;
+	grid-template-rows: auto 1fr;
+	gap: 0;
+	align-items: start;
+	justify-content: stretch;
+	text-align: left;
+	padding: 0;
+	border-radius: 16px;
+	overflow: hidden;
+	box-shadow: 0 2px 4px #1c352807;
+}
+.example-copy {
+	padding: 17px 17px 18px;
+}
+.example-copy b {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 6px;
+	font-size: 18px;
+	font-weight: 700;
+	letter-spacing: -0.02em;
+}
+.example-copy svg {
+	color: #367060;
+}
+.example-copy small {
+	display: block;
+	margin-top: 5px;
+	font-size: 15px;
+	line-height: 1.4;
+	font-weight: 400;
+}
+.art {
+	position: relative;
+	overflow: hidden;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	height: 142px;
+}
+.art img {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+.art img + img {
+	clip-path: inset(0 50% 0 0);
+}
+.art.split::after {
+	content: "";
+	position: absolute;
+	width: 2px;
+	height: 100%;
+	background: white;
+}
+.art.split span {
+	z-index: 1;
+	display: grid;
+	place-items: center;
+	width: 32px;
+	height: 32px;
+	border-radius: 50%;
+	background: white;
+	box-shadow: 0 2px 8px #18343225;
+}
+.art.split svg {
+	width: 23px;
+	height: 23px;
+}
+.art.paper {
+	background: #f2d8a8;
+}
+.art.paper div {
+	position: absolute;
+	width: 142px;
+	display: grid;
+	gap: 13px;
+	padding: 21px 20px;
+	border-radius: 10px;
+	background: #fffbef;
+	color: #af4c22;
+	transform: translateY(21px) rotate(-9deg);
+	box-shadow: 0 7px 17px #92642b20;
+}
+.art.paper span {
+	display: flex;
+	align-items: center;
+	gap: 11px;
+	height: 17px;
+}
+.art.paper .lucide-circle {
+	stroke-width: 1.3;
+}
+.art.paper i {
+	width: 70px;
+	height: 6px;
+	border-radius: 5px;
+	background: #d8bc89;
+}
+.art.paper span:nth-child(even) i {
+	width: 51px;
+}
+.art.bars {
+	background: #cde4d7;
+	gap: 12px;
+	align-items: end;
+	padding: 22px 0 25px;
+}
+.art.bars i {
+	background: #287d6a;
+	width: 24px;
+	border-radius: 6px 6px 1px 1px;
+}
+.art.bars i:nth-child(even) {
+	background: #10574f;
+}
+
+.compose-block {
+	gap: 12px;
+}
+.composer {
+	padding: 20px 22px;
+	border-color: #cddfd4;
+	box-shadow: 0 6px 19px #173f3109;
+}
+.composer:focus-within {
+	border-color: #77ad9e;
+}
+.composer textarea,
+.composer textarea:focus {
+	display: block;
+	border: 0;
+	outline: 0;
+	padding: 0;
+	font-size: 18px;
+	margin-bottom: 8px;
+	resize: vertical;
+}
+.composer textarea::placeholder {
+	color: #60756f;
+}
+.composer img {
+	width: 58px;
+	border-radius: 5px;
+}
+.composer .row + .row {
+	margin-top: 12px;
+}
+.composer .context,
+.composer > details {
+	margin-bottom: 12px;
+	font-size: 14px;
+	color: var(--teal);
+}
+.draft-actions {
+	justify-content: flex-end;
+	gap: 14px;
+}
+.draft-actions > button {
+	padding: 10px 14px;
+	font-size: 15px;
+	font-weight: 600;
+	border-radius: 10px;
+}
+.draft-actions .attach {
+	margin-right: auto;
+	padding: 6px 0;
+	border: 0;
+	color: var(--muted);
+	font-weight: 600;
+}
+.draft-actions .attach:hover {
+	background: transparent;
+	color: var(--teal);
+}
+.draft-actions .model {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	position: relative;
+	max-width: min(360px, 100%);
+	color: var(--teal);
+	font-size: 13px;
+	line-height: 1.35;
+}
+.draft-actions .model > span {
+	flex: 1;
+	min-width: 0;
+}
+.draft-actions .model:not(:has(span)) {
+	width: 224px;
+}
+.draft-actions .model b {
+	display: block;
+	font-size: 14px;
+}
+.draft-actions .model:has(span),
+.draft-actions .model select {
+	background: #eff5f1;
+	border: 0;
+	border-radius: 10px;
+	padding: 8px 13px;
+	cursor: pointer;
+}
+.draft-actions .model span ~ select {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	opacity: 0;
+}
+.draft-options {
+	color: var(--muted);
+	font-size: 14px;
+}
+.draft-options label {
+	display: block;
+	margin-top: 8px;
+}
+.draft-notice {
+	display: flex;
+	align-items: center;
+	gap: 13px;
+	padding: 14px 17px;
+	background: #eff5f1;
+	color: #296252;
+	border: 1px solid #d7e8dc;
+	border-radius: 12px;
+}
+.draft-notice svg,
+.provider-icon svg {
+	width: 20px;
+	height: 20px;
+}
+.compose-block > small,
+.connect-ai small {
+	font-size: 14px;
+}
+.connect-ai {
+	padding: 20px 24px;
+}
+.connect-ai,
+.connect-ai details {
+	scroll-margin-block: 16px;
+}
+.compose-block:has(.connect-ai) + .example-block {
+	display: none;
+}
+.connect-ai > small {
+	display: block;
+	margin: 4px 0 14px;
+}
+.connect-ai > details {
+	border-top: 1px solid #e2eae4;
+}
+.connect-ai summary {
+	display: flex;
+	align-items: center;
+	gap: 14px;
+	color: inherit;
+	font-size: 16px;
+	cursor: pointer;
+	padding: 14px 0;
+}
+.connect-ai summary small {
+	display: block;
+}
+.connect-ai details[open] summary > svg {
+	transform: rotate(90deg);
+}
+.provider-icon {
+	background: #e3f0e8;
+	color: var(--teal);
+	padding: 11px;
+	border-radius: 12px;
+	display: flex;
+}
+.provider-icon.online {
+	background: #eaeaf6;
+	color: #525695;
+}
+.connect-ai details > div {
+	padding-bottom: 15px;
+}
+.connect-ai .draft-notice {
+	margin-top: 14px;
+}
+.connect-ai select,
+.app-inputs select {
+	max-width: 100%;
+}
+@media (min-width: 950px) {
+	.modal .examples { gap: 10px; }
+	.modal .example-copy { padding: 10px; }
+	.modal .example-copy b { font-size: 15px; }
+	.modal .example-copy small { font-size: 13px; }
+	.modal .art { height: 102px; }
+	.modal .art.paper div { transform: translateY(11px) rotate(-9deg) scale(.78); }
+	.modal .art.bars { gap: 7px; padding: 20px 0; }
+	.modal .art.bars i { width: 15px; }
+}
+@media (max-width: 1099px) {
+	.examples { gap: 12px; }
+	.art { height: 113px; }
+	.art.paper div { transform: translateY(18px) rotate(-9deg) scale(.85); }
+	.art.bars { gap: 8px; padding: 18px 0; }
+	.art.bars i { width: 17px; }
+	.example-copy { padding: 13px 12px; }
+	.example-copy b { font-size: 16px; }
+	.example-copy small, .example-block > .row small { font-size: 13px; }
+	.composer { padding: 15px 16px; }
+	.composer textarea, .composer textarea:focus { font-size: 16px; }
+	.draft-actions { gap: 9px; }
+	.draft-actions > button { font-size: 14px; }
+}
+@media (max-width: 949px) {
+	.example-block { gap: 11px; }
+	.examples { grid-template-columns: 1fr; gap: 9px; }
+	.examples button {
+		grid-template-rows: auto;
+		grid-template-columns: 25% minmax(0, 1fr);
+		align-items: center;
+		border-radius: 13px;
+	}
+	.art { height: 100%; min-height: 76px; }
+	.art.paper div { transform: translateY(12px) rotate(-9deg) scale(.57); }
+	.art.bars { gap: 5%; padding: 17px 12% 18px; }
+	.art.bars i { width: 12px; }
+	.art.split span { width: 22px; height: 22px; }
+	.art.split svg { width: 17px; height: 17px; }
+	.example-copy { padding: 10px 13px; }
+	.example-copy small { margin-top: 2px; }
+}
+@media (max-width: 639px) {
+	.example-block > .row small { font-size: 12px; gap: 4px; }
+	.example-block > .row small svg { width: 14px; height: 14px; }
+	.examples button { grid-template-columns: 30% minmax(0, 1fr); }
+	.example-copy { padding: 13px 11px; }
+	.compose-block { gap: 10px; }
+	.composer { padding: 14px 14px 12px; }
+	.composer textarea, .composer textarea:focus { font-size: 15px; margin-bottom: 10px; }
+	.draft-actions > button { font-size: 13px; padding: 9px 11px; }
+	.draft-actions .attach { font-size: 13px; gap: 5px; }
+	.draft-actions .model { order: -1; flex-basis: 100%; max-width: 100%; }
+	.compose-block > small, .connect-ai small { font-size: 13px; }
+	.connect-ai { padding: 14px; }
+	.connect-ai summary { gap: 9px; font-size: 14px; }
+	.draft-notice { padding: 11px; gap: 9px; font-size: 13px; }
+	.provider-icon { padding: 8px; }
+}
+@media (max-width: 360px) {
+	.example-block > .row small { font-size: 11px; }
+	.example-block > .row small svg,
+	.example-copy svg, .draft-actions .attach svg { display: none; }
+	.example-copy { padding: 9px; }
+	.example-copy b { font-size: 14px; }
+	.draft-actions .attach { font-size: 12px; }
+	.draft-actions > button { font-size: 12px; padding-inline: 8px; gap: 4px; }
+}

@@ -1,13 +1,15 @@
 import { submitModel, useModelPause } from "./connection"
 import { useEffect, useRef, useState } from "react"
 import { createPortal } from "react-dom"
-import { Bot, ShieldCheck } from "lucide-react"
+import { Bot, Plug, ShieldCheck } from "lucide-react"
 import { z } from "zod"
 import { canEdit, resourceSource } from "../bindings"
 import { promptRequest, promptResult, recordInput, type Selection } from "../record-selection"
 import { latest, type Application, type Resource, type Workspace } from "../shared"
 import { call, RequestDenied } from "./api"
 import { Modal } from "./Compose"
+import { itemNoun } from "./item-labels"
+import { ConnectAI } from "./Providers"
 import { ProviderDetails, useAI, type AIProvider } from "./RemoteAI"
 
 type Props = { item: Application | Resource; w: Workspace; reload: () => Promise<void> }
@@ -64,7 +66,9 @@ const Changes = function ({ selection, input }: { selection: Selection; input: R
 const PromptDialog = function ({ item, w, reload, close }: Props & { close: () => void }) {
 	const pause = useModelPause()
 	const [prompt, setPrompt] = useState("")
-	const { picker, model, provider } = useAI(w)
+	const [setup, setSetup] = useState(false)
+	const { picker, model, provider, available, supported } = useAI(w, undefined, undefined, () => setSetup(true))
+	const canConnect = !pause && supported && !!w.desktopId
 	const [edit, setEdit] = useState(false)
 	const [review, setReview] = useState<Review>()
 	const [answer, setAnswer] = useState<z.infer<typeof promptResult>>()
@@ -161,10 +165,10 @@ const PromptDialog = function ({ item, w, reload, close }: Props & { close: () =
 					<div className="row">
 						<div className="compose-modes">
 							<button className={edit ? "" : "chosen"} onClick={() => setEdit(false)}>
-								Query
+								Ask a question
 							</button>
 							<button disabled={!writable} className={edit ? "chosen" : ""} onClick={() => setEdit(true)}>
-								Edit
+								Suggest changes
 							</button>
 						</div>
 						<small>{!writable ? "View only" : edit ? "Review changes before saving" : "Read only"}</small>
@@ -175,10 +179,10 @@ const PromptDialog = function ({ item, w, reload, close }: Props & { close: () =
 						maxLength={8000}
 						onChange={(event) => setPrompt(event.target.value)}
 						placeholder={
-							edit ? "What should change in these records?" : "Ask about all records, including hidden items…"
+							edit ? "What would you like to change?" : "What would you like to know?"
 						}
 					/>
-					{!pause && (
+					{!pause && available && (
 						<div className="row controls">
 							<Bot />
 							{picker}
@@ -191,7 +195,19 @@ const PromptDialog = function ({ item, w, reload, close }: Props & { close: () =
 							</button>
 						</div>
 					)}
-					{!provider && <small>Manual edits don’t need a model.</small>}
+					{canConnect && (!available || setup) && (
+						<button className={setup ? "" : "primary"} onClick={() => setSetup(!setup)}>
+							<Plug /> {setup ? "Close setup" : "Connect AI"}
+						</button>
+					)}
+					{canConnect && setup && <ConnectAI w={w} reload={reload} />}
+					{!pause && !canConnect && <small>Update the connected desktop to choose an AI provider.</small>}
+					{canConnect && !available && !setup && (
+						<small>
+							Questions and suggested changes use AI.
+							{writable && " You can edit by hand without it."}
+						</small>
+					)}
 				</>
 			) : answer ? (
 				<>
@@ -202,7 +218,7 @@ const PromptDialog = function ({ item, w, reload, close }: Props & { close: () =
 								{saved ? "Saved on the selected desktop" : "Proposed changes"} · {selection.edits.length}
 							</b>
 							<Changes selection={selection} input={review.input} />
-							{!saved && !writable && <p className="danger">This resource is now read-only.</p>}
+							{!saved && !writable && <p className="danger">This {itemNoun(item)} is now read-only.</p>}
 							{!saved && writable && (
 								<small>
 									Nothing saved yet. Review within 15 minutes. Only these changes will be applied.
@@ -245,8 +261,8 @@ const PromptDialog = function ({ item, w, reload, close }: Props & { close: () =
 						<pre className="app-payload">{JSON.stringify(review.input, null, 2)}</pre>
 					</details>
 					<small>
-						No conversation, history or other resources are included.{" "}
-						{edit ? "You’ll review proposed edits before saving." : "This query can’t edit records."}
+						No conversation, history or other items are included.{" "}
+						{edit ? "You’ll review proposed edits before saving." : "This question can’t edit records."}
 					</small>
 					{stale && <p className="danger">The workspace or provider changed. Go back and review again.</p>}
 					<div className="row">
@@ -276,7 +292,7 @@ export const RecordPrompt = function (props: Props) {
 	return (
 		<>
 			<button className="record-prompt" onClick={() => setOpen(true)}>
-				<Bot /> Ask records
+				<Bot /> Ask about this {itemNoun(item)}
 			</button>
 			{open && createPortal(<PromptDialog {...props} close={() => setOpen(false)} />, document.body)}
 		</>

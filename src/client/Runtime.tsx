@@ -52,7 +52,7 @@ const Content = function ({
 	const context = { parent, items: workspace.items }
 	const embed = function (target: ViewRef | string, stacked = false) {
 		const child = childFrame(context, path, target, stacked)
-		if (!child) return <p className="danger">Resource unavailable</p>
+		if (!child) return <p className="danger">This item is unavailable</p>
 		return (
 			<section className={stacked ? "nested-app stack" : "embed-view"}>
 				<small className="embed-title" title={child.title}>
@@ -141,7 +141,7 @@ export const Runtime = function (props: FrameProps) {
 	const chain = useContext(Ancestors)
 	const id = props.path.at(-1)?.id
 	if (!id || chain.includes(id) || chain.length >= 6)
-		return <p className="danger">Resource unavailable · circular or too deeply nested</p>
+		return <p className="danger">This item is unavailable · circular or too deeply nested</p>
 	// A proposed revision can include bindings that are not live yet.
 	// Project them locally and retain read-only mode through every embed.
 	const owner = !props.guest && workspace
@@ -269,11 +269,11 @@ const ConnectedRuntime = function (props: FrameProps) {
 		setClosed(value)
 		props.onClosed?.(value)
 	}
-	if (error) return <p className="danger">{props.embedded ? "Resource unavailable" : error}</p>
+	if (error) return <p className="danger">{props.embedded ? "This item is unavailable" : error}</p>
 	const connection = offline && (
 		<p className="danger">{props.embedded ? "Connection error" : "Desktop unreachable"} · reconnecting…</p>
 	)
-	if (!inputs) return connection || <small>Opening application…</small>
+	if (!inputs) return connection || <small>Opening app…</small>
 	return (
 		<>
 			{connection}

@@ -1,3 +1,4 @@
+import { dashboardProgram, isDashboardProgram } from "../dashboard/program"
 import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { z } from "zod"
 import { mutationSchema, type AppInput, type Mutation, type Program } from "../applications"
@@ -58,7 +59,7 @@ const Child = function ({
 	if (allowed === undefined) return null
 	if (!allowed) return <small>Too many open views.</small>
 	const ref = reference.safeParse(target)
-	if (!ref.success || !renderEmbed) return <p className="danger">Resource unavailable</p>
+	if (!ref.success || !renderEmbed) return <p className="danger">This item is unavailable</p>
 	return renderEmbed(ref.data, legacy)
 }
 
@@ -175,10 +176,10 @@ const Running = function (props: Props & { stop: (reason: string) => void }) {
 				try {
 					const parsed = mutationSchema.safeParse(data.mutation)
 					if (!parsed.success)
-						throw Error("Invalid change. Check the resource name, record ID, version and fields.")
+						throw Error("Invalid change. Check the input name, record ID, version and fields.")
 					const input = latest.current.inputs.find((i) => i.name === parsed.data.name)
 					if (!input?.writable || input.error)
-						throw Error("Access denied. Check the resource's edit permission.")
+						throw Error("Access denied. Check permission to edit this item.")
 					await latest.current.mutate(parsed.data)
 					if (channel.current === port) send(port, { type: "reply", request })
 				} catch (e) {
@@ -189,7 +190,7 @@ const Running = function (props: Props & { stop: (reason: string) => void }) {
 				}
 			}
 			const { program, inputs } = latest.current
-			send(port, { type: "start", program, inputs })
+			send(port, { type: "start", program: isDashboardProgram(program) ? dashboardProgram : program, inputs })
 		}
 		window.addEventListener("message", connect)
 		for (const event of ["pointerup", "pointercancel", "blur"]) window.addEventListener(event, release)
@@ -236,8 +237,8 @@ const Running = function (props: Props & { stop: (reason: string) => void }) {
 			{picking && props.picker?.(choose)}
 			{!props.embedded && (
 				<div className="row controls">
-					{!ready && <small>Opening isolated view…</small>}
-					<button onClick={() => stop("")}>Close application</button>
+					{!ready && <small>Opening…</small>}
+					<button onClick={() => stop("")}>Close {isDashboardProgram(props.program) ? "dashboard" : "app"}</button>
 				</div>
 			)}
 			{ready &&
@@ -260,7 +261,7 @@ export const Isolated = function (props: Props) {
 		<div className="stack">
 			{closed && <p className="danger">Application stopped · {closed}</p>}
 			<div className="row controls">
-				<button onClick={() => close()}>Reopen application</button>
+				<button onClick={() => close()}>Reopen {isDashboardProgram(props.program) ? "dashboard" : "app"}</button>
 			</div>
 		</div>
 	)

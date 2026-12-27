@@ -28,8 +28,10 @@ export const sharedItemIds = function (state: State) {
 	return [...ids]
 }
 
-export const serveInvitations = function (state: State, body: unknown, commit: Commit): InvitationList {
+export const serveInvitations = function (state: State, body: unknown, commit: Commit, revision?: string): InvitationList {
 	const action = invitationRequest.parse(body)
+	if (action.op === "issue" && action.revision !== undefined && action.revision !== revision)
+		throw new Denied("The workspace changed. Review access again before inviting someone.")
 	const now = Date.now()
 	const summarize = function (draft: State, issued?: InvitationList["issued"]) {
 		const active = activeInvitations(draft, now).map((grant) => ({
@@ -59,7 +61,7 @@ export const serveInvitations = function (state: State, body: unknown, commit: C
 			throw new Denied("Choose a scope for this invitation.")
 		if (expires && expires <= now) throw new Denied("Choose a time in the future.")
 		const item = draft.items.find((i) => i.id === target)
-		if (scope === "resource" && !sharable(item)) throw new Denied("Choose a saved resource.")
+		if (scope === "resource" && !sharable(item)) throw new Denied("Choose a saved item.")
 		if (scope === "view" && ((item?.kind !== "application" && item?.kind !== "resource") ||
 			!resolveView(draft.items, referenceTo(item)) ||
 			!sharable(draft.items.find((i) => i.id === referenceTo(item).resourceId))))
@@ -127,7 +129,7 @@ const editWorkspace = function (state: State, edit: GuestEdit, now: number, oper
 			item.updated = now
 			return
 		case "newView":
-			if (!isRoot(item)) throw new Denied("Choose a resource for the new view.")
+			if (!isRoot(item)) throw new Denied("Choose an item for the new layout.")
 			state.items.push({
 				...common, kind: "application", title: edit.title, personalFor: item.id,
 				data: viewSource(state.items, item.id)?.id, bindings: [], disconnected: [], history: [edit.program],

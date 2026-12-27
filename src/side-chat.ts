@@ -80,7 +80,7 @@ export type SideJob = {
 }
 
 export const askSide = function (items: Item[], task: Task, action: Ask) {
-	if (task.life.settledAt !== undefined) throw new Denied("Reopen this task to ask a question.")
+	if (task.life.settledAt !== undefined) throw new Denied("Reopen this conversation to ask a question.")
 	const { model, prompt, target } = action
 	const input = sideInput(items, task, target, prompt)
 	const chats = (task.sideChats ??= [])

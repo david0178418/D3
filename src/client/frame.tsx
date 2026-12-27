@@ -76,11 +76,13 @@ const Editor = function ({
 	original,
 	save,
 	cancel,
+	remove,
 	busy,
 }: {
 	original?: Row
 	save: (row: Row) => void
 	cancel?: () => void
+	remove?: () => void
 	busy: boolean
 }) {
 	const [label, setLabel] = useState(original?.label ?? "")
@@ -93,7 +95,7 @@ const Editor = function ({
 	}
 	return (
 		<div
-			className="editor"
+			className={original ? "editor editing" : "editor"}
 			onKeyDown={(e) => {
 				if (e.key === "Enter" && e.target instanceof HTMLInputElement && !e.nativeEvent.isComposing) submit()
 			}}
@@ -112,6 +114,11 @@ const Editor = function ({
 				onChange={(e) => setGroup(e.target.value)}
 			/>
 			<div className="buttons">
+				{remove && (
+					<button className="remove" disabled={busy} onClick={remove}>
+						Remove
+					</button>
+				)}
 				{cancel && (
 					<button type="button" onClick={cancel}>
 						Cancel
@@ -137,11 +144,12 @@ const Checklist = function ({ view, rowIds, busy, revision, editable, reply = se
 	const { rows } = view
 	const groups = new Map<string, number[]>()
 	rows.forEach(({ group }, index) => {
-		const name = group.trim() || "Unassigned"
+		const name = group.trim()
 		const members = groups.get(name)
 		if (members) members.push(index)
 		else groups.set(name, [index])
 	})
+	const choices = Array.from(groups.keys()).filter(Boolean)
 	const complete = rows.filter((row) => row.done).length
 	const save = function (index: number, row: Row) {
 		reply({ type: "item", index, row, revision })
@@ -165,13 +173,13 @@ const Checklist = function ({ view, rowIds, busy, revision, editable, reply = se
 				</aside>
 			)}
 			<datalist id="groups">
-				{Array.from(groups.keys(), (group) => (
+				{choices.map((group) => (
 					<option key={group} value={group} />
 				))}
 			</datalist>
 			{Array.from(groups, ([group, members]) => (
 				<section key={group}>
-					<h3 className={group === "Unassigned" ? "unknown" : ""}>{group}</h3>
+					<h3 className={!group ? "unknown" : ""}>{group || "Unassigned"}</h3>
 					{members.map((index) => {
 						const row = rows[index]
 						if (!row) return null
@@ -182,9 +190,16 @@ const Checklist = function ({ view, rowIds, busy, revision, editable, reply = se
 									original={row}
 									save={(next) => save(index, next)}
 									cancel={() => setEdit(undefined)}
+									remove={rowIds ? () => {
+										reply({ type: "remove", index, revision })
+										setEdit(undefined)
+									} : undefined}
 									busy={busy}
 								/>
 							)
+						const editRow = function () {
+							setEdit({ index, original: row, id: rowIds?.[index] })
+						}
 						return (
 							<div className="row" key={index}>
 								<button
@@ -195,21 +210,23 @@ const Checklist = function ({ view, rowIds, busy, revision, editable, reply = se
 									<span>{row.done && <Check />}</span>
 									{row.label}
 								</button>
-								{editable && rowIds && (
-									<button
+								{editable && !group && (
+									<select
 										disabled={busy}
-										title="Remove item"
-										onClick={() => reply({ type: "remove", index, revision })}
+										value=""
+										onChange={(event) => {
+											if (event.target.value === "new") return editRow()
+											const group = choices[Number(event.target.value)]
+											if (group) save(index, { ...row, group })
+										}}
 									>
-										×
-									</button>
+										<option disabled value="">Choose group</option>
+										{choices.map((name, number) => <option key={name} value={number}>{name}</option>)}
+										<option value="new">New group or aisle…</option>
+									</select>
 								)}
 								{editable && (
-									<button
-										disabled={busy}
-										title="Edit item"
-										onClick={() => setEdit({ index, original: row, id: rowIds?.[index] })}
-									>
+									<button disabled={busy} title="Edit item" onClick={editRow}>
 										<Pencil />
 									</button>
 								)}

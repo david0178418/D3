@@ -1,4 +1,7 @@
-import { GuestInvitations } from "./GuestInvitations"
+import { ArrowLeft, ChevronRight, Copy, Eye, Images, Import, Layers, Link2, PanelsTopLeft, Pencil, type LucideIcon } from "lucide-react"
+import { editableView, GuestInvitations, SharingConnection, supportsInvitations } from "./GuestInvitations"
+import { itemNoun } from "./item-labels"
+import { useSharingPause } from "./connection"
 import { isDefault } from "../resource-views"
 import { SourceInvitation } from "./SourceInvitation"
 import type { ViewRef } from "../resource-views"
@@ -30,22 +33,22 @@ import { Code } from "./Applications"
 import { Isolated } from "./Isolated"
 import { Tool } from "./Tool"
 
-const titles = {
-	application: "Application",
-	resource: "Shared resource",
+export const shareTitles = {
+	application: "App",
+	resource: "D3 import",
 	decision: "Request a decision",
 	read: "View only",
 	edit: "Edit the list",
-	template: "Copy the tool",
+	template: "Copy with example or empty data",
 	conversation: "Selected messages",
 } satisfies Record<ShareKind, string>
 
 const rights = {
-	application: "Use the shared application and approved live records.",
+	application: "Use the shared app and approved live records.",
 	resource: "Use the owner's default view and all current records.",
 	decision:
 		"Choose one version and send an optional note. Everyone with this link will see the final choice and note.",
-	read: "View this resource, including any future changes.",
+	read: "See the original and any future changes.",
 	edit: "Add, check off or correct items. Edits update the original list for everyone.",
 	template: "Save an independent copy with example or empty data. It remains usable after the link closes.",
 	conversation: "Read these selected messages. Side chats, files, activity and future messages stay private.",
@@ -72,8 +75,8 @@ const Content = function ({
 	const { mode, title, snapshot, view, version, choice, stale } = guest
 	return (
 		<div className="stack card">
-			<h2>{title}</h2>
-			{mode === "decision" && <small>Version {version} · the decision returns to the original task</small>}
+			<h2>{mode === "template" && view?.kind === "compare" ? "Reusable comparison" : title}</h2>
+			{mode === "decision" && <small>Version {version} · the decision returns to the original conversation</small>}
 			{stale ? (
 				<b>This decision has closed or the original changed. Ask the owner for a new link.</b>
 			) : (
@@ -104,7 +107,6 @@ type SharingProps = {
 	workspace: Workspace
 	item: Task | Resource | Application
 	send: (action: Action) => Promise<Result | undefined>
-	direct?: boolean
 }
 
 const versionOf = function (item: Task | Resource | Application) {
@@ -138,7 +140,7 @@ const ResourceReview = function ({
 	access: Access
 	change: (value: Access) => void
 }) {
-	if (!preview) return <p className="danger">The resource is unavailable.</p>
+	if (!preview) return <p className="danger">This item is unavailable.</p>
 	const { program, rows, title, missing } = preview
 	return (
 		<>
@@ -159,12 +161,12 @@ const ResourceReview = function ({
 				views and send data to an external provider. Only invite people you trust.
 			</p>
 			<small>
-				Your conversations, history, credentials, personal views and other resources stay private.
+				Your conversations, history, credentials, personal views and other items stay private.
 				Check the default view’s code for copied details. Revocation removes the D3 copy on reconnect.
 				It cannot recall outside copies or data already sent to providers.
 			</small>
 			{missing.length > 0 && (
-				<p className="danger">Connected resources are excluded. Some parts of the view may be unavailable.</p>
+				<p className="danger">Connected items are excluded. Some parts of the view may be unavailable.</p>
 			)}
 			<section className="stack card">
 				<h3>Default view · saving disabled</h3>
@@ -186,26 +188,98 @@ const ResourceReview = function ({
 	)
 }
 
-export const Sharing = function (props: SharingProps) {
-	const { workspace, item, direct } = props
-	const [legacy, setLegacy] = useState(false)
-	if (item.kind === "task" || !workspace.workspaceId) return <ReusableLink {...props} />
-	const hasLegacy = direct || item.kind === "resource" || isDefault(workspace.items, item)
-	return <div className="stack">
-		{hasLegacy && <div className="row controls">
-			<button className={legacy ? "" : "primary"} onClick={() => setLegacy(false)}>Single recipient</button>
-			<button className={legacy ? "primary" : ""} onClick={() => setLegacy(true)}>
-				{direct ? "Reusable link for D3 import" : "Other reusable links"}
-			</button>
-		</div>}
-		{legacy ? <ReusableLink {...props} /> :
-			<GuestInvitations w={workspace} subject={{ scope: direct ? "resource" : "view", id: item.id }} />}
+type Choice = "view" | "edit" | "all" | "template" | "decision" | "reusable" | "import"
+
+const Option = function ({ icon: Icon, title, detail, choose, tone }: {
+	icon: LucideIcon; title: string; detail: string; choose: () => void; tone?: "amber" | "purple"
+}) {
+	return <button className="share-option" onClick={choose}>
+		<span className="share-symbol" data-tone={tone}><Icon /></span>
+		<span><b>{title}</b><small>{detail}</small></span>
+		<ChevronRight />
+	</button>
+}
+
+const canDecide = function (w: Workspace, item: Resource) {
+	return pending(w.items, item) && (w.index ?? w.items).some((i) => i.id === item.task)
+}
+
+export const Sharing = function ({ workspace, item, view, send }: SharingProps & { view?: Resource | Application }) {
+	const [choice, setChoice] = useState<Choice>()
+	if (item.kind === "task") return <ReusableLink workspace={workspace} item={item} send={send} />
+
+	const active = view ?? item
+	const invites = supportsInvitations(workspace)
+	const reusable = active.kind === "resource" || isDefault(workspace.items, active)
+	const full = item.kind === "resource" ? latest(item).kind !== "compare" :
+		workspace.items.some((i) => i.id === item.data && i.kind === "data" && !i.replica)
+	const list = active.kind === "resource" && latest(active).kind === "list"
+	const edit = invites ? editableView(workspace, active) : list && !active.fixed
+	const decision = active.kind === "resource" && canDecide(workspace, active)
+	const noun = itemNoun(item)
+	if (choice) {
+		const all = choice === "all"
+		const personal = all || choice === "view" || choice === "edit"
+		const direct = choice === "import"
+		const mode = choice === "template" || choice === "decision" || choice === "edit" ? choice : "read"
+		return <div className="stack share-flow">
+			<button className="plain" onClick={() => setChoice(undefined)}><ArrowLeft /> Sharing options</button>
+			{invites && personal ? <GuestInvitations w={workspace} subject={{
+				scope: all ? "resource" : "view",
+				id: all ? item.id : active.id,
+				access: choice === "edit" ? "edit" : "view",
+			}} /> :
+				<ReusableLink workspace={workspace} item={direct ? item : active} send={send}
+					direct={direct} initial={mode} />}
+		</div>
+	}
+	return <div className="stack share-flow share-menu">
+		<SharingConnection w={workspace} kind={invites ? reusable || full ? "both" : "invitation" : "reusable"} />
+		<h3>What should they be able to do?</h3>
+		<div>
+			{decision && <Option icon={Images} title="Request a decision" tone="amber"
+				detail="Anyone with the link and code can choose between the two images. The first answer counts."
+				choose={() => setChoice("decision")} />}
+			{(invites || reusable) && <Option icon={Eye} title={"Let someone view my " + noun}
+				detail={invites ? "Invite one person to see the contents and future changes."
+					: "Create a reusable link and review what anyone with the link and code can see."}
+				choose={() => setChoice("view")} />}
+			{edit && <Option icon={Pencil} title={"Let someone edit my " + noun} tone="amber"
+				detail={invites ? (list ? "Invite one person to check items off your original list." :
+					"Invite one person to change the original data. Changes affect everyone.")
+					: "Anyone with the link and code can update the original list."}
+				choose={() => setChoice("edit")} />}
+			{active.kind === "resource" && <Option icon={Copy} title="Give someone their own copy" tone="purple"
+				detail="Give anyone with the link and code a blank or example template. Your content stays private."
+				choose={() => setChoice("template")} />}
+			{!invites && !reusable && <p>Update the connected desktop to invite someone to this view.</p>}
+		</div>
+		{(invites || reusable || full) && <details className="share-advanced">
+			<summary>Advanced options</summary>
+			{invites && <Option icon={PanelsTopLeft} title="Just this view"
+				detail={"Invite one person to use " + active.title + " and the data this layout needs."}
+				choose={() => setChoice("view")} />}
+			{invites && full && <Option icon={Layers} title="All data and related views" tone="amber"
+				detail="Give one person every record, including hidden entries, future changes and views they can open."
+				choose={() => setChoice("all")} />}
+			{reusable && <Option icon={Link2} title="Reusable link" tone="purple"
+				detail="Anyone with the link and code can open it in a browser until it expires."
+				choose={() => setChoice("reusable")} />}
+			{full && <Option icon={Import} title="D3 import link" tone="purple"
+				detail="Anyone with the link and code can keep a synced copy of all records and the default view in D3."
+				choose={() => setChoice("import")} />}
+		</details>}
+		<small>You’ll review access before creating an invitation or link.</small>
 	</div>
 }
 
-const ReusableLink = function ({ workspace, item, send, direct }: SharingProps) {
+const ReusableLink = function ({ workspace, item, send, direct, initial }: SharingProps & {
+	direct?: boolean; initial?: ShareKind
+}) {
 	const [review, setReview] = useState(item)
-	const [revision, setRevision] = useState(workspace.revision)
+	const pause = useSharingPause()
+	const [revision, setRevision] = useState<string | undefined>(workspace.revision)
+	if (pause && revision !== undefined) setRevision(undefined)
 	const [recipient, setRecipient] = useState("")
 	const [access, setAccess] = useState<Access>("read")
 	const [permissions, setPermissions] = useState<Permission[]>([])
@@ -218,19 +292,19 @@ const ReusableLink = function ({ workspace, item, send, direct }: SharingProps) 
 	else if (review.kind === "application") modes.push("application")
 	else if (review.kind === "task") modes.push("conversation")
 	else {
-		if (pending(workspace.items, review) && workspace.items.some((i) => i.id === review.task))
-			modes.push("decision")
+		if (canDecide(workspace, review)) modes.push("decision")
 		modes.push("read")
 		if (!review.fixed && latest(review).kind === "list") modes.push("edit")
 		modes.push("template")
 	}
-	const [mode, setMode] = useState<ShareKind>(modes[0] ?? "read")
+	const [mode, setMode] = useState<ShareKind>(initial && modes.includes(initial) ? initial : modes[0] ?? "read")
 	const replacement =
 		direct && review.kind !== "task" && review.defaultView
 			? workspace.items.find((i) => i.id === review.defaultView && i.kind === "application")
 			: undefined
 	const version = replacement?.kind === "application" ? replacement.history.length : versionOf(review)
 	const stale =
+		revision === undefined ||
 		item.id !== review.id ||
 		((direct || review.kind === "application") && revision !== workspace.revision) ||
 		versionOf(review) !== versionOf(item) ||
@@ -242,7 +316,7 @@ const ReusableLink = function ({ workspace, item, send, direct }: SharingProps) 
 		mode === "conversation"
 			? "Selected messages"
 			: mode === "template"
-				? "Reusable " + view?.kind
+				? "Reusable " + itemNoun(review)
 				: review.title
 	const frames = useMemo(() => {
 		if (!direct && review.kind === "application" && !stale && !created)
@@ -256,6 +330,7 @@ const ReusableLink = function ({ workspace, item, send, direct }: SharingProps) 
 	)
 	const needsRecipient = direct || mode === "application"
 	const create = async function () {
+		if (pause || stale) return
 		setBusy(true)
 		try {
 			const result = await send({
@@ -276,6 +351,8 @@ const ReusableLink = function ({ workspace, item, send, direct }: SharingProps) 
 	}
 	return (
 		<div className="stack">
+			<h3>{direct ? "Reusable D3 import link" : "Reusable link"}</h3>
+			<SharingConnection w={workspace} kind="reusable" />
 			{created?.link && created.code ? (
 				<>
 					<p>
@@ -285,7 +362,7 @@ const ReusableLink = function ({ workspace, item, send, direct }: SharingProps) 
 					<CopyField label="Link" value={created.link} />
 					<CopyField label="Access code" value={created.code} />
 					{direct && (
-						<p>Open the link in a browser or go to Resources → Open shared resource in D3 and paste both.</p>
+						<p>Open the link in a browser or go to Library → Resources → Open shared item in D3 and paste both.</p>
 					)}
 					<button
 						onClick={() => {
@@ -302,7 +379,7 @@ const ReusableLink = function ({ workspace, item, send, direct }: SharingProps) 
 						Create another invitation
 					</button>
 				</>
-			) : (
+			) : pause ? <p className="danger">{pause}</p> : (
 				<>
 					<div className="row">
 						{needsRecipient ? (
@@ -315,19 +392,20 @@ const ReusableLink = function ({ workspace, item, send, direct }: SharingProps) 
 									onChange={(e) => setRecipient(e.target.value)}
 								/>
 							</label>
-						) : (
+						) : modes.length > 1 && (
 							<label>
 								Guest access
 								<select
-									value={mode}
+									value={modes.includes(mode) ? mode : ""}
 									onChange={(e) => {
 										const next = modes.find((m) => m === e.target.value)
 										if (next) setMode(next)
 									}}
 								>
+									{!modes.includes(mode) && <option value="" disabled>Choose access…</option>}
 									{modes.map((m) => (
 										<option key={m} value={m}>
-											{titles[m]}
+											{shareTitles[m]}
 										</option>
 									))}
 								</select>
@@ -360,21 +438,22 @@ const ReusableLink = function ({ workspace, item, send, direct }: SharingProps) 
 					{stale ? (
 						<div className="stack">
 							<b>
-								{review.kind === "application"
+								{!modes.includes(mode)
+									? "This option is no longer available. Choose another sharing option."
+									: review.kind === "application"
 									? "The workspace changed. Review permissions again before sharing."
 									: "This item changed. Review it again before sharing."}
 							</b>
-							<button
+							{modes.includes(mode) && <button
 								onClick={() => {
 									setReview(item)
 									setSelected([])
 									setPermissions([])
 									setRevision(workspace.revision)
-									if (!direct && item.kind === "resource") setMode("read")
 								}}
 							>
 								Refresh preview
-							</button>
+							</button>}
 						</div>
 					) : (
 						<>
@@ -427,13 +506,6 @@ const ReusableLink = function ({ workspace, item, send, direct }: SharingProps) 
 					)}
 				</>
 			)}
-			{workspace.base.startsWith("http://") ? (
-				<p className="muted">
-					This local link works on the desktop only. Use a private HTTPS address to share with a phone.
-				</p>
-			) : (
-				<p className="muted">Guests need access to {workspace.base}.</p>
-			)}
 			{links.length > 0 && <h3>Active invitations</h3>}
 			{direct && links.length > 0 && (
 				<small>
@@ -444,12 +516,12 @@ const ReusableLink = function ({ workspace, item, send, direct }: SharingProps) 
 			{links.map((link) => (
 				<div className="row" key={link.id}>
 					<div className="grow">
-						{link.recipient ?? titles[link.mode]} · {link.id.slice(-6)} · expires{" "}
+						{link.recipient ?? shareTitles[link.mode]} · {link.id.slice(-6)} · expires{" "}
 						{new Date(link.expires).toLocaleString()}
 						{link.mode === "resource" && (link.access === "edit" ? " · Edit" : " · View")}
 						{link.permissions && (
 							<details>
-								<summary>Shared resources · {link.permissions.length}</summary>
+								<summary>Shared items · {link.permissions.length}</summary>
 								{link.permissions.map(({ id, access }) => (
 									<p key={id}>
 										{workspace.items.find((i) => i.id === id)?.title ?? "Unavailable"} ·{" "}
@@ -545,7 +617,7 @@ const Unavailable = function ({ expected, accept }: { expected: ViewRef; accept:
 	const [open, setOpen] = useState(false)
 	return (
 		<div className="stack">
-			<p className="danger">Resource unavailable</p>
+			<p className="danger">Shared item unavailable</p>
 			<button onClick={() => setOpen(true)}>Open source invitation</button>
 			{open && (
 				<SourceInvitation
@@ -733,7 +805,7 @@ const Invitation = function ({
 			)}
 			{settled ? (
 				<>
-					<p>Settled on this browser. The original is unchanged.</p>
+					<p>Closed on this browser. The original is unchanged.</p>
 					<button className="primary" onClick={() => putAway(false)}>
 						Reopen
 					</button>
@@ -774,7 +846,7 @@ const Invitation = function ({
 							{guest.mode === "resource" && (
 								<p className="muted">
 									Using the owner’s default view. For offline access and personal views, enter the invitation
-									link and code in your own D3 under Resources → Open shared resource.
+									link and code in your own D3 under Library → Resources → Open shared item.
 								</p>
 							)}
 							{guest.mode === "application" || guest.mode === "resource" ? (
@@ -799,7 +871,7 @@ const Invitation = function ({
 								</>
 							)}
 							<button disabled={!!action} onClick={() => putAway(true)}>
-								Settle on this browser
+								Close on this browser
 							</button>
 						</>
 					)}

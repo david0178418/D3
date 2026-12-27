@@ -149,7 +149,7 @@ svg {
 	color: var(--teal);
 	padding: 8px 6px;
 }
-input + .buttons {
+.compare ~ input + .buttons {
 	margin-top: 9px;
 }
 .choice {
@@ -169,15 +169,24 @@ input + .buttons {
 progress {
 	min-width: 30px;
 	flex: 1;
-	height: 9px;
+	height: 5px;
 	accent-color: var(--teal);
+	border: 0;
+	border-radius: 5px;
+	overflow: hidden;
+}
+progress::-webkit-progress-bar {
+	background: #e8eeea;
+}
+progress::-webkit-progress-value {
+	background: var(--teal);
 }
 h3 {
 	font-size: 12px;
 	text-transform: uppercase;
 	letter-spacing: 0.07em;
 	color: var(--teal);
-	margin: 22px 0 4px;
+	margin: 16px 0 3px;
 }
 .unknown {
 	color: #ac5c14;
@@ -214,19 +223,44 @@ h3 {
 	color: white;
 	border-color: var(--teal);
 }
-.row button:nth-child(2) {
-	color: #627a74;
+.row button:not(:first-child) {
+	color: #52766d;
+}
+.row select {
+	width: 130px;
+	max-width: 51%;
+	font: 600 13px system-ui, sans-serif;
+	border-radius: 7px;
+	border: 1px solid #fbd9ab;
+	color: #8e4d0e;
+	background-color: #fff0d9;
+	padding: 5px 4px;
 }
 .editor {
 	display: flex;
 	gap: 8px;
-	margin-top: 14px;
+	margin-top: 16px;
 }
 .editor input:first-child {
 	flex: 1.5;
 }
 .editor input:nth-child(2) {
 	flex: 1;
+}
+.editor:not(.editing) button:last-child {
+	color: var(--teal);
+	background: #e7f1eb;
+	border: 1px solid #d3e8db;
+}
+.editor:not(.editing) button:hover:enabled {
+	background: #daeae3;
+}
+.editor .remove {
+	color: #a5341c;
+	background: #fff3ed;
+}
+.editor .remove:hover:enabled {
+	background: #fbe4d8;
 }
 aside {
 	color: #935119;
@@ -238,13 +272,44 @@ aside button {
 @media (max-width: 500px) {
 	.editor {
 		display: grid;
-		grid-template-columns: 1fr auto;
+		grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+		gap: 6px;
 	}
-	.editor input:first-child {
+	.editor input:not([type]) {
+		padding-inline: 8px;
+		font-size: 13px;
+	}
+	.editor button {
+		font-size: 13px;
+		padding-inline: 8px;
+		gap: 3px;
+	}
+	.editing {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+	.editing .buttons {
 		grid-column: span 2;
+	}
+	h3 {
+		margin-top: 10px;
+	}
+	.row button:first-child {
+		gap: 8px;
+		padding: 7px 2px;
+	}
+	.row button:not(:first-child) {
+		padding: 9px 4px 9px 10px;
 	}
 	.positions button {
 		padding-inline: 3px;
+	}
+}
+@media (max-width: 310px) {
+	.editor:not(.editing) {
+		grid-template-columns: minmax(0, 1fr) auto;
+	}
+	.editor:not(.editing) input:first-child {
+		grid-column: span 2;
 	}
 }
 

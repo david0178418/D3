@@ -11,7 +11,7 @@ export const addReplica = function (
 	viewId?: string,
 ) {
 	if (state.connections?.some((c) => c.id === credentials.id && c.origin === credentials.origin))
-		throw new Denied("This invitation is already in Resources.")
+		throw new Denied("This invitation is already in your Library.")
 	const id = viewId && !state.items.some((i) => i.id === viewId) ? viewId : crypto.randomUUID()
 	const data = crypto.randomUUID()
 	const base = { updated: now, life: { pinned: false } }
@@ -59,7 +59,7 @@ export const findReplica = function (state: State, id: string) {
 	const data = state.items.find((item) => item.id === id)
 	const app = state.items.find((item) => item.kind === "application" && item.received && item.data === id)
 	if (data?.kind !== "data" || !data.replica || app?.kind !== "application")
-		throw new Denied("This shared resource is no longer available.")
+		throw new Denied("This shared item is no longer available.")
 	return { app, data, replica: data.replica }
 }
 
@@ -74,7 +74,7 @@ export const refreshReplica = function (state: State, id: string, snapshot: Snap
 		(snapshot.resourceId !== app.upstream.id ||
 			(snapshot.viewId ?? snapshot.resourceId) !== (app.upstream.viewId ?? app.upstream.id))
 	)
-		throw new Denied("The shared resource identity changed.")
+		throw new Denied("This link points to a different item.")
 	if (origin && snapshot.resourceId)
 		app.upstream = { origin, id: snapshot.resourceId, viewId: snapshot.viewId, embeds: snapshot.embeds }
 	if (JSON.stringify(snapshot.program) !== JSON.stringify(app.history.at(-1)))
@@ -303,7 +303,7 @@ export const forgetViews = function (state: State, removed = new Set<string>()) 
 		if (item.proposal && removed.has(item.proposal.app)) delete item.proposal
 		if (item.buildingWith?.some((id) => removed.has(id))) {
 			item.status = "interrupted"
-			item.activity.push("The shared resource is no longer available.")
+			item.activity.push("The shared item is no longer available.")
 		}
 	}
 }

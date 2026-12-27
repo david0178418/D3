@@ -354,9 +354,9 @@ const openWorkspace = function (store: Store, name: string, desktopId: string, i
 		}
 		if (path === "/invitations") {
 			const before = state
-			const result = serveInvitations(state, body, commit)
+			const result = serveInvitations(state, body, commit, revision)
 			if (state !== before) void managed.refresh()
-			return json(result)
+			return json({ ...result, revision })
 		}
 		if (path === "/workspaces") {
 			const command = workspaceCommand.parse(body)
@@ -501,7 +501,7 @@ const openWorkspace = function (store: Store, name: string, desktopId: string, i
 				AbortSignal.any([signal, shutdown.signal]),
 				request.suggestOwner,
 			).catch((err) => {
-				throw new Denied(err instanceof Error ? err.message : "Could not search these resources.")
+				throw new Denied(err instanceof Error ? err.message : "Could not search these items.")
 			})
 			if (request.revision !== revision) throw new Denied("The workspace changed. Review the catalog again.")
 			const ids = request.ids.filter((_, i) => matches.has(i + 1))

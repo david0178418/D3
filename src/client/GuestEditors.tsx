@@ -10,7 +10,7 @@ export const NewResource = function ({ send }: { send: Send }) {
 	const [list, setList] = useState(true)
 	const [note, setNote] = useState("")
 	return <details className="card">
-		<summary>New shared resource</summary>
+		<summary>New shared list or document</summary>
 		<div className="stack">
 			<label>Name<input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} /></label>
 			<select value={list ? "list" : "document"} onChange={(e) => setList(e.target.value === "list")}>
@@ -20,7 +20,7 @@ export const NewResource = function ({ send }: { send: Send }) {
 			{!list && <textarea value={note} onChange={(e) => setNote(e.target.value)} />}
 			<button disabled={!title.trim()} onClick={() => send({
 				op: "create", title, view: list ? { kind: "list", rows: [] } : { kind: "document", text: note },
-			})}>Create resource</button>
+			})}>Create {list ? "list" : "document"}</button>
 		</div>
 	</details>
 }
@@ -54,7 +54,7 @@ export const GuestViewEditor = function ({ entry, original, workspace, send, per
 		}
 	}
 	return <details className="card">
-		<summary>{personal ? "Personal view on this device" : records ? "Add a shared view or rename resource" : "Change shared view"}</summary>
+		<summary>{personal ? "Personal view on this device" : records ? "Add a shared view or rename this item" : "Change shared view"}</summary>
 		<div className="stack">
 			{!personal && <div className="row controls">
 				<input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} />

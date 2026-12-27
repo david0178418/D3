@@ -3,7 +3,7 @@ import { z } from "zod"
 import { records } from "./bindings"
 import { resolveEmbedded } from "./resource-views"
 import { closure, homeIds, type Index } from "./selective-cache"
-import { subjects, type Item, type Workspace } from "./shared"
+import { latest, resolveResource, subjects, type Item, type Workspace } from "./shared"
 
 const selection = z.object({
 	want: z.array(z.uuid()),
@@ -51,6 +51,7 @@ const catalog = function (items: Item[]): Index {
 				}
 			}
 		}
+		const content = resolveResource(items, item)
 		const hidden =
 			(kind === "data" && attached.has(id)) ||
 			(item.kind === "application" && !!item.personalFor) ||
@@ -59,6 +60,7 @@ const catalog = function (items: Item[]): Index {
 			id,
 			title,
 			kind,
+			contentKind: content && latest(content).kind,
 			life,
 			updated,
 			hidden,

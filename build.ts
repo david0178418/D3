@@ -23,12 +23,15 @@ if (releaseDesktop && !managedOrigin) throw Error("A release requires D3_COMPANI
 if (process.argv.includes("--validate-tag")) process.exit(0)
 
 const assets = ["index.html", "manifest.webmanifest", "icon-192.png", "icon-512.png"]
-const stylesAndFrame = ["main.css", "frame.css", "frame.html"]
+const frame = ["frame.css", "frame.html"]
+const styles = ["main", "home", "compose", "work", "sharing"]
 const output = "dist/public"
 
 await mkdir(output, { recursive: true })
 for (const file of assets) await copyFile(`public/${file}`, `${output}/${file}`)
-for (const file of stylesAndFrame) await copyFile(`src/client/${file}`, `${output}/${file}`)
+const css = await Promise.all(styles.map(name => Bun.file(`src/client/${name}.css`).text()))
+await Bun.write(`${output}/main.css`, css.join("\n"))
+for (const file of frame) await copyFile(`src/client/${file}`, `${output}/${file}`)
 
 // React DOM also ships Scheduler. Preserve the installed notices, including
 // the separate terms for icons derived from Feather.
@@ -76,7 +79,7 @@ const editorPath = `${output}/frame.js`
 const editor = await Bun.file(editorPath).text()
 await Bun.write(editorPath, editor.replace(/<\/script/gi, "<\\/script"))
 
-const shellFiles = [...assets, ...stylesAndFrame, "main.js", "frame.js", "isolated.html", "notices.txt"]
+const shellFiles = [...assets, ...frame, "main.css", "main.js", "frame.js", "isolated.html", "notices.txt"]
 const companion = "dist/companion"
 await mkdir(companion, { recursive: true })
 for (const file of shellFiles) {

@@ -152,7 +152,7 @@ const apply = function (w: Workspace, e: Entry): Result {
 					values: { ...old?.values, ...m.values },
 				}
 	if (next && !matches(r.fields, next.values)) throw Error("Invalid record fields.")
-	if (m.op === "insert" && rows.length >= 500) throw Error("Resource full.")
+	if (m.op === "insert" && rows.length >= 500) throw Error("The item has reached its entry limit.")
 	if (item.kind === "data")
 		item.history.push(next ? { rows: [next] } : { rows: [], removed: m.op === "remove" ? m.id : undefined })
 	else {
@@ -696,7 +696,7 @@ export const resolveEntry = async function (copy: Copy, e: Entry, decision: Deci
 			}
 			if (decision === "discard") return discard()
 			if (!("mutation" in r) || !reviewed?.writable || !same(reviewed, reviewTarget(c.confirmed, current)))
-				throw Error("Review the resource and its access again.")
+				throw Error("Check the item and your access again.")
 			const m = r.mutation
 			if (decision === "retry") {
 				// An insert may already have a receipt. Never replace its identity or payload.
@@ -723,7 +723,7 @@ export const resolveEntry = async function (copy: Copy, e: Entry, decision: Deci
 						throw Error("Review the operation again.")
 					if (decision === "mine") {
 						if (reviewed.schemaChanged || reviewed.viewChanged || current.historyMissing)
-							throw Error("Review the changed resource first.")
+							throw Error("Review the changed item first.")
 					} else if (m.op === "update" && typeof decision === "object") {
 						if (!Object.keys(decision).length) throw Error("Select at least one field to apply.")
 						m.values = decision
