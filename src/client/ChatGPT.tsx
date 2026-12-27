@@ -1,6 +1,7 @@
 import { LoginLink } from "./CopyField"
 import { useEffect, useRef, useState } from "react"
 import { z } from "zod"
+import type { AICatalog } from "../remote-ai-protocol"
 import { call, type Panel } from "./api"
 import { Modal } from "./Compose"
 
@@ -10,9 +11,9 @@ const ManageUsage = function () {
 
 type WorkspaceProps = Pick<Panel, "w">
 
-export const PlanUsage = function ({ w, model }: WorkspaceProps & { model: string }) {
+export const PlanUsage = function ({ chatgpt, model }: { chatgpt: AICatalog["chatgpt"]; model: string }) {
 	if (model !== "ChatGPT") return null
-	const { account, models, selected } = w.chatgpt
+	const { account, models, selected } = chatgpt
 	const name = models.find(({ slug }) => slug === selected)?.name
 	return (
 		<small>

@@ -316,7 +316,7 @@ export const Work = function ({
 									: resource?.fixed
 										? "Snapshot"
 										: "Resource"}{" "}
-					· {status}
+					· {status}{w.sharedIds?.includes(item.id) && " · Shared"}
 				</small>
 				{sideButton}
 			</div>
@@ -548,7 +548,7 @@ export const Work = function ({
 				</>
 			)}
 			{dialog === "application" && sharedApp && (
-				<Modal title="Share this application" close={close}>
+				<Modal title="Share this view" close={close}>
 					<Sharing key={sharedApp.id} workspace={w} item={sharedApp} send={send} />
 				</Modal>
 			)}
@@ -578,7 +578,8 @@ export const Work = function ({
 					<p>
 						{isLocal(w)
 							? "Reconnect to check active shares and confirm permanent deletion."
-							: "This removes its history and ends " + shares.length + " shared links."}{" "}
+							: "This removes its history and ends " + shares.length + " reusable links." +
+								(w.sharedIds?.some((id) => removed.has(id)) ? " Guests will also lose access to the deleted content." : "")}{" "}
 						{item.kind === "task"
 							? "Saved resources remain available. Task-only replies will be removed."
 							: ""}

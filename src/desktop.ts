@@ -1,15 +1,19 @@
 import { app, BrowserWindow, dialog, Menu, nativeImage, session, shell, Tray } from "electron"
 import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
-import { mkdirSync } from "node:fs"
-import { join, resolve } from "node:path"
+import { mkdirSync, statSync } from "node:fs"
+import { isAbsolute, join, resolve } from "node:path"
 import { createInterface } from "node:readline"
+import { linuxLogin, loginItem, restoreLogin } from "./update-login"
+import { desktopOptions } from "./update-protocol"
 
 if (process.platform === "win32") app.setAppUserModelId("com.deegeegames.d3")
+const silent = restoreLogin(process.argv) || process.argv.includes("--d3-background")
 
 // Scope the single-instance lock to the workspace so separate D3_HOME hosts still work.
 if (process.env.D3_HOME) {
-	const id = createHash("sha256").update(resolve(process.env.D3_HOME)).digest("hex")
+	process.env.D3_HOME = resolve(process.env.D3_HOME)
+	const id = createHash("sha256").update(process.env.D3_HOME).digest("hex")
 	const profile = join(app.getPath("userData"), id)
 	mkdirSync(profile, { recursive: true })
 	app.setPath("userData", profile)
@@ -17,11 +21,27 @@ if (process.env.D3_HOME) {
 
 let tray: Tray | undefined
 
+const portable = function () {
+	if (!app.isPackaged) return
+	const path = process.platform === "win32" ? process.env.PORTABLE_EXECUTABLE_FILE : process.env.APPIMAGE
+	if (path && isAbsolute(path) && statSync(path, { throwIfNoEntry: false })?.isFile()) return path
+}
+
+const login = function (launcher: string, enabled: boolean) {
+	const item = loginItem()
+	if (process.platform === "linux") return linuxLogin(launcher, enabled, item)
+	const settings = { path: launcher, args: [item.argument], name: item.name }
+	app.setLoginItemSettings({ ...settings, openAtLogin: enabled })
+	if (app.getLoginItemSettings(settings).openAtLogin !== enabled) throw Error("Check Windows startup settings.")
+}
+
 const start = function () {
 	Menu.setApplicationMenu(null)
 	const root = app.isPackaged ? process.resourcesPath : join(app.getAppPath(), "..")
 	const binary = process.platform === "win32" ? "d3-host.exe" : "d3-host"
+	const launcher = portable()
 	const host = spawn(join(root, binary), ["--electron"], {
+		env: { ...process.env, D3_DESKTOP_PACKAGE: launcher },
 		windowsHide: true,
 		stdio: ["pipe", "pipe", "inherit"],
 	})
@@ -34,6 +54,7 @@ const start = function () {
 		app.quit()
 	}
 	host.once("error", fail)
+	host.stdin.on("error", () => {}) // The host may have already exited via Settings.
 	host.once("close", (code) => {
 		if (!closing && (!ready || code !== 0)) return fail()
 		closing = true
@@ -47,12 +68,13 @@ const start = function () {
 		setTimeout(() => host.kill(), 3000).unref()
 	})
 	const timeout = setTimeout(fail, 30000)
-	createInterface({ input: host.stdout }).once("line", (address) => {
+	const output = createInterface({ input: host.stdout })
+	output.once("line", (address) => {
 		clearTimeout(timeout)
 		if (closing) return
 		if (!/^http:\/\/127\.0\.0\.1:\d+\/#desktop=[\w-]{43}$/.test(address)) return fail()
 		ready = true
-		const partition = session.fromPartition("desktop")
+		const partition = session.fromPartition("persist:d3-desktop-3")
 		partition.setPermissionRequestHandler((_contents, _permission, respond) => respond(false))
 		partition.setPermissionCheckHandler(() => false)
 		const origin = new URL(address).origin
@@ -61,13 +83,17 @@ const start = function () {
 			respond({ cancel: url.protocol !== "data:" && url.origin !== origin })
 		})
 		const window = new BrowserWindow({
+			show: !silent,
 			width: 1280, height: 850, autoHideMenuBar: true,
 			icon: join(root, "public/icon-512.png"),
 			webPreferences: { session: partition, sandbox: true, contextIsolation: true, nodeIntegration: false },
 		})
-		const frames = new Set([origin + "/frame.html", origin + "/isolated.html"])
+		const frames = new Set(["/frame.html", "/isolated.html", "/offline-frame.html", "/offline-isolated.html"]
+			.map(path => origin + path))
 		window.webContents.on("will-frame-navigate", (event) => {
-			if (event.isMainFrame || !frames.has(event.url) || event.initiator !== window.webContents.mainFrame)
+			// A workspace switch may reload the trusted shell at its root.
+			const allowed = event.isMainFrame ? event.url === origin + "/" : frames.has(event.url)
+			if (!allowed || event.initiator !== window.webContents.mainFrame)
 				event.preventDefault()
 		})
 		window.webContents.setWindowOpenHandler(({ url }) => {
@@ -81,11 +107,8 @@ const start = function () {
 			window.show()
 			window.focus()
 		}
-		app.on("second-instance", show)
-		window.on("close", (event) => {
-			if (closing) return
-			event.preventDefault()
-			window.hide()
+		app.on("second-instance", (_event, args) => {
+			if (!args.some(arg => arg.startsWith("--d3-login="))) show()
 		})
 		const quit = function () {
 			if (closing) return
@@ -99,6 +122,38 @@ const start = function () {
 			})
 			if (choice === 1) app.quit()
 		}
+		let keepRunning = true
+		let loginError = false
+		let startAtLogin: boolean | undefined
+		const report = function () {
+			if (!closing && host.stdin.writable)
+				host.stdin.write(JSON.stringify({ visible: window.isVisible(), loginError }) + "\n")
+		}
+		output.on("line", line => {
+			if (closing || !line.startsWith("{")) return
+			try {
+				const options = desktopOptions.parse(JSON.parse(line))
+				keepRunning = options.tray
+				if (launcher && startAtLogin !== options.startAtLogin) {
+					login(launcher, options.startAtLogin)
+					startAtLogin = options.startAtLogin
+					loginError = false
+				}
+			} catch {
+				loginError = true
+				startAtLogin = undefined
+			}
+			report()
+		})
+		window.on("show", report)
+		window.on("hide", report)
+		window.on("close", (event) => {
+			if (closing) return
+			event.preventDefault()
+			if (keepRunning) window.hide()
+			else quit()
+		})
+		report()
 		const icon = nativeImage.createFromPath(join(root, "public/icon-192.png"))
 		tray = new Tray(icon.resize({ width: 24 }))
 		tray.setToolTip("D3 · Workspace")

@@ -12,7 +12,8 @@ import {
 	viewRevision,
 	type ViewRef,
 } from "../resource-views"
-import type { Application, Item } from "../shared"
+import type { Application, Item, Workspace } from "../shared"
+import { useRemoteChoices } from "./Selective"
 import { Modal } from "./Compose"
 
 type Context = { items: Item[]; parent: Application }
@@ -22,11 +23,16 @@ export const ResourcePicker = function ({
 	parent,
 	ancestors,
 	choose,
+	index,
+	reload,
 }: Context & {
+	index?: Workspace["index"]
+	reload?: () => Promise<void>
 	ancestors: string[]
 	choose: (ref: ViewRef | null) => void
 }) {
 	const [search, setSearch] = useState("")
+	const remote = useRemoteChoices(items, parent.received ? undefined : index, search, reload, ancestors)
 	const owner = parent.personalFor ? items.find((i) => i.id === parent.personalFor) : parent
 	const seen = new Set<string>()
 	const choices = viewChoices(items, parent).filter(({ ref, title, viewTitle }) => {
@@ -56,7 +62,7 @@ export const ResourcePicker = function ({
 					choices.some((choice) => choice.temporary) &&
 					" Saving a reference here keeps that result in Resources."}
 			</small>
-			{choices.length ? (
+			{choices.length || remote.length ? (
 				<div className="rows view-choices">
 					{choices.map(({ ref, title, viewTitle, temporary }) => (
 						<button key={ref.viewId} onClick={() => choose(ref)}>
@@ -68,6 +74,7 @@ export const ResourcePicker = function ({
 							<ArrowRight />
 						</button>
 					))}
+					{remote}
 				</div>
 			) : (
 				<p className="muted">{search ? "No matching views." : "No other views are available yet."}</p>

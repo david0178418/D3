@@ -1,3 +1,8 @@
+import { DesktopSettings } from "./DesktopSettings"
+import { GuestInvitations } from "./GuestInvitations"
+import { ManagedSettings } from "./Managed"
+import { WorkspaceSettings, LocalLinks, InstallHelp } from "./Companion"
+import { Peers } from "./Peers"
 import { prepare, discard, usePreparedPolicy } from "./PreparedActions"
 import { isLocal } from "./offline"
 import { useShellStatus } from "./connection"
@@ -44,10 +49,19 @@ export const Settings = function ({
 	const scope = (isLocal(w) ? "offline/" : "connected/") + w.revision + JSON.stringify(policy.data) + existing
 	const valid = preview === scope
 	const now = Date.now()
-	const schedule = refresh(subjects(w, now), now, valid && existing ? policy.data : undefined)
+	const library = w.index ?? w.items
+	const entries = w.index?.flatMap(row => row.retention ? [{
+		id: row.id, life: row.life, permanent: row.kind !== "task", ...row.retention,
+	}] : [])
+	const incomplete = entries && entries.length !== library.length
+	const schedule = refresh(entries ?? subjects(w, now), now, valid && existing ? policy.data : undefined)
 	return (
 		<div className="stack">
 			<h1>Settings</h1>
+			{(!w.features || w.features.includes("workspaces")) && <WorkspaceSettings w={w} reload={reload} />}
+			{w.desktop ? <ManagedSettings /> : <InstallHelp settings />}
+			<GuestInvitations w={w} />
+			{w.desktop && (!w.features || w.features.includes("replication")) && <><LocalLinks /><Peers reload={reload} /></>}
 			{!children && <small>{shell}</small>}
 			{!w.desktop && (
 				<section className="card stack">
@@ -66,11 +80,7 @@ export const Settings = function ({
 			<Providers w={w} reload={reload} />
 			{w.background && (
 				<section className="card stack">
-					<h2>Background mode</h2>
-					<p>
-						Closing the window keeps tasks and sharing active. Launch D3 again or choose Open D3 from the
-						system tray to return.
-					</p>
+					<DesktopSettings />
 					<button
 						className="danger"
 						onClick={async () => {
@@ -178,8 +188,9 @@ export const Settings = function ({
 					<p className="danger">Use whole days. Deletion requires at least one day.</p>
 				)}
 				<h3>{valid && existing ? "Proposed schedules" : "Current schedules"}</h3>
-				{!w.items.some((i) => i.life.settledAt) && <p className="muted">No settled work.</p>}
-				{w.items
+				{!library.some((i) => i.life.settledAt) && <p className="muted">No settled work.</p>}
+				{incomplete && <p>Update the desktop to preview changes to existing schedules.</p>}
+				{library
 					.filter((i) => i.life.settledAt)
 					.map((i) => {
 						const review = schedule[i.id]
@@ -206,7 +217,7 @@ export const Settings = function ({
 					>
 						Restore defaults
 					</button>
-					{policy.success &&
+					{policy.success && !(existing && incomplete) &&
 						(valid ? (
 							<button
 								className={expire ? "danger" : "primary"}
@@ -273,7 +284,7 @@ export const Settings = function ({
 							</div>
 						),
 				)}
-				<h3>Shared links</h3>
+				<h3>Reusable links</h3>
 				{!w.shares.length && <p className="muted">No active links.</p>}
 				{w.shares.some((s) => s.mode === "resource") && (
 					<small>
@@ -356,7 +367,7 @@ export const Settings = function ({
 							)
 						}
 					>
-						<Download /> Export data
+						<Download /> {w.index ? "Export saved items" : "Export data"}
 					</button>
 					{w.desktop && !w.background && (
 						<button

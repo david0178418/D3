@@ -16,7 +16,25 @@ import {
 	isOwnerAction,
 } from "../owner-protocol"
 import { portable, privateCopy, pruneExpired } from "./expiration"
-import { call, MissingHistory, RequestDenied, AuthError, RecordConflict } from "./api"
+import {
+	call,
+	MissingHistory,
+	RequestDenied,
+	AuthError,
+	RecordConflict,
+	workspaceKey,
+	ownerKey,
+	Unavailable,
+} from "./api"
+import {
+	cacheSchema,
+	cacheLayout,
+	mergeDownload,
+	remember,
+	selectionFor,
+	trimCache,
+	versionsSchema,
+} from "./SelectiveCache"
 
 const entrySchema = z.object({
 	request: z.union([ownerWriteSchema, ownerActionSchema]),
@@ -31,6 +49,7 @@ const entrySchema = z.object({
 export const copySchema = z.object({
 	format: z.literal("D3-owner-1"),
 	confirmed: workspaceSchema,
+	cache: cacheSchema.optional(),
 	pending: z.array(entrySchema),
 })
 export type Copy = z.infer<typeof copySchema>
@@ -42,18 +61,27 @@ interface BrowserDB extends DBSchema {
 	outbox: { key: string; value: Entry[] }
 }
 const database = function () {
-	return openDB<BrowserDB>("d3-owner", 2, {
+	return openDB<BrowserDB>("d3-owner-3", 2, {
 		upgrade(db, previous) {
 			if (previous < 1) db.createObjectStore("copies")
 			if (previous < 2) db.createObjectStore("outbox")
 		},
 	})
 }
-const active = "d3-owner-key"
-const lastCheckpoint = "d3-last-checkpoint"
+const activeKey = function () {
+	return workspaceKey("d3-owner-key")
+}
+const checkpointKey = function () {
+	return workspaceKey("d3-last-checkpoint")
+}
+let selected = ""
+let cached: Copy | undefined
+const opening = new Set<string>()
+const downloaded = new WeakMap<Workspace, { versions: Record<string, string>; opened: string[] }>()
 export const forgetCopy = function () {
-	localStorage.removeItem(active)
-	localStorage.removeItem(lastCheckpoint)
+	cached = undefined
+	localStorage.removeItem(activeKey())
+	localStorage.removeItem(checkpointKey())
 }
 const local = new WeakSet<Workspace>()
 const projected = new WeakSet<Workspace>()
@@ -73,7 +101,7 @@ const identity = function (w: Workspace) {
 }
 const keyFor = function (w: Workspace) {
 	const { workspaceId, deviceId } = identity(w)
-	return workspaceId + "/" + deviceId
+	return workspaceKey(workspaceId + "/" + deviceId)
 }
 const target = function (w: Workspace, source: string) {
 	const item = w.items.find((i) => i.id === source)
@@ -167,7 +195,16 @@ export const project = function (copy: Copy, online?: Workspace) {
 	return w
 }
 const prune = function (copy: Copy) {
-	copy.confirmed = pruneExpired(copy.confirmed)
+	const before = copy.confirmed
+	copy.confirmed = pruneExpired(before)
+	if (copy.cache && before !== copy.confirmed) {
+		const ids = new Set(copy.confirmed.items.map((item) => item.id))
+		copy.cache.pins = copy.cache.pins.filter((id) => ids.has(id))
+		copy.cache.recent = copy.cache.recent.filter((id) => ids.has(id))
+		copy.cache.versions = Object.fromEntries(
+			Object.entries(copy.cache.versions).filter(([id]) => ids.has(id)),
+		)
+	}
 	copy.pending = copy.pending.filter(
 		(e) => !e.received || copy.confirmed.items.some((i) => i.id === sourceOf(e.request)),
 	)
@@ -212,7 +249,17 @@ const readStored = function (
 	}
 	return copy
 }
-const update = async function (key: string, change: (copy: Copy) => void, initial?: Workspace) {
+class NeedsContent extends Error {
+	constructor(readonly ids: string[]) {
+		super("Reconnect to refresh all protected items.")
+	}
+}
+const update = async function (
+	key: string,
+	change: (copy: Copy) => void | "defer",
+	initial?: Workspace,
+	evict = 0,
+): Promise<Copy> {
 	const db = await database()
 	try {
 		const tx = db.transaction(["copies", "outbox"], "readwrite")
@@ -227,18 +274,39 @@ const update = async function (key: string, change: (copy: Copy) => void, initia
 			pending: [],
 		}
 		const previous = next.confirmed
-		if (initial) next.confirmed = privateCopy(initial)
-		if (keyFor(next.confirmed) !== key || localStorage.getItem(active) !== key) throw new AuthError()
-		change(prune(next))
-		const writeSnapshot = outbox === undefined || next.confirmed !== previous
+		if (initial) {
+			next.confirmed = privateCopy(initial)
+			const download = downloaded.get(initial)
+			if (initial.index && download) {
+				const ids = new Set(next.confirmed.items.map((i) => i.id))
+				// Another tab may have queued an edit while the response was
+				// in flight. A missing payload is not evidence of revocation.
+				const { keep } = cacheLayout(next)
+				if (next.confirmed.index?.some((item) => keep.has(item.id) && !ids.has(item.id)))
+					throw new NeedsContent([...keep])
+				const versions = { ...download.versions }
+				// Live model permissions are deliberately absent from private
+				// snapshots. Fetch these tasks again to review permissions.
+				for (const item of initial.items) if (item.kind === "task" && item.grant) delete versions[item.id]
+				next.cache = {
+					pins: next.cache?.pins.filter((id) => ids.has(id)) ?? [],
+					recent: next.cache?.recent ?? [],
+					versions,
+				}
+				remember(next, download.opened)
+			} else delete next.cache
+		}
+		if (keyFor(next.confirmed) !== key || localStorage.getItem(activeKey()) !== key) throw new AuthError()
+		const previousCache = next.cache
+		if (change(prune(next)) === "defer") return next
+		const canEvict = trimCache(next, selected, evict)
+		const writeSnapshot = outbox === undefined || next.confirmed !== previous || next.cache !== previousCache
 		// An async IndexedDB failure aborts both writes. Also abort on a
 		// synchronous error while scheduling the second request.
 		try {
-			await Promise.all([
-				tx.done,
-				queue.put(next.pending, key),
-				writeSnapshot ? snapshots.put({ ...next, layout: 2, pending: [] }, key) : undefined,
-			])
+			await queue.put(next.pending, key)
+			if (writeSnapshot) await snapshots.put({ ...next, layout: 2, pending: [] }, key)
+			await tx.done
 		} catch (error) {
 			try {
 				tx.abort()
@@ -246,16 +314,22 @@ const update = async function (key: string, change: (copy: Copy) => void, initia
 				/* Already aborted. */
 			}
 			await tx.done.catch(() => {})
+			if (canEvict && error instanceof DOMException && error.name === "QuotaExceededError") {
+				// Retry the entire transaction against the latest queue. The
+				// failed write has not committed a partial eviction or receipt.
+				return update(key, change, initial, evict + 1)
+			}
 			throw error
 		}
+		cached = next
 		return next
 	} finally {
 		db.close()
 	}
 }
 export const readCopy = async function () {
-	const key = localStorage.getItem(active)
-	if (!key || !localStorage.getItem("desktop")) return
+	const key = localStorage.getItem(activeKey())
+	if (!key || !ownerKey()) return
 	const db = await database()
 	try {
 		const tx = db.transaction(["copies", "outbox"])
@@ -263,23 +337,31 @@ export const readCopy = async function () {
 			tx.objectStore("copies").get(key),
 			tx.objectStore("outbox").get(key),
 		])
-		if (key !== localStorage.getItem(active)) return
+		if (key !== localStorage.getItem(activeKey())) return
 		const copy = readStored(key, saved, outbox)
 		if (!copy) return
-		if (localStorage.getItem("d3-incomplete") === key) {
+		if (
+			localStorage.getItem(workspaceKey("d3-incomplete")) ===
+			copy.confirmed.workspaceId + "/" + copy.confirmed.deviceId
+		) {
 			copy.confirmed = portable(copy.confirmed)
+			// Do not advertise a cache hit for data hidden after a failed refresh.
+			if (copy.cache) copy.cache.versions = {}
 			return prune(copy)
 		}
-		const before = copy.confirmed.items.length
+		const before = copy.confirmed
 		prune(copy)
-		return before !== copy.confirmed.items.length ? update(key, () => {}) : copy
+		if (before !== copy.confirmed) return update(key, () => {})
+		cached = copy
+		return copy
 	} finally {
 		db.close()
 	}
 }
-const enqueue = async function (w: Workspace, request: Request) {
+const enqueue = async function (w: Workspace, intent: Request) {
 	let result: Result = {}
 	await update(keyFor(w), (copy) => {
+		const request = structuredClone(intent)
 		const view = project(copy)
 		const source = sourceOf(request)
 		const item = view.items.find((i) => i.id === source)
@@ -355,18 +437,84 @@ export const queueAction = async function (w: Workspace, action: Action) {
 		}),
 	)
 }
-export const snapshot = async function (revision = "") {
-	const knownCheckpoint = localStorage.getItem(active)
-		? (localStorage.getItem(lastCheckpoint) ?? undefined)
+export const selectItem = function (id: string) {
+	selected = id
+	const key = localStorage.getItem(activeKey())
+	if (
+		!key ||
+		!id ||
+		!cached?.cache ||
+		cached.cache.recent[0] === id ||
+		!cached.confirmed.items.some((item) => item.id === id)
+	)
+		return
+	// Touch an existing offline item even when no new download is necessary.
+	void update(key, (copy) => {
+		if (!copy.cache) return
+		copy.cache = { ...copy.cache }
+		remember(copy, [id])
+	}).catch(() => {
+		/* A failed recency update leaves content and edits intact. */
+	})
+}
+
+export const openDependency = async function (id: string, reload: () => Promise<void>) {
+	opening.add(id)
+	try {
+		await reload()
+	} finally {
+		opening.delete(id)
+	}
+}
+
+const catchingUp = function () {
+	return new Unavailable(
+		"This desktop is catching up. Your edits are saved here and will sync automatically.",
+	)
+}
+
+export const snapshot = async function (revision = "", required: string[] = []) {
+	const key = localStorage.getItem(activeKey())
+	// Do not deserialize the whole local database for unchanged revision polls.
+	const saved =
+		key && revision && cached && keyFor(cached.confirmed) === key
+			? cached
+			: key
+				? await readCopy().catch(() => undefined)
+				: undefined
+	const opened = [selected, ...opening].filter(Boolean)
+	const selective = selectionFor(saved, [...opened, ...required])
+	const knownCheckpoint = localStorage.getItem(activeKey())
+		? (localStorage.getItem(checkpointKey()) ?? saved?.confirmed.checkpoint)
 		: undefined
+	const pendingCheckpoints = new Set(
+		saved?.pending.filter((entry) => !entry.error).map((entry) => entry.request.checkpoint),
+	)
+	// A user can choose an uncached item while a background reconnect
+	// still has the previous selection in flight. The content request
+	// must not receive an unchanged-revision response in that case.
+	const missing = saved?.confirmed.index?.some(
+		(row) =>
+			(row.id === selected || row.personalFor === selected) &&
+			!saved.confirmed.items.some((item) => item.id === row.id),
+	)
 	const data = await call("/workspace", {
-		revision,
+		revision: missing ? "" : revision,
+		selective,
 		knownCheckpoint,
+		pendingCheckpoints: [...pendingCheckpoints],
 		onlineProviders: true,
 		claudeCode: true,
 		chatgptPlan: true,
 	})
-	return data ? workspaceSchema.parse(data) : undefined
+	if (!data) return
+	const live = workspaceSchema.parse(data)
+	if (live.replicationPending) throw catchingUp()
+	if (!live.index) return live
+	const { versions } = z.object({ versions: versionsSchema }).parse(data)
+	const merged = mergeDownload(live, versions, selective, saved)
+	downloaded.set(merged, { versions, opened })
+	return merged
 }
 // Acknowledgement and ID remapping must be published with the replacement
 // snapshot. A failed download or transaction leaves the exact retry intact.
@@ -402,9 +550,13 @@ const acknowledge = function (copy: Copy, e: Entry, receipt: z.infer<typeof owne
 		}
 	}
 }
-export const refreshCopy = async function (w: Workspace) {
+export const refreshCopy = async function (
+	w: Workspace,
+	retried = false,
+): Promise<{ copy: Copy; w: Workspace }> {
+	if (w.replicationPending) throw catchingUp()
 	const key = keyFor(w)
-	localStorage.setItem(active, key)
+	localStorage.setItem(activeKey(), key)
 	const markHistoryLost = function (c: Copy) {
 		for (const entry of c.pending) {
 			entry.historyMissing = true
@@ -413,15 +565,35 @@ export const refreshCopy = async function (w: Workspace) {
 			delete entry.fields
 		}
 	}
-	let copy = await update(
-		key,
-		(c) => {
-			if (w.historyMissing) markHistoryLost(c)
-		},
-		w,
-	)
-	localStorage.removeItem("d3-incomplete")
-	localStorage.setItem(lastCheckpoint, identity(w).checkpoint)
+	let copy: Copy
+	let deferred = false
+	try {
+		copy = await update(
+			key,
+			(c) => {
+				if (w.historyMissing) markHistoryLost(c)
+				// The route can switch peers between the read and the first
+				// write. Keep the last durable snapshot and checkpoint until
+				// that peer also recognizes the queued operation's base.
+				else if (w.replicationPending === false && c.pending.some((entry) => !entry.error)) {
+					deferred = true
+					return "defer"
+				}
+			},
+			w,
+		)
+	} catch (error) {
+		if (!(error instanceof NeedsContent) || retried) throw error
+		const fresh = await snapshot("", error.ids)
+		if (!fresh || keyFor(fresh) !== key) throw new AuthError()
+		return refreshCopy(fresh, true)
+	}
+	const confirmed = function () {
+		localStorage.removeItem(workspaceKey("d3-incomplete"))
+		localStorage.setItem(checkpointKey(), identity(w).checkpoint)
+		deferred = false
+	}
+	if (!deferred) confirmed()
 	const blocked = new Set<string>()
 	for (const operation of copy.pending.map((p) => p.request.operation)) {
 		const e = copy.pending.find((p) => p.request.operation === operation)
@@ -435,7 +607,7 @@ export const refreshCopy = async function (w: Workspace) {
 			blocked.add(source)
 			continue
 		}
-		if (key !== localStorage.getItem(active) || r.workspaceId + "/" + r.deviceId !== key)
+		if (key !== localStorage.getItem(activeKey()) || workspaceKey(r.workspaceId + "/" + r.deviceId) !== key)
 			throw new AuthError()
 		let receipt: z.infer<typeof ownerReceiptSchema> | undefined
 		try {
@@ -452,6 +624,7 @@ export const refreshCopy = async function (w: Workspace) {
 			}
 		} catch (err) {
 			if (!(err instanceof RequestDenied)) throw err
+			if (err instanceof MissingHistory && w.replicationPending !== undefined) throw catchingUp()
 			blocked.add(source)
 			await update(key, (c) => {
 				const entry = c.pending.find((p) => p.request.operation === r.operation)
@@ -475,8 +648,17 @@ export const refreshCopy = async function (w: Workspace) {
 			},
 			fresh,
 		)
-		localStorage.setItem(lastCheckpoint, identity(fresh).checkpoint)
+		confirmed()
 		if (fresh.historyMissing) break
+	}
+	// Every remaining operation may depend on an earlier conflict.
+	if (deferred) {
+		copy = await update(key, () => {}, w)
+		confirmed()
+	}
+	if (w.index && w.items.length !== copy.confirmed.items.length) {
+		const kept = new Set(copy.confirmed.items.map((item) => item.id))
+		w = { ...w, items: w.items.filter((item) => kept.has(item.id)) }
 	}
 	return { copy, w }
 }
@@ -563,7 +745,7 @@ export const resolveEntry = async function (copy: Copy, e: Entry, decision: Deci
 			delete current.fields
 		})
 	})
-	localStorage.setItem("d3-change", crypto.randomUUID())
+	localStorage.setItem(workspaceKey("d3-change"), crypto.randomUUID())
 }
 export const backup = function (copy: Copy): Copy {
 	const confirmed = portable(copy.confirmed)
@@ -576,8 +758,8 @@ export const backup = function (copy: Copy): Copy {
 		}
 	}
 	return {
-		...copy,
-		confirmed,
+		format: copy.format,
+		confirmed: { ...confirmed, index: undefined, workspaces: undefined },
 		pending: copy.pending.filter(({ request: r, received }) => {
 			if (received) return false
 			if ("action" in r && r.action.op === "run")
@@ -596,5 +778,61 @@ export const recover = async function (copy: Copy, file: Copy) {
 			return { ...e, request: { ...e.request, deviceId } }
 		})
 	})
-	localStorage.setItem("d3-change", crypto.randomUUID())
+	localStorage.setItem(workspaceKey("d3-change"), crypto.randomUUID())
+}
+
+const editCache = async function (copy: Copy, edit: (current: Copy) => void) {
+	const key = keyFor(copy.confirmed)
+	await navigator.locks.request("d3-sync", async () => {
+		await update(key, (current) => {
+			if (!current.cache) throw Error("Reconnect to finish preparing offline storage.")
+			current.cache = { ...current.cache }
+			edit(current)
+		})
+	})
+	localStorage.setItem(workspaceKey("d3-change"), crypto.randomUUID())
+}
+
+export const setOfflinePin = function (copy: Copy, id: string, pinned: boolean) {
+	return editCache(copy, (current) => {
+		if (!current.cache || !current.confirmed.items.some((item) => item.id === id))
+			throw Error("Reopen the item to check its offline availability.")
+		const pins = new Set(current.cache.pins)
+		if (pinned) pins.add(id)
+		else pins.delete(id)
+		current.cache.pins = [...pins]
+		remember(current, [id])
+	})
+}
+
+export const clearRecent = function (copy: Copy) {
+	return editCache(copy, (current) => {
+		if (current.cache) current.cache.recent = []
+	})
+}
+
+// A hosted sign-out applies to every workspace for the active account,
+// including those not currently open. Never touch local owner sessions.
+export const clearAccountCopies = async function (): Promise<void> {
+	const [phase, account] = workspaceKey("").split("/")
+	if (phase !== "d3-p3" || !account || account === "local") return
+	const prefix = phase + "/" + account + "/"
+	const range = IDBKeyRange.bound(prefix, prefix + "\uffff")
+	const db = await database()
+	try {
+		const tx = db.transaction(["copies", "outbox"], "readwrite")
+		const snapshots = tx.objectStore("copies")
+		const queue = tx.objectStore("outbox")
+		const [saved, entries] = await Promise.all([snapshots.getAll(range), queue.getAll(range)])
+		const pending = [...entries, ...saved.map((copy) => copy.pending)].some(
+			(list) => !Array.isArray(list) || list.length > 0,
+		)
+		if (pending && !window.confirm("Discard pending edits in this account’s workspaces and sign out?"))
+			throw Error("Sign-out canceled. Pending edits were kept.")
+		await Promise.all([tx.done, queue.delete(range), snapshots.delete(range)])
+		cached = undefined
+		for (const key of Object.keys(localStorage)) if (key.startsWith(prefix)) localStorage.removeItem(key)
+	} finally {
+		db.close()
+	}
 }

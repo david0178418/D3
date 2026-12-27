@@ -5,6 +5,9 @@ import type { Workspace } from "../shared"
 // intentionally have no connection records, so mark the data explicitly.
 const withoutReceived = function (w: Workspace, all: boolean): Workspace {
 	const removed = new Set<string>()
+	for (const item of w.index ?? [])
+		if ((all && item.received) || (item.expires !== undefined && item.expires <= Date.now()))
+			removed.add(item.id)
 	for (const item of w.items) {
 		if (item.kind === "data" && item.replica && (all || item.replica.expires <= Date.now()))
 			removed.add(item.id)
@@ -17,7 +20,10 @@ const withoutReceived = function (w: Workspace, all: boolean): Workspace {
 	const items = structuredClone(w.items.filter((item) => !removed.has(item.id)))
 	const state = { ...w, items, devices: [], shares: [] }
 	forgetViews(state, removed)
-	return { ...w, items: state.items }
+	const index = w.index
+		?.filter((item) => !removed.has(item.id))
+		.map((item) => ({ ...item, dependencies: item.dependencies.filter((id) => !removed.has(id)) }))
+	return { ...w, items: state.items, index }
 }
 
 export const pruneExpired = function (w: Workspace) {

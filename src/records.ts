@@ -53,10 +53,14 @@ const changedRows = function (
 	rows: AppRow[],
 	mutation: Mutation,
 	bases: Delivery["bases"],
+	operation: string,
 ) {
 	if (mutation.op === "insert") {
 		if (rows.length >= 500) throw new Denied("This resource already contains 500 records.")
-		return [...rows, { id: crypto.randomUUID(), version: 1, values: mutation.values }]
+		// An interrupted insert may be retried against another full replica.
+		// Derive the row identity from the operation so both receipts agree.
+		if (rows.some(r => r.id === operation)) throw new Denied("This record already exists.")
+		return [...rows, { id: operation, version: 1, values: mutation.values }]
 	}
 	const row = rows.find((r) => r.id === mutation.id)
 	if (!row)
@@ -138,7 +142,7 @@ export const writeSource = function (
 		return prior.row
 	}
 	const before = sourceRows(source)
-	const next = changedRows(source, before, mutation, bases)
+	const next = changedRows(source, before, mutation, bases, operation)
 	if (source.kind === "data" && source.replica?.builtin) validatedView(source.replica.builtin, next)
 	const fields = sourceFields(source)
 	if (!next.every((r) => matches(fields, r.values)))

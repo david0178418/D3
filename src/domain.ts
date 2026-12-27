@@ -46,6 +46,7 @@ export { requireItem } from "./task-run"
 const conflict = "This has changed. Review the latest version and try again."
 
 const removeItems = function (state: State, removed: Set<string>) {
+	for (const grant of state.invitations ?? []) if (grant.target && removed.has(grant.target)) grant.revoked = true
 	for (const share of state.shares) if (removed.has(share.item)) endShare(state, share, "deleted")
 	state.shares = state.shares.filter((s) => !Array.from(removed).some((id) => covers(state.items, s, id)))
 	state.items = state.items.filter((item) => !removed.has(item.id))
@@ -219,7 +220,10 @@ export const change = function (
 				throw new Denied("Choose a different view of this resource first.")
 			if (state.items.some((item) => item.kind === "task" && item.buildingWith?.includes(current.id)))
 				throw new Denied("Finish the active request first.")
-			// No existing invitation can follow a private view into its new role.
+			// Individual view invitations end with their interface. A Phase 3
+			// resource grant continues to cover all independently authorized views.
+			for (const grant of state.invitations ?? [])
+				if (grant.scope === "view" && grant.target === current.id) grant.revoked = true
 			state.shares = state.shares.filter((s) => {
 				if (s.item !== root.id && !s.views?.some((view) => view.id === current.id)) return true
 				endShare(state, s, "revoked")

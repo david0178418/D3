@@ -42,11 +42,21 @@ try {
 	await page.goto(host.origin)
 	await page.evaluate(
 		({ id, token }) => {
+			localStorage.setItem("d3-phase", "3")
 			localStorage.setItem("desktop", token)
 			sessionStorage.setItem("item", id)
 		},
 		{ id: list.id, token: host.token },
 	)
+	// Recovery covers only the downloaded graph. Open and pin the two
+	// conversations with their resources, including the original attachment.
+	for (const item of items.filter((item) => item.kind === "task")) {
+		await page.evaluate((id) => sessionStorage.setItem("item", id), item.id)
+		await page.reload()
+		await page.getByText("Pin for offline use", { exact: true }).click()
+		await page.getByText("Remove offline pin", { exact: true }).waitFor()
+	}
+	await page.evaluate((id) => sessionStorage.setItem("item", id), list.id)
 	await page.reload()
 	const frame = page.frameLocator("iframe").first()
 	await frame.getByText("Milk", { exact: true }).waitFor()
@@ -94,10 +104,11 @@ try {
 	const envelope = z.object({ payload: z.string(), checksum: z.string() }).parse(JSON.parse(raw))
 	// Recreate the previous on-disk layout, interrupt an upgrade and verify
 	// the next launch still has the original operation and the attachments.
-	const dbName = "d3-owner"
+	const dbName = "d3-owner-3"
 	await page.evaluate(
 		async ({ dbName, payload }) => {
-			const key = localStorage.getItem("d3-owner-key")
+			const pointer = Object.keys(localStorage).find((k) => k.endsWith("/d3-owner-key"))
+			const key = pointer && localStorage.getItem(pointer)
 			if (!key) throw Error("No owner session")
 			const request = indexedDB.deleteDatabase(dbName)
 			await new Promise<void>((resolve, reject) => {
@@ -138,10 +149,16 @@ try {
 		else await route.continue()
 	})
 	await ctx.setOffline(false)
-	await Promise.all([
+	const [interrupted] = await Promise.all([
 		page.waitForEvent("requestfailed", { predicate: (r) => saved && r.url().endsWith("/workspace") }),
 		page.getByText("Retry connection").click(),
 	])
+	// A replacement replica may have seen the input checkpoint alone.
+	// It cannot retire the insert or accept dependent edits until caught up.
+	const committed = (await host.workspace()).checkpoint
+	assert(committed && committed !== checkpoint)
+	const required = z.object({ knownCheckpoint: z.uuid() }).parse(interrupted.postDataJSON())
+	assert.equal(required.knownCheckpoint, committed)
 	await ctx.close()
 	await host.stop()
 	await host.start()

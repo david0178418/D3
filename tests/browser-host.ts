@@ -5,7 +5,9 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { chromium } from "playwright-core"
 import { resultSchema, workspaceSchema, type Action, type State } from "../src/shared"
-import { digest, storage } from "../src/storage"
+import { storage } from "../src/storage"
+import { z } from "zod"
+import { wire } from "../src/compatibility"
 
 export const launchChromium = function () {
 	return chromium.launch({ executablePath: process.env.D3_CHROMIUM })
@@ -14,17 +16,9 @@ export const launchChromium = function () {
 export const browserHost = function (port: number, seed?: (state: State) => void) {
 	const origin = "http://127.0.0.1:" + port
 	const home = mkdtempSync(join(tmpdir(), "d3-browser-"))
-	const token = crypto.randomUUID()
+	let token = ""
 	const db = storage(home)
 	try {
-		db.state.devices.push({
-			id: crypto.randomUUID(),
-			name: "Owner browser",
-			state: "active",
-			expires: Date.now() + 600_000,
-			hash: digest(token),
-			code: "",
-		})
 		seed?.(db.state)
 		db.save(db.state)
 	} finally {
@@ -65,6 +59,22 @@ export const browserHost = function (port: number, seed?: (state: State) => void
 		} finally {
 			clearTimeout(timer)
 		}
+		// Exercise the real one-time approval flow. Reuse the browser
+		// credential across restarts just as the installed client does.
+		if (token) return
+		const { link } = resultSchema.parse(await call("/action", { op: "invite" }))
+		if (!link) throw Error("Missing pairing link")
+		const invitation = new URLSearchParams(new URL(link).hash.slice(1)).get("pair")
+		const reply = await fetch(origin + "/pair", {
+			method: "POST", headers: { Origin: origin, "Content-Type": "application/json", "X-D3-Protocol": wire },
+			body: JSON.stringify({ invitation, name: "Owner browser" }),
+		})
+		const request = z.object({ token: z.string(), code: z.string() }).parse(await reply.json())
+		const { devices } = workspaceSchema.parse(await call("/workspace", {}))
+		const device = devices.find(d => d.state === "requested" && d.code === request.code)
+		if (!device) throw Error("Missing device approval")
+		await call("/action", { op: "device", id: device.id, approve: true })
+		token = request.token
 	}
 	const call = async function (path: string, body: unknown): Promise<unknown> {
 		if (!key) throw Error("Host stopped")
@@ -80,7 +90,7 @@ export const browserHost = function (port: number, seed?: (state: State) => void
 	return {
 		home,
 		origin,
-		token,
+		get token() { return token },
 		start,
 		stop,
 		call,

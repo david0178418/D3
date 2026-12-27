@@ -1,3 +1,13 @@
+import { createManaged } from "./managed"
+import { createPeers, type PeerWorkspace } from "./peers"
+import { links, Paused } from "./links"
+import { negotiate, supported, updateNeeded } from "./compatibility"
+import { ownerDevices, workspaceCommand, workspaces, type Store } from "./workspaces"
+import { desktopSettings } from "./update-host"
+import { sharedItemIds, serveInvitations, visit } from "./guest-host"
+import { markExecution, remoteAI } from "./remote-ai"
+import { selectiveWorkspace } from "./selective"
+import { viewRefSchema } from "./resource-protocol"
 import { canImport, initializeHome } from "./starter"
 import { restoreOwner, restoreSchema } from "./recovery"
 import { serveResource } from "./resource-host"
@@ -27,7 +37,7 @@ import { finishSide } from "./side-chat"
 import { sandboxStatus } from "./sandbox"
 import { MissingHistory, saveOwnerChange } from "./owner-host"
 import { indexMissingViews } from "./view-edits"
-import { digest, storage, type OwnerCommit } from "./storage"
+import { digest, type OwnerCommit } from "./storage"
 import {
 	modelAction,
 	submissionSchema,
@@ -55,51 +65,20 @@ if (base !== local && (!base.startsWith("https://") || new URL(base).origin !== 
 const electron = process.argv.includes("--electron")
 const compiled = Bun.isStandaloneExecutable
 const assets = compiled ? join(dirname(process.execPath), "public") : join(import.meta.dir, "../dist/public")
-const store = storage(env.D3_HOME ?? join(homedir(), ".local/share/d3"))
+const root = env.D3_HOME ?? join(homedir(), ".local/share/d3")
 const desktopKey = secret()
-const jobs = new Map<string, AbortController>()
-let revision = crypto.randomUUID()
-let state = store.state
-const commit = function <T>(fn: (draft: State) => T, owner?: Pick<OwnerCommit, "operation" | "digest">) {
-	const copy = structuredClone(state)
-	const result = fn(copy)
-	maintain(copy, Date.now())
-	indexMissingViews(copy)
-	store.save(copy, owner && { ...owner, result: JSON.stringify(result) })
-	state = copy
-	// Revocation may interrupt a view request while keeping its conversation.
-	// Stop the old job before the same task accepts another request.
-	for (const item of state.items) {
-		if (item.kind === "task" && item.status === "interrupted") jobs.get(item.id)?.abort()
-	}
-	revision = crypto.randomUUID()
-	notifySubscribers()
-	return result
-}
-commit((draft) => {
-	initializeHome(draft, Date.now())
-	const error = "The desktop stopped during this action. Send another request to try again."
-	for (const item of draft.items) {
-		if (item.kind !== "task") continue
-		if (item.status === "working") {
-			item.status = "interrupted"
-			item.activity.push(error)
-		}
-		for (const chat of item.sideChats ?? []) {
-			const turn = runningTurn(chat)
-			if (turn) turn.result = { error }
-		}
-	}
-})
 const shutdown = new AbortController()
-const sync = synchronize(() => state, commit, shutdown.signal)
+let desktopControl: ReturnType<typeof desktopSettings> | undefined
+const invalidate = function () {
+	for (const workspace of registry.list()) workspace.invalidate()
+}
 let providerSession = crypto.randomUUID()
 const connecting = new Set<Cloud>()
 const loginLinks = new Map<string, string>()
 let deviceCode: string | undefined
 const providerChanged = function () {
 	providerSession = crypto.randomUUID()
-	revision = crypto.randomUUID()
+	invalidate()
 }
 onInvalidated(() => {
 	clearModels()
@@ -133,82 +112,7 @@ let models = await localModels()
 const updateClaude = async function () {
 	if (!connecting.has("Claude") && await refreshClaude(shutdown.signal)) providerChanged()
 }
-void updateClaude()
-const claudeTimer = setInterval(updateClaude, 300_000)
 const sandbox = await sandboxStatus()
-const maintenance = setInterval(async () => {
-	const now = Date.now()
-	try {
-		if (
-			state.shares.some((s) => s.expires <= now) ||
-			state.devices.some((d) => d.state !== "active" && d.expires <= now) ||
-			state.items.some(
-				(i) =>
-					(i.life.deleteAt !== undefined && i.life.deleteAt <= now) ||
-					(i.kind === "data" && i.replica && i.replica.expires <= now),
-			)
-		)
-			commit(() => {})
-		const list = await localModels()
-		if (list.join() !== models.join()) {
-			models = list
-			revision = crypto.randomUUID()
-		}
-	} catch {
-		console.warn("Could not refresh the workspace. Check free space and permissions.")
-	}
-}, 15000)
-
-const launch = async function (job: Job) {
-	const ctl = new AbortController()
-	jobs.set(job.id, ctl)
-	const update = function (fn: (task: Task, draft: State) => void) {
-		if (ctl.signal.aborted || jobs.get(job.id) !== ctl) return
-		commit((draft) => {
-			const t = draft.items.find((i) => i.id === job.id)
-			if (t?.kind === "task" && t.status === "working") fn(t, draft)
-		})
-	}
-	try {
-		if ("parent" in job) {
-			const result = await answerSide(job, ctl.signal)
-			if (!ctl.signal.aborted) commit((draft) => finishSide(draft, job, result))
-			return
-		}
-		const activity = function (event: string) {
-			update((t) => t.activity.push(event))
-		}
-		if ("references" in job) {
-			const approved = providerSession
-			const output = await generateApp({
-				...job,
-				signal: ctl.signal,
-				activity,
-				checkApproval() {
-					if (isCloud(job.model) && approved !== providerSession)
-						throw new Denied("Provider sign-in or model changed. Review the request again.")
-				},
-			})
-			update((t, draft) => finishBuild(draft, t, job, output, Date.now()))
-		} else {
-			const output = await generate({ ...job, signal: ctl.signal, activity })
-			update((t, draft) => finish(draft, t, output, Date.now(), job.temporary))
-		}
-	} catch (err) {
-		const error = err instanceof Error ? err.message : "The request failed."
-		if ("parent" in job) {
-			if (!ctl.signal.aborted) commit((draft) => finishSide(draft, job, { error }))
-			return
-		}
-		update((t) => {
-			t.status = "failed"
-			t.activity.push(error)
-		})
-	} finally {
-		if (jobs.get(job.id) === ctl) jobs.delete(job.id)
-	}
-}
-
 const csp =
 	"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; form-action 'none'; base-uri 'none'; "
 const headers = function (frame = false) {
@@ -246,291 +150,569 @@ const tracked = submissionSchema.extend({
 	body: z.unknown(),
 })
 const modelRequest = z.union([tracked, submissionSchema])
-type Submission = ReturnType<typeof store.submissions.begin>
-const api = async function (
-	path: string,
-	body: unknown,
-	key: string,
-	isLocal: boolean,
-	signal: AbortSignal,
-	submission?: Submission,
-	includeViews = false,
-): Promise<Response> {
-	const now = Date.now()
-	if (path === "/guest/resource") return json(serveResource(state, body, now, commit, includeViews))
-	if (path === "/guest/application" || path === "/guest/changes") {
-		const { id, code } = guestInput.parse(body)
-		const grant = function (s: State) {
-			return guestGrant(s, id, code, Date.now())
+type Submission = ReturnType<Store["submissions"]["begin"]>
+type Principal = { device: string; desktop: boolean }
+type WorkspaceHost = PeerWorkspace & {
+	close(): void
+	invalidate(): void
+	maintain(now: number): void
+	api(path: string, body: unknown, key: string, isLocal: boolean, signal: AbortSignal,
+		submission?: Submission, includeViews?: boolean, principal?: Principal, hint?: State["home"], checkpoint?: string): Promise<Response>
+	ai: ReturnType<typeof remoteAI>
+}
+
+const openWorkspace = function (store: Store, name: string, desktopId: string, initial?: State): WorkspaceHost {
+	const jobs = new Map<string, AbortController>()
+	let revision = crypto.randomUUID()
+	const controller = new AbortController()
+	let state = initial ?? store.state
+	const commit = function <T>(fn: (draft: State) => T, owner?: Pick<OwnerCommit, "operation" | "digest">) {
+		if (controller.signal.aborted) throw new Denied("Workspace removed.")
+		const copy = structuredClone(state)
+		const result = fn(copy)
+		maintain(copy, Date.now())
+		indexMissingViews(copy)
+		store.save(copy, owner && { ...owner, result: JSON.stringify(result) })
+		store.committed(() => {
+			state = copy
+			// Revocation may interrupt a view request while keeping its conversation.
+			// Stop the old job before the same task accepts another request.
+			for (const item of state.items) {
+				if (item.kind === "task" && item.status === "interrupted") jobs.get(item.id)?.abort()
+			}
+			revision = crypto.randomUUID()
+			notifySubscribers()
+		})
+		return result
+	}
+	commit((draft) => {
+		if (!initial) initializeHome(draft, Date.now())
+		const error = "The desktop stopped during this action. Send another request to try again."
+		for (const item of draft.items) {
+			if (item.kind !== "task") continue
+			if (item.status === "working" && (!item.executionHost || item.executionHost === desktopId)) {
+				item.status = "interrupted"
+				item.activity.push(error)
+			}
+			for (const chat of item.sideChats ?? []) {
+				const turn = runningTurn(chat)
+				if (turn && (!turn.executionHost || turn.executionHost === desktopId)) turn.result = { error }
+			}
 		}
-		if (path === "/guest/changes") {
-			const { watches } = z.object({ watches: z.unknown() }).parse(body)
+	})
+	const sync = synchronize(() => state, commit, controller.signal)
+	const launch = async function (job: Job) {
+		const ctl = new AbortController()
+		jobs.set(job.id, ctl)
+		const update = function (fn: (task: Task, draft: State) => void) {
+			if (ctl.signal.aborted || jobs.get(job.id) !== ctl) return
+			commit((draft) => {
+				const t = draft.items.find((i) => i.id === job.id)
+				if (t?.kind === "task" && t.status === "working") fn(t, draft)
+			})
+		}
+		try {
+			if ("parent" in job) {
+				const result = await answerSide(job, ctl.signal)
+				if (!ctl.signal.aborted) commit((draft) => finishSide(draft, job, result))
+				return
+			}
+			const activity = function (event: string) {
+				update((t) => t.activity.push(event))
+			}
+			if ("references" in job) {
+				const approved = providerSession
+				const output = await generateApp({
+					...job,
+					signal: ctl.signal,
+					activity,
+					checkApproval() {
+						if (isCloud(job.model) && approved !== providerSession)
+							throw new Denied("Provider sign-in or model changed. Review the request again.")
+					},
+				})
+				update((t, draft) => finishBuild(draft, t, job, output, Date.now()))
+			} else {
+				const output = await generate({ ...job, signal: ctl.signal, activity })
+				update((t, draft) => finish(draft, t, output, Date.now(), job.temporary))
+			}
+		} catch (err) {
+			const error = err instanceof Error ? err.message : "The request failed."
+			if ("parent" in job) {
+				if (!ctl.signal.aborted) commit((draft) => finishSide(draft, job, { error }))
+				return
+			}
+			update((t) => {
+				t.status = "failed"
+				t.activity.push(error)
+			})
+		} finally {
+			if (jobs.get(job.id) === ctl) jobs.delete(job.id)
+		}
+	}
+
+	const api = async function (
+		path: string,
+		body: unknown,
+		key: string,
+		isLocal: boolean,
+		signal: AbortSignal,
+		submission?: Submission,
+		includeViews = false,
+		principal?: Principal,
+		hint?: State["home"],
+		checkpoint?: string,
+	): Promise<Response> {
+		const now = Date.now()
+		if (path === "/guest/visit") {
+			const account = await managed.identify(key)
+			const before = state.invitations
+			const result = visit(state, body, commit, account, store)
+			if (before !== state.invitations && JSON.stringify(before) !== JSON.stringify(state.invitations)) void managed.refresh()
+			return json(result)
+		}
+		if (path === "/guest/resource") return json(serveResource(state, body, now, commit, includeViews))
+		if (path === "/guest/application" || path === "/guest/changes") {
+			const { id, code } = guestInput.parse(body)
+			const grant = function (s: State) {
+				return guestGrant(s, id, code, Date.now())
+			}
+			if (path === "/guest/changes") {
+				const { watches } = z.object({ watches: z.unknown() }).parse(body)
+				return json(
+					await changes(watches, signal, () => {
+						const share = grant(state)
+						return { expires: share.expires, read: (path) => readInputs(state.items, path, share) }
+					}),
+				)
+			}
+			grant(state)
+			const request = appRequestSchema.extend({ id: z.uuid(), code: z.string() }).parse(body)
+			if (request.write) commit((draft) => writeRecord(draft.items, request, now, grant(draft)))
+			return json(readInputs(state.items, request.path, grant(state)))
+		}
+		if (path === "/guest") {
+			const { id, code, action, revision: seen } = guestInput.parse(body)
+			const find = function (s: State) {
+				const grant = s.shares.find((g) => g.id === id && g.expires > now && digest(code) === g.codeHash)
+				if (!grant) throw new Denied("Wrong code, expired link or access revoked.")
+				return grant
+			}
+			find(state)
+			if (action) commit((draft) => respond(draft, find(draft), action, now))
+			const view = sharedView(state, find(state))
+			const version = digest(JSON.stringify([id, view.version, view.stale, view.choice, view.frames]))
+			if (!action && seen === version) return new Response(null, { status: 204, headers: headers() })
+			const result = json(view)
+			result.headers.set("x-d3-revision", version)
+			return result
+		}
+		if (path === "/pair") {
+			const { invitation, name } = pairing.parse(body)
+			const token = secret()
+			const code = String(randomInt(100000, 1000000))
+			owners.update((draft) => {
+				const d = draft.devices.find(
+					(d) => d.state === "invited" && d.hash === digest(invitation) && d.expires > now,
+				)
+				if (!d) throw new Denied("This invitation has expired or already been used.")
+				Object.assign(d, { name, state: "requested", hash: digest(token), code })
+			})
+			return json({ token, code, workspaceId: store.workspaceId })
+		}
+		if (path === "/cancel-pair") {
+			if (owners.devices.some((d) => d.hash === digest(key))) {
+				owners.update((draft) => {
+					draft.devices = draft.devices.filter((d) => d.hash !== digest(key))
+				})
+			}
+			return json({})
+		}
+		const desktop = isLocal && key === desktopKey
+		const paired = () => owners.devices.find(d => d.state === "active" && d.hash === digest(key))
+		const deviceId = desktop ? desktopId : principal?.device ?? paired()?.id
+		if (!deviceId) return json({ error: "Open D3 or pair this browser from Settings on the desktop." }, 401)
+		if (["/owner-write", "/owner-action", "/action", "/record-apply", "/model", "/ai/model", "/restore-owner"].includes(path))
+			desktopControl?.activity()
+		if (desktop && path === "/managed") {
+			try {
+				return json(await managed.handle(body))
+			} finally {
+				checkManagedAccess()
+			}
+		}
+		if (desktop && path === "/desktop-settings" && desktopControl) return json(desktopControl.request(body))
+		if (desktop && path === "/links") return json(await network.settings(body))
+		if (desktop && path === "/peers") {
+			const before = JSON.stringify(registry.index())
+			const status = await replication.settings(body)
+			if (before !== JSON.stringify(registry.index())) {
+				invalidate()
+				void managed.refresh()
+			}
+			return json(status)
+		}
+		if (path === "/invitations") {
+			const before = state
+			const result = serveInvitations(state, body, commit)
+			if (state !== before) void managed.refresh()
+			return json(result)
+		}
+		if (path === "/workspaces") {
+			const command = workspaceCommand.parse(body)
+			if (command.op !== "select" && !desktop) throw new Denied("Manage workspaces on the desktop.")
+			if (command.op === "rename") registry.rename(command.id, command.name)
+			const id = command.op === "create" ? registry.add(crypto.randomUUID(), command.name).id : command.id
+			if (command.op !== "rename") registry.select(deviceId, id)
+			invalidate()
+			if (command.op === "create") void managed.refresh()
+			return json({ id })
+		}
+		if (path.startsWith("/ai/")) {
+			const response = await ai.owner(path, body, deviceId, signal)
+			if (!desktop && !principal && !paired()) return json({ error: "Device access revoked." }, 401)
+			return response
+		}
+		// Home is a per-device preference. The initial desktop choice seeds a
+		// browser once. A browser switching replicas can supply its own last Home.
+		const home = function () {
+			if (desktop) return state.home
+			return store.home(deviceId, state.home) ?? state.home
+		}
+		const forDevice: typeof commit = function (fn, owner) {
+			if (desktop) return commit(fn, owner)
+			return store.transaction(() => commit((draft) => {
+				const original = draft.home
+				draft.home = home()
+				const result = fn(draft)
+				if (draft.home) store.setHome(deviceId, draft.home)
+				draft.home = original
+				return result
+			}, owner))
+		}
+		if (path === "/restore-owner") {
+			if (!desktop) throw new Denied("Review recovery on the desktop.")
+			const request = restoreSchema.parse(body)
+			if (request.workspaceId !== store.workspaceId && !canImport(state))
+				throw new Denied("Use the original workspace or a new empty desktop.")
+			const operation = "restore/" + request.workspaceId + "/" + request.checkpoint
+			if (store.receipt(operation)) throw new Denied("This snapshot was already recovered.")
+			if (request.revision !== revision) throw new Denied("Workspace changed. Review the file again.")
 			return json(
-				await changes(watches, signal, () => {
-					const share = grant(state)
-					return { expires: share.expires, read: (path) => readInputs(state.items, path, share) }
+				commit(
+					(draft) => {
+						const result = restoreOwner(draft, request)
+						initializeHome(draft, now)
+						return result
+					},
+					{ operation, digest: digest(JSON.stringify(request)) },
+				),
+			)
+		}
+		if (path === "/model" || path === "/model-status") {
+			const request = modelRequest.parse(body)
+			if (request.workspaceId !== store.workspaceId || request.deviceId !== deviceId)
+				throw new Denied("Workspace or device changed. Review the request again.")
+			if (path === "/model-status") return json(store.submissions.check(request.id, deviceId))
+			if (!("path" in request)) throw new Denied("Missing model request.")
+			if (request.path === "/action" && !modelAction(actionSchema.parse(request.body)))
+				throw new Denied("Choose a model request.")
+			const ticket = store.submissions.begin(request.id, deviceId)
+			try {
+				const response = await api(request.path, request.body, key, isLocal, signal, ticket, includeViews, principal, hint)
+				if (request.path !== "/action") ticket.finish("finished")
+				return response
+			} catch (error) {
+				ticket.finish("failed")
+				throw error
+			}
+		}
+		if (path === "/owner-write" || path === "/owner-action") {
+			if (checkpoint && !store.recognizes(checkpoint))
+				throw new MissingHistory("Waiting for the previous change to reach this desktop.")
+			const response = json(saveOwnerChange(path, body, store, deviceId, state, now, forDevice))
+			response.headers.set("X-D3-Checkpoint", store.checkpoint)
+			return response
+		}
+		if (path === "/record-prompt") return json(await recordPrompt(body, {
+			revision, providerSession, commit, signal: AbortSignal.any([signal, shutdown.signal]),
+			current: () => {
+				if (!desktop && !principal && !paired())
+					throw new Denied("Device access revoked.")
+				return state
+			},
+		}))
+		if (path === "/record-apply") return json(commit(draft => applyRecordPrompt(draft, body, now)))
+		if (path === "/provider") {
+			if (!desktop) throw new Denied("Manage provider sign-ins on the desktop.")
+			const request = providerAction.parse(body)
+			const { provider, action } = request
+			if (connecting.has(provider)) throw new Denied("A provider change is already in progress.")
+			const attempt = ("attempt" in request ? request.attempt : undefined) ?? crypto.randomUUID()
+			connecting.add(provider)
+			try {
+				if (request.action === "logout") {
+					await logout(provider)
+				} else {
+					const lifetime = AbortSignal.any([signal, shutdown.signal, AbortSignal.timeout(600_000)])
+					const onLink = function (url: string) {
+						if (lifetime.aborted || loginLinks.has(attempt) || !loginLink(provider, url)) return
+						loginLinks.set(attempt, url)
+						invalidate()
+						openLogin(provider, url)
+					}
+					if (request.provider === "ChatGPT") {
+						if (request.action === "select") selectModel(request.model)
+						else if (request.action === "refresh") await refreshModels(lifetime)
+						else return json(await connectChatGPT(request.clientId, lifetime, onLink))
+						return json({})
+					}
+					if (request.provider !== "Grok") {
+						await install(request.provider, lifetime).catch(() => {
+							throw new Denied("Could not install " + provider + ". Check your connection or install the official CLI and retry.")
+						})
+					}
+					await login(request.provider, lifetime, onLink, request.method, request.method === "key" ? request.apiKey : undefined, (code) => {
+						deviceCode = code
+						invalidate()
+					})
+				}
+			} catch (error) {
+				if (error instanceof Denied) throw error
+				if (error instanceof ChatGPTError || error instanceof ChatGPTAuthError) throw new Denied(error.message)
+				if (provider === "ChatGPT") throw new Denied("Could not update ChatGPT. Check your connection and desktop storage.")
+				throw new Denied(provider + (action === "login" ? " sign-in did not finish. Try again." : " could not sign out."))
+			} finally {
+				if (provider === "Codex") deviceCode = undefined
+				loginLinks.delete(attempt)
+				connecting.delete(provider)
+				providerChanged()
+			}
+			return json({})
+		}
+		if (path === "/discover") {
+			const request = search.parse(body)
+			if (request.revision !== revision) throw new Denied("The workspace changed. Review the catalog again.")
+			const entries = catalog(state.items, request.ids)
+			const { matches, owner } = await discover(
+				request.model,
+				request.prompt,
+				entries,
+				AbortSignal.any([signal, shutdown.signal]),
+				request.suggestOwner,
+			).catch((err) => {
+				throw new Denied(err instanceof Error ? err.message : "Could not search these resources.")
+			})
+			if (request.revision !== revision) throw new Denied("The workspace changed. Review the catalog again.")
+			const ids = request.ids.filter((_, i) => matches.has(i + 1))
+			return json(request.suggestOwner ? { ids, owner: request.ids[owner - 1] } : ids)
+		}
+		if (path === "/changes") {
+			return json(
+				await changes(body, signal, () => {
+					if (!desktop && !principal && !paired())
+						throw new Denied("Device access revoked.")
+					return { read: (path) => readInputs(state.items, path) }
 				}),
 			)
 		}
-		grant(state)
-		const request = appRequestSchema.extend({ id: z.uuid(), code: z.string() }).parse(body)
-		if (request.write) commit((draft) => writeRecord(draft.items, request, now, grant(draft)))
-		return json(readInputs(state.items, request.path, grant(state)))
-	}
-	if (path === "/guest") {
-		const { id, code, action, revision: seen } = guestInput.parse(body)
-		const find = function (s: State) {
-			const grant = s.shares.find((g) => g.id === id && g.expires > now && digest(code) === g.codeHash)
-			if (!grant) throw new Denied("Wrong code, expired link or access revoked.")
-			return grant
+		if (path === "/application") {
+			const request = appRequestSchema.parse(body)
+			if (request.write) commit((draft) => writeRecord(draft.items, request, now))
+			return json(readInputs(state.items, request.path))
 		}
-		find(state)
-		if (action) commit((draft) => respond(draft, find(draft), action, now))
-		const view = sharedView(state, find(state))
-		const version = digest(JSON.stringify([id, view.version, view.stale, view.choice, view.frames]))
-		if (!action && seen === version) return new Response(null, { status: 204, headers: headers() })
-		const result = json(view)
-		result.headers.set("x-d3-revision", version)
-		return result
-	}
-	if (path === "/pair") {
-		const { invitation, name } = pairing.parse(body)
-		if (!state.devices.some((d) => d.state === "invited" && d.hash === digest(invitation) && d.expires > now))
-			throw new Denied("This invitation has expired or already been used.")
-		const token = secret()
-		const code = String(randomInt(100000, 1000000))
-		commit((draft) => {
-			const d = draft.devices.find(
-				(d) => d.state === "invited" && d.hash === digest(invitation) && d.expires > now,
-			)
-			if (!d) throw new Denied("This invitation has expired or already been used.")
-			Object.assign(d, { name, state: "requested", hash: digest(token), code })
-		})
-		return json({ token, code })
-	}
-	if (path === "/cancel-pair") {
-		if (state.devices.some((d) => d.hash === digest(key))) {
-			commit((draft) => {
-				draft.devices = draft.devices.filter((d) => d.hash !== digest(key))
-			})
-		}
-		return json({})
-	}
-	const desktop = isLocal && key === desktopKey
-	const device = state.devices.find((d) => d.state === "active" && d.hash === digest(key))
-	if (!desktop && !device)
-		return json({ error: "Open D3 or pair this browser from Settings on the desktop." }, 401)
-	const deviceId = desktop ? store.workspaceId : device?.id
-	if (!deviceId) throw new Denied("Pair this browser again.")
-	if (path === "/restore-owner") {
-		if (!desktop) throw new Denied("Review recovery on the desktop.")
-		const request = restoreSchema.parse(body)
-		if (request.workspaceId !== store.workspaceId && !canImport(state))
-			throw new Denied("Use the original workspace or a new empty desktop.")
-		const operation = "restore/" + request.workspaceId + "/" + request.checkpoint
-		if (store.receipt(operation)) throw new Denied("This snapshot was already recovered.")
-		if (request.revision !== revision) throw new Denied("Workspace changed. Review the file again.")
-		return json(
-			commit(
-				(draft) => {
-					const result = restoreOwner(draft, request)
-					initializeHome(draft, now)
-					return result
-				},
-				{ operation, digest: digest(JSON.stringify(request)) },
-			),
-		)
-	}
-	if (path === "/model" || path === "/model-status") {
-		const request = modelRequest.parse(body)
-		if (request.workspaceId !== store.workspaceId || request.deviceId !== deviceId)
-			throw new Denied("Workspace or device changed. Review the request again.")
-		if (path === "/model-status") return json(store.submissions.check(request.id, deviceId))
-		if (!("path" in request)) throw new Denied("Missing model request.")
-		if (request.path === "/action" && !modelAction(actionSchema.parse(request.body)))
-			throw new Denied("Choose a model request.")
-		const ticket = store.submissions.begin(request.id, deviceId)
-		try {
-			const response = await api(request.path, request.body, key, isLocal, signal, ticket)
-			if (request.path !== "/action") ticket.finish("finished")
-			return response
-		} catch (error) {
-			ticket.finish("failed")
-			throw error
-		}
-	}
-	if (path === "/owner-write" || path === "/owner-action")
-		return json(saveOwnerChange(path, body, store, deviceId, state, now, commit))
-	if (path === "/record-prompt") return json(await recordPrompt(body, {
-		revision, providerSession, commit, signal: AbortSignal.any([signal, shutdown.signal]),
-		current: () => {
-			if (!desktop && !state.devices.some(d => d.state === "active" && d.hash === digest(key)))
-				throw new Denied("Device access revoked.")
-			return state
-		},
-	}))
-	if (path === "/record-apply") return json(commit(draft => applyRecordPrompt(draft, body, now)))
-	if (path === "/provider") {
-		if (!desktop) throw new Denied("Manage provider sign-ins on the desktop.")
-		const request = providerAction.parse(body)
-		const { provider, action } = request
-		if (connecting.has(provider)) throw new Denied("A provider change is already in progress.")
-		const attempt = ("attempt" in request ? request.attempt : undefined) ?? crypto.randomUUID()
-		connecting.add(provider)
-		try {
-			if (request.action === "logout") {
-				await logout(provider)
-			} else {
-				const lifetime = AbortSignal.any([signal, shutdown.signal, AbortSignal.timeout(600_000)])
-				const onLink = function (url: string) {
-					if (lifetime.aborted || loginLinks.has(attempt) || !loginLink(provider, url)) return
-					loginLinks.set(attempt, url)
-					revision = crypto.randomUUID()
-					openLogin(provider, url)
-				}
-				if (request.provider === "ChatGPT") {
-					if (request.action === "select") selectModel(request.model)
-					else if (request.action === "refresh") await refreshModels(lifetime)
-					else return json(await connectChatGPT(request.clientId, lifetime, onLink))
-					return json({})
-				}
-				if (request.provider !== "Grok") {
-					await install(request.provider, lifetime).catch(() => {
-						throw new Denied("Could not install " + provider + ". Check your connection or install the official CLI and retry.")
-					})
-				}
-				await login(request.provider, lifetime, onLink, request.method, request.method === "key" ? request.apiKey : undefined, (code) => {
-					deviceCode = code
-					revision = crypto.randomUUID()
-				})
+		if (path === "/workspace") {
+			checkManagedAccess()
+			const known = z.object({ knownCheckpoint: z.uuid().optional(), pendingCheckpoints: z.array(z.uuid()).optional() }).parse(body)
+			const historyMissing = !!((known.knownCheckpoint && !store.recognizes(known.knownCheckpoint)) ||
+				known.pendingCheckpoints?.some(checkpoint => !store.recognizes(checkpoint)))
+			if (!hint && !historyMissing && z.object({ revision: z.string() }).safeParse(body).data?.revision === revision)
+				return new Response(null, { status: 204, headers: headers() })
+			if (!desktop && !historyMissing && hint) store.setHome(deviceId, hint)
+			const enrolled = replication.enrolled(store.workspaceId)
+			const supportsPlan = z.object({ chatgptPlan: z.literal(true) }).safeParse(body).success
+			const supportsClaude = z.object({ claudeCode: z.literal(true) }).safeParse(body).success
+			const { connections, legacyViewIds, endedShares, invitations, ...visible } = state
+			const workspace: Workspace = {
+				...visible,
+				home: home(),
+				desktopId,
+				workspaces: registry.index(),
+				sharedIds: sharedItemIds(state),
+				companionOrigin: managed.enabled ? managed.origin : undefined,
+				canImport: desktop && canImport(state),
+				workspaceId: store.workspaceId,
+				trackedPrompts: true,
+				checkpoint: store.checkpoint,
+				historyMissing: !enrolled && historyMissing || undefined,
+				replicationPending: enrolled ? historyMissing : undefined,
+				deviceId,
+				base,
+				revision,
+				desktop,
+				background: desktop && electron,
+				providerSession,
+				chatgpt: chatgptStatus(desktop),
+				...(supportsClaude && claudeStatus()),
+				loginLinks: desktop ? Object.fromEntries(loginLinks) : undefined,
+				deviceCode: desktop ? deviceCode : undefined,
+				// Older clients label every model as local in their approval dialog.
+				models: z.object({ onlineProviders: z.literal(true) }).safeParse(body).success
+					? [...models, ...available().filter((name) => (name !== "Claude" || supportsClaude) && (name !== "ChatGPT" || supportsPlan))]
+					: models,
+				sandbox,
+				shares: state.shares.map(({ codeHash, ...s }) => s),
+				devices: desktop ? owners.devices.map(({ hash, ...d }) => d) : [],
 			}
-		} catch (error) {
-			if (error instanceof Denied) throw error
-			if (error instanceof ChatGPTError || error instanceof ChatGPTAuthError) throw new Denied(error.message)
-			if (provider === "ChatGPT") throw new Denied("Could not update ChatGPT. Check your connection and desktop storage.")
-			throw new Denied(provider + (action === "login" ? " sign-in did not finish. Try again." : " could not sign out."))
-		} finally {
-			if (provider === "Codex") deviceCode = undefined
-			loginLinks.delete(attempt)
-			connecting.delete(provider)
-			providerChanged()
+			return json(!desktop ? selectiveWorkspace(workspace, body) : workspace)
 		}
-		return json({})
-	}
-	if (path === "/discover") {
-		const request = search.parse(body)
-		if (request.revision !== revision) throw new Denied("The workspace changed. Review the catalog again.")
-		const entries = catalog(state.items, request.ids)
-		const { matches, owner } = await discover(
-			request.model,
-			request.prompt,
-			entries,
-			AbortSignal.any([signal, shutdown.signal]),
-			request.suggestOwner,
-		).catch((err) => {
-			throw new Denied(err instanceof Error ? err.message : "Could not search these resources.")
+		if (path === "/shutdown" && desktop) {
+			setTimeout(stop, 100)
+			return json({})
+		}
+		if (path !== "/action") throw new Denied("Unknown command.")
+		const action = actionSchema.parse(body)
+		if (action.op === "device" || action.op === "invite") {
+			const result = owners.update(draft => {
+				const current = { ...state, devices: draft.devices }
+				const result = change(current, action, now, desktop, base, revision)
+				draft.devices = current.devices
+				return result
+			})
+			if (result.link) result.link += "&workspace=" + store.workspaceId
+			return json(result)
+		}
+		if ((!principal || !principal.desktop) && key && (action.op === "stop" || action.op === "stopSide")) {
+			const stopped = await ai.stop(action, signal)
+			if (stopped) return stopped
+		}
+		if (action.op === "receive" || action.op === "sync" || action.op === "resolveSync") {
+			if (action.op === "receive" && !desktop) throw new Denied("Open the invitation on the desktop.")
+			return json(await sync(action))
+		}
+		const approval = action.op === "run" && action.request.via === "cloud" ? action.request
+			: action.op === "askSide" && isCloud(action.model) ? action : undefined
+		if (approval && approval.providerSession !== providerSession)
+			throw new Denied("Provider sign-in changed. Review the request again.")
+		const { job, ...result } = (action.op === "setHome" ? forDevice : commit)((draft) => {
+			const response = change(draft, action, now, desktop, base, revision)
+			// A failed status write must not leave a persisted task waiting for a
+			// job that never launched. Abort the workspace commit in that case.
+			const job = response.job
+			if (job) markExecution(draft, job, action, desktopId)
+			if (job) submission?.attach("parent" in job ? job.parent : job.id)
+			return response
 		})
-		if (request.revision !== revision) throw new Denied("The workspace changed. Review the catalog again.")
-		const ids = request.ids.filter((_, i) => matches.has(i + 1))
-		return json(request.suggestOwner ? { ids, owner: request.ids[owner - 1] } : ids)
-	}
-	if (path === "/changes") {
-		return json(
-			await changes(body, signal, () => {
-				if (!desktop && !state.devices.some((d) => d.state === "active" && d.hash === digest(key)))
-					throw new Denied("Device access revoked.")
-				return { read: (path) => readInputs(state.items, path) }
-			}),
-		)
-	}
-	if (path === "/application") {
-		const request = appRequestSchema.parse(body)
-		if (request.write) commit((draft) => writeRecord(draft.items, request, now))
-		return json(readInputs(state.items, request.path))
-	}
-	if (path === "/workspace") {
-		const known = z.object({ knownCheckpoint: z.uuid() }).safeParse(body)
-		const historyMissing = known.success && !store.recognizes(known.data.knownCheckpoint)
-		if (!historyMissing && z.object({ revision: z.string() }).safeParse(body).data?.revision === revision)
-			return new Response(null, { status: 204, headers: headers() })
-		const supportsPlan = z.object({ chatgptPlan: z.literal(true) }).safeParse(body).success
-		const supportsClaude = z.object({ claudeCode: z.literal(true) }).safeParse(body).success
-		const { connections, legacyViewIds, endedShares, ...visible } = state
-		const workspace: Workspace = {
-			...visible,
-			canImport: desktop && canImport(state),
-			workspaceId: store.workspaceId,
-			trackedPrompts: true,
-			checkpoint: store.checkpoint,
-			historyMissing: historyMissing || undefined,
-			deviceId,
-			base,
-			revision,
-			desktop,
-			background: desktop && electron,
-			providerSession,
-			chatgpt: chatgptStatus(desktop),
-			...(supportsClaude && claudeStatus()),
-			loginLinks: desktop ? Object.fromEntries(loginLinks) : undefined,
-			deviceCode: desktop ? deviceCode : undefined,
-			// Older clients label every model as local in their approval dialog.
-			models: z.object({ onlineProviders: z.literal(true) }).safeParse(body).success
-				? [...models, ...available().filter((name) => (name !== "Claude" || supportsClaude) && (name !== "ChatGPT" || supportsPlan))]
-				: models,
-			sandbox,
-			shares: state.shares.map(({ codeHash, ...s }) => s),
-			devices: desktop ? state.devices.map(({ hash, ...d }) => d) : [],
+		if (action.op === "stopSide") jobs.get(action.chat)?.abort()
+		if (job) {
+			const parent = "parent" in job ? job.parent : job.id
+			void launch(job)
+				.then(
+					() => {
+						if (!submission) return
+						const task = state.items.find((item) => item.id === parent)
+						if (task?.kind !== "task") return submission.finish("interrupted")
+						if ("parent" in job) {
+							const turn = task.sideChats?.find((chat) => chat.id === job.id)?.turns[job.version - 1]
+							return submission.finish(
+								!turn?.result ? "interrupted" : "reply" in turn.result ? "finished" : "failed",
+							)
+						}
+						submission.finish(task.status === "working" ? "interrupted" : task.status)
+					},
+					() => {
+						submission?.finish("interrupted")
+						console.warn("Could not persist a task update. Restart D3 and check storage.")
+					},
+				)
+				.catch(() => console.warn("Could not persist model status. Restart D3 and check storage."))
 		}
-		return json(workspace)
+		return json(result)
 	}
-	if (path === "/shutdown" && desktop) {
-		setTimeout(stop, 100)
-		return json({})
-	}
-	if (path !== "/action") throw new Denied("Unknown command.")
-	const action = actionSchema.parse(body)
-	if (action.op === "receive" || action.op === "sync" || action.op === "resolveSync") {
-		if (action.op === "receive" && !desktop) throw new Denied("Open the invitation on the desktop.")
-		return json(await sync(action))
-	}
-	const approval = action.op === "run" && action.request.via === "cloud" ? action.request
-		: action.op === "askSide" && isCloud(action.model) ? action : undefined
-	if (approval && approval.providerSession !== providerSession)
-		throw new Denied("Provider sign-in changed. Review the request again.")
-	const { job, ...result } = commit((draft) => {
-		const response = change(draft, action, now, desktop, base, revision)
-		// A failed status write must not leave a persisted task waiting for a
-		// job that never launched. Abort the workspace commit in that case.
-		const job = response.job
-		if (job) submission?.attach("parent" in job ? job.parent : job.id)
-		return response
+
+	const ai = remoteAI({
+		workspaceId: store.workspaceId, desktopId, api, json,
+		peers: () => network.peers(),
+		peerRequest: (...args) => network.peerRequest(...args),
+		sync: () => replication.tick(),
+		current: () => ({ state, revision, models: [...models, ...available()], providerSession, sandbox,
+			chatgpt: chatgptStatus(false), ...claudeStatus() }),
 	})
-	if (action.op === "stopSide") jobs.get(action.chat)?.abort()
-	if (job) {
-		const parent = "parent" in job ? job.parent : job.id
-		void launch(job)
-			.then(
-				() => {
-					if (!submission) return
-					const task = state.items.find((item) => item.id === parent)
-					if (task?.kind !== "task") return submission.finish("interrupted")
-					if ("parent" in job) {
-						const turn = task.sideChats?.find((chat) => chat.id === job.id)?.turns[job.version - 1]
-						return submission.finish(
-							!turn?.result ? "interrupted" : "reply" in turn.result ? "finished" : "failed",
-						)
-					}
-					submission.finish(task.status === "working" ? "interrupted" : task.status)
-				},
-				() => {
-					submission?.finish("interrupted")
-					console.warn("Could not persist a task update. Restart D3 and check storage.")
-				},
+	return {
+		id: store.workspaceId, name, store, api, ai, commit,
+		get busy() { return jobs.size > 0 },
+		get state() { return state },
+		invalidate() { revision = crypto.randomUUID() },
+		maintain(now) {
+			if (
+				state.shares.some((s) => s.expires <= now) ||
+				state.devices.some((d) => d.state !== "active" && d.expires <= now) ||
+				state.items.some(
+					(i) =>
+						(i.life.deleteAt !== undefined && i.life.deleteAt <= now) ||
+						(i.kind === "data" && i.replica && i.replica.expires <= now),
+				)
 			)
-			.catch(() => console.warn("Could not persist model status. Restart D3 and check storage."))
+				commit(() => {})
+		},
+		close() {
+			controller.abort()
+			for (const job of jobs.values()) job.abort()
+			store.close()
+		},
 	}
-	return json(result)
 }
+const registry = workspaces(root, openWorkspace)
+const { desktopId } = registry
+const owners = ownerDevices(registry.db, invalidate)
+void updateClaude()
+const claudeTimer = setInterval(updateClaude, 300_000)
+const managed = createManaged({
+	root, desktopId, local, signal: shutdown.signal,
+	inventory: () => registry.list().map(({ id, state }) => ({
+		id, invitations: state.invitations?.map(invite => invite.id) ?? [],
+		grants: state.invitations?.flatMap(invite => invite.account && !invite.revoked && (!invite.expires || invite.expires > Date.now())
+			? [{ invite: invite.id, account: invite.account }] : []),
+	})),
+})
+let lastEnabled = managed.enabled
+const checkManagedAccess = function () {
+	if (lastEnabled === managed.enabled) return
+	lastEnabled = managed.enabled
+	invalidate()
+}
+const network = links(registry.db, desktopId, base, managed.peers, shutdown.signal)
+const replication = createPeers({
+	desktopId, root, signal: shutdown.signal, peers: network.peers, peerRequest: network.peerRequest,
+	list: registry.list, add: registry.add, remove: registry.remove,
+})
+const replicate = function () {
+	const before = JSON.stringify(registry.index())
+	void replication.tick().then(() => {
+		if (before !== JSON.stringify(registry.index())) {
+			invalidate()
+			void managed.refresh()
+		}
+	}).catch(() => console.warn("Could not sync desktops. Local work is preserved."))
+}
+const peerTimer = setInterval(replicate, 5000)
+const maintenance = setInterval(async () => {
+	try {
+		const now = Date.now()
+		if (owners.devices.some(d => d.state !== "active" && d.expires <= now))
+			owners.update(draft => {
+				draft.devices = draft.devices.filter(d => d.state === "active" || d.expires > now)
+			})
+		for (const workspace of registry.list()) workspace.maintain(now)
+		const list = await localModels()
+		if (list.join() !== models.join()) {
+			models = list
+			invalidate()
+		}
+	} catch {
+		console.warn("Could not refresh the workspace. Check free space and permissions.")
+	}
+}, 15000)
 
 const files = new Set([
 	"index.html",
@@ -546,6 +728,52 @@ const files = new Set([
 	"icon-512.png",
 	"notices.txt",
 ])
+let activeRequests = 0
+const dispatch = async function (req: Request, path: string, isLocal: boolean, body: unknown) {
+	const key = req.headers.get("authorization")?.replace(/^Bearer /, "") ?? ""
+	const version = req.headers.get("x-d3-protocol")
+	const requested = req.headers.get("x-d3-workspace")
+	const hello = { desktopId, capabilities: supported }
+	const desktop = isLocal && key === desktopKey
+	const legacyGuest = path === "/guest/resource" || path === "/guest" || path === "/guest/changes" || path === "/guest/application"
+	const protocol: unknown = version && JSON.parse(version)
+	const common = negotiate(protocol)
+	if (!common && (version || (!desktop && !legacyGuest))) throw new Paused(updateNeeded)
+	if (path === "/hello") return json(hello)
+	const principal = key.startsWith("d3m.") ? await managed.authorize(key) : undefined
+	if (path.startsWith("/peer/")) {
+		if (!common?.features.includes(path === "/peer/ai" ? "remote-ai" : "replication")) throw new Paused(updateNeeded)
+		if (path === "/peer/claim") return json(network.receive(body))
+		const peer = principal?.desktop ? principal.device : network.authenticate(key)
+		if (!peer) return json({ error: "Desktop pairing unavailable." }, 401)
+		if (path === "/peer/hello") return json(hello)
+		if (path === "/peer/sync") return json(await replication.receive(peer, body))
+		if (path === "/peer/ai" && requested) return registry.find(requested).ai.peer(peer, body, req.signal)
+		throw new Denied("Unknown peer request.")
+	}
+	// Desktop peer credentials are scoped to replication and direct execution.
+	if (principal?.desktop) throw new Denied("Use a desktop peer request.")
+	const device = principal?.device ?? owners.devices
+		.find(d => d.hash === digest(key) && d.state === "active")?.id
+	if (path === "/profile") {
+		if (!desktop && !device) return json({ error: "Pair this device or renew sign-in." }, 401)
+		return json({ ...hello, selected: registry.current(device).id, workspaces: registry.index() })
+	}
+	let workspace = registry.current(device)
+	if (requested) {
+		const found = registry.list().find(w => w.id === requested)
+		if (!found) return json({ error: "Workspace unavailable here. Reconnect or choose another workspace.", missingWorkspace: true }, 404)
+		workspace = found
+	} else if (legacyGuest) {
+		const { id } = z.object({ id: z.uuid() }).parse(body)
+		workspace = registry.list().find(w => w.state.shares.some(s => s.id === id) || w.state.endedShares?.some(s => s.id === id)) ?? workspace
+	}
+	const hint = req.headers.get("x-d3-home")
+	return workspace.api(path, body, key, isLocal, req.signal, undefined, req.headers.get("x-d3-views") === "1",
+		principal, hint ? viewRefSchema.parse(JSON.parse(hint)) : undefined,
+		req.headers.get("x-d3-checkpoint") ?? undefined)
+}
+
 const server = Bun.serve({
 	hostname: "127.0.0.1",
 	port,
@@ -554,27 +782,42 @@ const server = Bun.serve({
 		const host = req.headers.get("host")
 		const origin = req.headers.get("origin")
 		const path = new URL(req.url).pathname
-		const isLocal = host === new URL(local).host
-		if (!isLocal && host !== new URL(base).host) return json({ error: "Unknown host." }, 403)
-		const name = path === "/" ? "index.html" : path.slice(1)
-		if (req.method === "GET" && files.has(name))
+		const direct = host === new URL(local).host
+		const tunnel = managed.endpoint && host === new URL(managed.endpoint).host
+		if (!direct && !tunnel && host !== new URL(base).host) return json({ error: "Unknown host." }, 403)
+		const name = ["/", "/pair", "/invite"].includes(path) ? "index.html" : path.slice(1)
+		if (req.method === "GET" && !tunnel && files.has(name))
 			return new Response(Bun.file(join(assets, name)), {
 				headers: name === "isolated.html" ? isolationHeaders : headers(name === "frame.html"),
 			})
-		if (
-			req.method !== "POST" ||
-			origin !== (isLocal ? local : base) ||
-			req.headers.get("content-type") !== "application/json"
-		)
+		const hosted = !!managed.origin && origin === managed.origin
+		const isLocal = direct && origin === local
+		if (!hosted && !isLocal && origin !== (tunnel ? managed.endpoint : base))
 			return json({ error: "Request blocked." }, 403)
+		const cors = function (response: Response) {
+			if (hosted && origin) {
+				response.headers.set("Access-Control-Allow-Origin", origin)
+				response.headers.set("Vary", "Origin")
+				response.headers.set("Access-Control-Allow-Methods", "POST")
+				response.headers.set("Access-Control-Allow-Headers", "authorization, content-type, x-d3-workspace, x-d3-home, x-d3-protocol, x-d3-checkpoint")
+				response.headers.set("Access-Control-Expose-Headers", "X-D3-Checkpoint")
+			}
+			return response
+		}
+		if (hosted && req.method === "OPTIONS") return cors(new Response(null, { status: 204 }))
+		if (req.method !== "POST" || req.headers.get("content-type") !== "application/json")
+			return json({ error: "Request blocked." }, 403)
+		const counted = path !== "/desktop-settings" && !path.endsWith("/changes")
+		if (counted) activeRequests++
 		try {
 			const restore = path === "/restore-owner"
 			if (restore && (!isLocal || req.headers.get("authorization") !== "Bearer " + desktopKey))
 				return json({ error: "Review recovery on the desktop." }, 403)
 			const size = Number(req.headers.get("content-length"))
-			if (!restore && size > 10_000_000) return json({ error: "Request too large." }, 413)
+			const large = restore
+			if (!large && size > 10_000_000) return json({ error: "Request too large." }, 413)
 			let body: unknown
-			if (restore || size > 0) body = await req.json()
+			if (large || size > 0) body = await req.json()
 			else {
 				// Preserve the ordinary request limit for chunked transfers.
 				const reader = req.body?.getReader()
@@ -594,6 +837,7 @@ const server = Bun.serve({
 				body = JSON.parse(await new Blob(chunks).text())
 			}
 			if (
+				path === "/ai/model" || path === "/peer/ai" || path === "/peer/sync" ||
 				path === "/model" ||
 				path === "/discover" ||
 				path === "/provider" ||
@@ -602,25 +846,20 @@ const server = Bun.serve({
 			)
 				service.timeout(req, 0)
 			if (path.endsWith("/changes")) service.timeout(req, 15)
-			return await api(
-				path,
-				body,
-				req.headers.get("authorization")?.replace(/^Bearer /, "") ?? "",
-				isLocal,
-				req.signal,
-				undefined,
-				req.headers.get("x-d3-views") === "1",
-			)
+			return cors(await dispatch(req, path, isLocal, body))
 		} catch (err) {
+			if (err instanceof Paused) return cors(json({ error: err.message }, 426))
 			if (err instanceof RecordConflict) {
 				const details = path === "/owner-write" ? { latest: err.latest, fields: err.fields } : {}
-				return json({ error: err.message, conflict: true, ...details }, 409)
+				return cors(json({ error: err.message, conflict: true, ...details }, 409))
 			}
-			if (err instanceof MissingHistory) return json({ error: err.message, historyMissing: true }, 409)
-			if (err instanceof Denied) return json({ error: err.message }, 409)
+			if (err instanceof MissingHistory) return cors(json({ error: err.message, historyMissing: true }, 409))
+			if (err instanceof Denied) return cors(json({ error: err.message }, 409))
 			if (err instanceof z.ZodError || err instanceof SyntaxError)
-				return json({ error: "Check the input, length and file size." }, 400)
-			return json({ error: "The host could not save that change. Check desktop storage." }, 500)
+				return cors(json({ error: "Check the input, length and file size." }, 400))
+			return cors(json({ error: "The host could not save that change. Check desktop storage." }, 500))
+		} finally {
+			if (counted) activeRequests--
 		}
 	},
 })
@@ -628,9 +867,10 @@ function stop() {
 	shutdown.abort()
 	clearInterval(maintenance)
 	clearInterval(claudeTimer)
-	for (const job of jobs.values()) job.abort()
+	clearInterval(peerTimer)
+	replication.stop()
 	server.stop(true)
-	store.close()
+	registry.close()
 	process.exit(0)
 }
 process.once("SIGINT", stop)
@@ -640,6 +880,10 @@ if (electron) {
 	// The parent owns the write end. EOF also covers an unexpected Electron exit.
 	process.stdin.on("end", stop).on("error", stop).resume()
 	console.log(address)
+	desktopControl = desktopSettings({
+		root, managed: () => managed.enabled,
+		busy: () => activeRequests > 0 || replication.busy() || connecting.size > 0 || registry.list().some(w => w.busy),
+	}, stop)
 } else {
 	console.log("Private desktop link (keep it secret)\n" + address)
 }

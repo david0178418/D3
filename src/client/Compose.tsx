@@ -1,7 +1,6 @@
 import { useModelPause } from "./connection"
-import { PlanUsage } from "./ChatGPT"
-import { destination, isCloud } from "../providers"
-import { ModelOptions, selectedModel } from "./Providers"
+import { isCloud } from "../providers"
+import { ProviderDetails, useAI } from "./RemoteAI"
 import { useState, type ReactNode, type Ref } from "react"
 import { ArrowUp, Bot, ImagePlus, MessagesSquare, PanelsTopLeft, ShieldCheck, X } from "lucide-react"
 import type { Reference } from "../applications"
@@ -73,6 +72,7 @@ export const readImages = async function (files: FileList | null): Promise<[stri
 }
 
 type Props = Panel & {
+	reload: () => Promise<void>
 	source?: Resource
 	app?: Application
 	personalFor?: string
@@ -87,7 +87,7 @@ type Props = Panel & {
 	}
 }
 
-export const Compose = function ({ w, send, source, app, personalFor, data, task, busy, draft }: Props) {
+export const Compose = function ({ w, send, source, app, personalFor, data, task, busy, draft, reload }: Props) {
 	const pause = useModelPause()
 	const [building, setBuilding] = useState(!!data)
 	const [owner, setOwner] = useState(personalFor)
@@ -103,15 +103,17 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 	const prompt = draft?.text ?? localPrompt
 	const setPrompt = draft?.change ?? setLocalPrompt
 	const command = draft && prompt.trim().match(/^\/(?:side|btw)(?:\s+(.*))?$/is)
-	const [model, setModel] = useState(task?.model ?? task?.grant ?? "")
+	const { picker, model: selected, provider, available } = useAI(
+		w, task?.model ?? task?.grant, task?.executionHost ?? task?.grantHost,
+	)
 	const [images, setImages] = useState<[string, string]>()
 	const [error, setError] = useState("")
 	const [approve, setApprove] = useState<string>()
 	const [saveResult, setSaveResult] = useState(false)
 	const [remember, setRemember] = useState(false)
-	const selected = selectedModel(w.models, model)
 	const online = isCloud(selected)
-	const remembered = !online && !appMode && !!selected && task?.grant === selected
+	const rememberable = !online && !!provider && !provider.remote
+	const remembered = rememberable && !appMode && task?.grantHost === w.desktopId && task?.grant === selected
 	const allowed = remembered && task?.grantIncludesHistory
 	const historyThrough = task?.messages.length ?? 0
 	const history = task && reviewedHistory(task, historyThrough)
@@ -120,7 +122,8 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 		task?.id,
 		historyThrough,
 		selected,
-		online ? w.providerSession : undefined,
+		provider?.target,
+		w.revision,
 		source?.id,
 		source?.history.length,
 		!!images,
@@ -131,17 +134,17 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 		op: "build",
 		historyThrough,
 		prompt,
-		model: selected ?? "",
+		model: selected,
 		task: task?.id,
 		app: revising?.id,
 		personalFor: revising ? revising.personalFor : owner,
 		revision: w.revision,
 		references: revising ? [...revising.bindings, ...additions] : inputs,
 	}
-	const requestScope = JSON.stringify(request)
+	const requestScope = JSON.stringify([request, provider?.target])
 	const approveApp = async function (selectSkills: boolean) {
-		if (pause || review !== requestScope) return
-		const result = await send({ ...request, selectSkills })
+		if (pause || !provider || review !== requestScope) return
+		const result = await send({ ...request, selectSkills }, provider.target)
 		setReview(undefined)
 		if (result) {
 			setPrompt("")
@@ -149,7 +152,7 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 		}
 	}
 	const run = async function (permission: "once" | "remember" | "granted") {
-		if (pause || busy || appMode || !selected || !prompt.trim()) return
+		if (pause || busy || appMode || !provider || !prompt.trim()) return
 		if (permission === "granted" ? !allowed : approve !== scope) return
 		const result = await send({
 			op: "run",
@@ -161,14 +164,14 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 			request: online
 				? {
 						via: "cloud",
-						providerSession: w.providerSession,
+						providerSession: provider.target.providerSession,
 						historyThrough,
 						temporary: !saveResult,
 						model: selected,
 						permission: "once",
 					}
 				: { via: "ollama", historyThrough, temporary: !saveResult, model: selected, permission },
-		})
+		}, provider.target)
 		setApprove(undefined)
 		if (result) {
 			setImages(undefined)
@@ -235,9 +238,11 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 						if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) void ask()
 					}}
 				/>
-				<PlanUsage w={w} model={selected} />
+				<ProviderDetails provider={provider} />
 				{appMode && (
 					<AppInputs
+						reload={reload}
+						provider={provider}
 						w={w}
 						inputs={revising ? additions : inputs}
 						change={revising ? setAdditions : setInputs}
@@ -281,13 +286,7 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 					)}
 					<div className="row model">
 						<Bot />
-						{w.models.length ? (
-							<select value={selected} onChange={(e) => setModel(e.target.value)}>
-								<ModelOptions models={w.models} />
-							</select>
-						) : (
-							"No provider connected"
-						)}
+						{picker}
 					</div>
 					<button
 						className="primary submit"
@@ -317,7 +316,7 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 				</label>
 			)}
 			{pause && <small>{pause}</small>}
-			{!pause && !w.models.length && (
+			{!pause && !available && (
 				<small>
 					Try the examples without a model. For custom requests, open Settings → Providers.
 				</small>
@@ -354,8 +353,9 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 					close={() => setReview(undefined)}
 				>
 					{pause && <small>{pause}</small>}
-					{appMode && review === requestScope ? (
+					{appMode && provider && review === requestScope ? (
 						<AppReview
+							provider={provider}
 							w={w}
 							app={revising}
 							request={request}
@@ -377,15 +377,15 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 					}}
 				>
 					{pause && <small>{pause}</small>}
-					{appMode || !selected || approve !== scope ? (
+					{appMode || !provider || approve !== scope ? (
 						<p className="danger">The request or conversation changed. Close and review again.</p>
 					) : (
 						<>
 							{remembered && !allowed && <p>Your previous approval didn’t include conversation history.</p>}
 							<p>
-								Send this request{history && " with recent messages"} to <b>{destination(selected)}</b>.
+								Send this request{history && " with recent messages"} to <b>{provider.description}</b>.
 							</p>
-							<PlanUsage w={w} model={selected} />
+							<ProviderDetails provider={provider} />
 							<div className="quote">{prompt}</div>
 							<HistoryPreview history={history} />
 							{source && input && input.kind !== "compare" && (
@@ -397,17 +397,17 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 								</details>
 							)}
 							<p>
-								Image pixels, side chats and other tasks stay out. The model can request a calculation. {w.sandbox}
+								Image pixels, side chats and other tasks stay out. The model can request a calculation. {provider.catalog.sandbox}
 							</p>
-							{!online && (
+							{rememberable && (
 								<label>
 									<input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />{" "}
 									Allow future Ask requests in this task for this model, including recent messages, guest
 									replies and selected content. Revoke in Settings.
 								</label>
 							)}
-							<button className="primary" disabled={busy || !!pause} onClick={() => run(!online && remember ? "remember" : "once")}>
-								<ShieldCheck /> {!online && remember ? "Allow for this task" : "Allow once"}
+							<button className="primary" disabled={busy || !!pause} onClick={() => run(rememberable && remember ? "remember" : "once")}>
+								<ShieldCheck /> {rememberable && remember ? "Allow for this task" : "Allow once"}
 							</button>
 						</>
 					)}

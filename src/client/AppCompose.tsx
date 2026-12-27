@@ -1,6 +1,5 @@
 import { submitModel, useModelPause } from "./connection"
-import { PlanUsage } from "./ChatGPT"
-import { destination } from "../providers"
+import { ProviderDetails, type AIProvider } from "./RemoteAI"
 import { Plus, ShieldCheck, X } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import { z } from "zod"
@@ -11,6 +10,7 @@ import { isRoot, viewChoices } from "../resource-views"
 import { latest, type Action, type Application, type Item, type Workspace } from "../shared"
 import type { History } from "../conversation"
 import { HistoryPreview } from "./HistoryPreview"
+import { useRemoteChoices } from "./Selective"
 
 const accessLabel = {
 	read: "Read only",
@@ -60,6 +60,8 @@ const Access = function ({
 }
 
 type Inputs = {
+	reload: () => Promise<void>
+	provider?: AIProvider
 	request: Build
 	w: Workspace
 	inputs: Reference[]
@@ -127,12 +129,14 @@ const SourceChoice = function ({ source, add }: { source: Source; add: Add }) {
 const suggestions = z.object({ ids: z.array(z.uuid()), owner: z.uuid().optional() })
 
 const Suggestions = function ({
+	provider,
 	w,
 	sources,
 	request,
 	add,
 	setOwner,
 }: {
+	provider: AIProvider
 	w: Workspace
 	sources: Source[]
 	request: Build
@@ -162,6 +166,7 @@ const Suggestions = function ({
 				"/discover",
 				{ prompt, model, revision, ids, suggestOwner },
 				AbortSignal.any([controller.signal, AbortSignal.timeout(610000)]),
+				provider.target,
 			)
 			if (!controller.signal.aborted)
 				setResults(suggestions.parse(Array.isArray(response) ? { ids: response } : response))
@@ -197,11 +202,11 @@ const Suggestions = function ({
 			) : (
 				<>
 					<p>
-						Send your prompt and only the checked titles, types and field names to {destination(model)}. No
+						Send your prompt and only the checked titles, types and field names to {provider.description}. No
 						records, code or edit permissions are included.
 						{suggestOwner && " The model can also suggest adding a view to an existing resource."}
 					</p>
-					<PlanUsage w={w} model={model} />
+					<ProviderDetails provider={provider} />
 					<div className="app-catalog catalog-selection">
 						<label>
 							<input
@@ -257,11 +262,13 @@ const nextAlias = function (references: Reference[], app?: Application) {
 	for (let i = 1; i <= 99; i++) if (!used.has("source" + i)) return "source" + i
 }
 
-export const AppInputs = function ({ w, inputs, change, request, app, setOwner }: Inputs) {
+export const AppInputs = function ({ w, provider, inputs, change, request, app, setOwner, reload }: Inputs) {
 	const { items } = w
 	const [search, setSearch] = useState("")
 	const roots = items.filter(isRoot)
 	const available = availableSources(items, request)
+	const remote = useRemoteChoices(items, w.index, search, reload)
+	const hasSources = available.length > 0 || remote.length > 0 || !!search
 	const matches = available.filter(({ root, options }) =>
 		[description(root), ...options.map((v) => v.viewTitle)]
 			.join(" ")
@@ -280,7 +287,7 @@ export const AppInputs = function ({ w, inputs, change, request, app, setOwner }
 		if (self) change(inputs.filter((r) => r.id !== self || r.access === "view"))
 		setOwner(root?.id)
 	}
-	if ((app || !roots.length) && !available.length && !inputs.length) return null
+	if ((app || !roots.length) && !hasSources && !inputs.length) return null
 	return (
 		<div className="app-inputs">
 			{!app && !!roots.length && (
@@ -317,7 +324,7 @@ export const AppInputs = function ({ w, inputs, change, request, app, setOwner }
 			})}
 			{request.references.length === 12 && <small>Up to 12 inputs per view.</small>}
 			{!name && <small>No unused input names remain. Create a new view to add more inputs.</small>}
-			{request.references.length < 12 && name && !!available.length && (
+			{request.references.length < 12 && name && hasSources && (
 				<details>
 					<summary>{app ? "Add inputs to this revision" : "Add resources or conversation results"}</summary>
 					<input
@@ -326,19 +333,23 @@ export const AppInputs = function ({ w, inputs, change, request, app, setOwner }
 						value={search}
 						onChange={(e) => setSearch(e.target.value)}
 					/>
-					<Suggestions
-						key={JSON.stringify([request.prompt, request.model, w.providerSession, search])}
-						w={w}
-						sources={matches}
-						request={request}
-						add={add}
-						setOwner={chooseOwner}
-					/>
+					{provider && (
+						<Suggestions
+							key={JSON.stringify([request.prompt, provider.target, w.revision, search])}
+							provider={provider}
+							w={w}
+							sources={matches}
+							request={request}
+							add={add}
+							setOwner={chooseOwner}
+						/>
+					)}
 					<div className="app-catalog">
 						{matches.map((source) => (
 							<SourceChoice key={source.root.id} source={source} add={add} />
 						))}
-						{!matches.length && <small>No matching resources.</small>}
+						{remote}
+						{!matches.length && !remote.length && <small>No matching resources.</small>}
 					</div>
 				</details>
 			)}
@@ -348,6 +359,7 @@ export const AppInputs = function ({ w, inputs, change, request, app, setOwner }
 
 export type Build = Extract<Action, { op: "build" }>
 type Review = {
+	provider: AIProvider
 	w: Workspace
 	request: Build
 	history?: History
@@ -356,7 +368,7 @@ type Review = {
 	busy: boolean
 }
 
-export const AppReview = function ({ w, request, history, app, approve, busy }: Review) {
+export const AppReview = function ({ w, provider, request, history, app, approve, busy }: Review) {
 	const [selectSkills, setSelectSkills] = useState(true)
 	let context: ReturnType<typeof modelContext>
 	try {
@@ -375,9 +387,9 @@ export const AppReview = function ({ w, request, history, app, approve, busy }: 
 	return (
 		<>
 			<p>
-				Send this request to <b>{destination(request.model)}</b>.
+				Send this request to <b>{provider.description}</b>.
 			</p>
-			<PlanUsage w={w} model={request.model} />
+			<ProviderDetails provider={provider} />
 			<div className="quote">{request.prompt}</div>
 			{!previous && (
 				<p>{owner ? "Add view to " + owner.title : "Create a new resource in this conversation"}</p>

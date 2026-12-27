@@ -76,7 +76,15 @@ const Content = function ({
 		<Isolated
 			{...props}
 			picker={
-				preview ? undefined : (choose) => <ResourcePicker {...context} ancestors={chain} choose={choose} />
+				preview ? undefined : (choose) => (
+					<ResourcePicker
+						{...context}
+						ancestors={chain}
+						choose={choose}
+						index={workspace.index}
+						reload={reload}
+					/>
+				)
 			}
 			legacy={parent.bindings.filter((b) => b.access === "view").map((b) => b.name)}
 			renderEmbed={embed}
