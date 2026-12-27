@@ -2,7 +2,8 @@ import { z } from "zod"
 import type { Action, Result, Workspace } from "../shared"
 
 import { directOrigin, hello, negotiate, updateNeeded, wire } from "../compatibility"
-import { discoverManaged, lookupInvitation, managedAccount, managedKey } from "./managed-session"
+import { discoverManaged, lockManaged, lookupInvitation, managedAccount, managedKey, managedLocked, unlockManaged } from "./managed-session"
+import { ManagedFailure } from "../managed-protocol"
 import { viewRefSchema } from "../resource-protocol"
 
 window.addEventListener("hashchange", () => location.reload())
@@ -39,6 +40,9 @@ export class Unavailable extends Error {
 	constructor(message: string, readonly alternatives: Profile["workspaces"] = []) { super(message) }
 }
 export class AuthError extends Error {}
+export const authorizationRefused = function (error: unknown) {
+	return error instanceof AuthError || (error instanceof ManagedFailure && (error.status === 401 || error.status === 403))
+}
 export class RequestDenied extends Error {}
 export class MissingHistory extends RequestDenied {}
 export class RecordConflict extends RequestDenied {
@@ -119,7 +123,7 @@ const remember = function (id: string) {
 	localStorage.setItem(selectedKey(), id)
 }
 const connect = async function (key: string, behind = new Set<string>()) {
-	if (route && !behind.has(route.profile.desktopId) && route.until > Date.now() && ownerKey() === key) return route
+	if (route && !managedLocked() && !behind.has(route.profile.desktopId) && route.until > Date.now() && ownerKey() === key) return route
 	const managed = account()
 	const candidates: Route[] = []
 	if (managed) {
@@ -134,6 +138,9 @@ const connect = async function (key: string, behind = new Set<string>()) {
 			if (peer.direct) candidates.push({ origin: peer.direct, key: peer.key, id: peer.id })
 			candidates.push({ origin: peer.endpoint, key: peer.key, id: peer.id })
 		}
+		// Authorized discovery permits cached work if no matching desktop is
+		// online or all accepted reads are behind. Otherwise wait for the host.
+		if (!candidates.length) unlockManaged()
 	} else {
 		const origin = hosted ? directOrigin.parse(localStorage.getItem("d3-direct")) : location.origin
 		candidates.push({ origin, key })
@@ -157,7 +164,10 @@ const connect = async function (key: string, behind = new Set<string>()) {
 			}
 			route = { ...candidate, profile: result, until: Date.now() + (managed ? 20000 : 60000) }
 			return route
-		} catch (e) { error = e }
+		} catch (e) {
+			// An unreachable fallback must not hide a confirmed refusal.
+			if (!authorizationRefused(error)) error = e
+		}
 	}
 	throw error
 }
@@ -217,6 +227,8 @@ export const call = async function (path: string, body: unknown, signal?: AbortS
 	}
 	const key = ownerKey()
 	if (!key) throw new AuthError()
+	const identity = hosted && managedKey()
+	const locked = managedLocked()
 	try {
 		let active = await connect(key)
 		if (key !== ownerKey()) throw new AuthError()
@@ -234,13 +246,15 @@ export const call = async function (path: string, body: unknown, signal?: AbortS
 				route = undefined
 				try {
 					active = await connect(key, behind)
-				} catch {
+				} catch (e) {
+					if (authorizationRefused(e)) throw e
 					throw new Unavailable("Waiting for a desktop with the latest changes. Your edits are saved here.")
 				}
 				result = await send(active, path, body, signal)
 			}
 		}
 		if (key !== ownerKey()) throw new AuthError()
+		if (locked && identity && identity === managedKey() && path === "/workspace") unlockManaged()
 		if (result && path === "/workspace") {
 			const features = validate(active.profile).features
 			const data = z.looseObject({}).parse(result)
@@ -275,6 +289,7 @@ export const call = async function (path: string, body: unknown, signal?: AbortS
 		}
 		return result
 	} catch (e) {
+		if (identity && identity === managedKey() && authorizationRefused(e)) lockManaged()
 		if (!(e instanceof RequestDenied)) route = undefined
 		throw e
 	}

@@ -54,7 +54,7 @@ const connect = function (binary: string, id: string, token: string) {
 		windowsHide: true, stdin: "ignore", stdout: "ignore", stderr: "ignore",
 	})
 	return {
-		id, child,
+		id, child, startingUntil: Date.now() + 30000,
 		async ready() {
 			try {
 				const res = await fetch("http://" + metrics + "/ready", { redirect: "error", signal: AbortSignal.timeout(1200) })
@@ -91,6 +91,7 @@ export const createManaged = function ({ root, local, desktopId, signal, invento
 	let status = origin ? "Sign in to register this desktop." : "Managed access is not configured on this installation."
 	let generation = 0
 	let refreshing = false
+	let retryAt = 0
 	let cache: { until: number; peers: ManagedPeer[] } | undefined
 	const enabled = () => !!(origin && config.enabled && config.session && config.session.expires > Date.now() && !signal.aborted)
 	const disconnect = function () {
@@ -160,6 +161,10 @@ export const createManaged = function ({ root, local, desktopId, signal, invento
 		const process = connector
 		const connected = process && await process.ready() ? process.id : undefined
 		if (version !== generation) return
+		// The connector may still be establishing its first edge connection.
+		// Do not recreate the tunnel or claim it is reachable during startup.
+		if (!connected && process && process.child.exitCode === null && Date.now() < process.startingUntil) return
+		if (connected && process) process.startingUntil = 0
 		const lease = leaseSchema.parse(await request({
 			op: "heartbeat", inventory: inventory(), direct, connected, port: Number(new URL(local).port),
 		}, current))
@@ -186,13 +191,18 @@ export const createManaged = function ({ root, local, desktopId, signal, invento
 	}
 	const refresh = async function () {
 		if (refreshing || !origin || signal.aborted) return
+		if (Date.now() < retryAt && (!login || login.expires > Date.now())) return
 		refreshing = true
 		const version = generation
 		try {
 			await pulse()
 		} catch (e) {
 			if (version !== generation) return
-			if (e instanceof ManagedFailure && e.status < 500) login = undefined
+			if (e instanceof ManagedFailure && e.status === 429) {
+				// The browser may already have confirmed. Keep the verifier
+				// until the original deadline and wait for the rate window.
+				retryAt = Date.now() + 60000
+			} else if (e instanceof ManagedFailure && e.status < 500) login = undefined
 			status = e instanceof ManagedFailure || (e instanceof Error && e.message.startsWith("Install cloudflared"))
 				? e.message : "Remote access is unavailable. D3 will retry automatically."
 		} finally {
@@ -203,11 +213,13 @@ export const createManaged = function ({ root, local, desktopId, signal, invento
 	const schedule = function (delay: number) {
 		clearTimeout(timer)
 		if (signal.aborted || !origin) return
+		const next = Math.max(Date.now() + delay, retryAt)
+		const wake = login ? Math.min(login.expires, next) : next
 		timer = setTimeout(async () => {
-			const before = connector
 			await refresh()
-			if (login || config.session) schedule(login || (connector && !before) ? 2500 : 45000)
-		}, delay)
+			const starting = connector && Date.now() < connector.startingUntil
+			if (login || config.session) schedule(login || starting ? 2500 : 45000)
+		}, Math.max(0, wake - Date.now()))
 	}
 	if (config.session) schedule(0)
 	signal.addEventListener("abort", () => { clearTimeout(timer); disconnect() }, { once: true })
@@ -283,7 +295,7 @@ export const createManaged = function ({ root, local, desktopId, signal, invento
 			if (cache && cache.until > Date.now()) return cache.peers
 			const peers = peersSchema.parse(await request({ op: "discover" }, session))
 			if (session !== config.session || !enabled()) return []
-			cache = { peers, until: Date.now() + 15000 }
+			cache = { peers, until: Date.now() + 45000 }
 			return peers
 		},
 	}

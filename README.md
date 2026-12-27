@@ -2,7 +2,9 @@
 
 Turn a request into a tool you can use again. Compare two images, ask someone to choose one, or keep an editable list for your next trip. D3 opens in its own Electron window on Windows and Linux. Your workspace is stored on the desktop and in browsers you pair. You control sharing and requests to online providers.
 
-This is a development preview for small personal workspaces. There are currently no published [GitHub releases](https://github.com/david0178418/D3/releases) or live D3 hosted companion. [Build from source](#build-from-source) to use the desktop, pair your own devices and share over a private network without a D3 account.
+D3 is a preview for small personal workspaces. Start with the desktop. Find packaged builds and their companion link in [GitHub releases](https://github.com/david0178418/D3/releases), or [build from source](#build-from-source). Local use and private network pairing work without a D3 account.
+
+**Coming from 0.4 or earlier?** Before upgrading, sync any pending browser edits or export a private recovery file with the old client. Install the new desktop on each computer, pair browsers again and replace old invitations. The new client leaves earlier browser data in place without importing it.
 
 ## Try a task
 
@@ -43,11 +45,11 @@ Run `bun run desktop` to build `dist/D3-linux-x64.AppImage`. Add `--windows` to 
 
 ## Desktop releases
 
-**Settings → Desktop** controls automatic checks, downloads and installation for packaged builds. You can check manually, install a ready update or postpone it for 24 hours. Automatic restarts wait for five idle minutes in the tray and for drafts, writes, AI requests and synchronization to finish. This preview has no pinned release key, so it cannot install updates. See [Desktop operation and updates](packaging/Desktop-updates.md) for signing prerequisites, Windows publisher checks and recovery.
+**Settings → Desktop** controls automatic checks, downloads and installation for packaged builds. Install the first release with a verification key manually. Linux AppImages can install subsequent signed updates. Automatic restarts wait for five idle minutes in the tray and for drafts, writes, AI requests and synchronization to finish. The current Windows launcher lacks an Authenticode publisher signature. Windows may warn or block it and updates require manual installation. See [Desktop operation and updates](packaging/Desktop-updates.md) for signature checks and recovery.
 
 1. Set `version` in `package.json` to the next release number and merge the change through a reviewed PR. Use three decimal components from 0 through 65535 without leading zeros, matching Windows version fields.
 2. On the verified commit, create an annotated tag identical to that version. Use a new version even if an earlier GitHub release was deleted. For example, for `0.5.0` run `git tag -a 0.5.0 -m "D3 0.5.0"` and `git push origin refs/tags/0.5.0`. A `v` prefix, suffix, or mismatched version fails the build. Branch and PR builds use the manifest version without requiring a tag.
-3. Check the GitHub Actions run. A tag reuses both packages from a successful `master` push for the same commit, waiting up to five minutes for an active build. If a verified pair is unavailable, CI builds both x64 packages in parallel on Linux with executable resource editing enabled. CI checks the running Electron version on each OS and checks the Windows launcher and extracted D3 executable for the product name, version and shell icon. It closes the window, checks background access, relaunches and quits. Only the tested files are published, after verifying the tag still points to the built commit.
+3. Check the GitHub Actions run. A tag reuses both packages from a successful `master` push for the same commit and companion origin, waiting up to five minutes for an active build. Otherwise CI builds both x64 packages with verified tunnel connectors. CI checks the running Electron version on each OS and checks the Windows launcher and extracted D3 executable for the product name, version and shell icon. It closes the window, checks background access, relaunches and quits. The signing job checks the production companion, then signs the tested files. Publication verifies the signatures and tag commit.
 
 For a visual Windows check, inspect the portable file in Explorer, then launch it and check the window and taskbar icons. Close the window and check the D3 tray icon. Reopen D3, then use **Settings → Quit D3**.
 
@@ -216,11 +218,11 @@ On iPhone or iPad, use **Share → Add to Home Screen** in Safari. On Android, u
 
 ### Managed access
 
-This optional path needs an operator deployment. The checked-in configuration has no credentials and zero tunnel capacity. See [D3 companion operations](managed/README.md) for local staging, HTTPS and Clerk configuration, `D3_COMPANION_ORIGIN`, the Cloudflare connector and capacity limits.
+Packaged releases include the companion address and Cloudflare connector. Source builds default to local use. Operators can follow [D3 companion operations](managed/README.md) for HTTPS, Clerk, `D3_COMPANION_ORIGIN` and capacity limits.
 
 On a configured desktop, open **Settings → Managed access**, sign in to D3 and confirm the matching code in your browser. An account can register up to three desktops. Use **Allow managed remote access** to control connections and **Approve each new device on a registered desktop** to require review. Signing out stops managed connections and keeps local workspaces and the registration. **Unregister desktop** frees the slot. Direct pairings remain separate.
 
-Sign in to the companion with Google, Microsoft, Apple or an email code to find your available workspaces. D3 tries a private route when available and can use a managed tunnel or another reachable desktop with the workspace. Guest invitations work without an account. If the service is down, use a previously paired direct address, a local desktop or cached work.
+Open the address shown in **Settings → Managed access** on your phone and sign in with the same account. Use one of the methods shown on the sign-in page. If approval is on, match the web companion identifier on your desktop and approve it. D3 tries a private route when available and can use a managed tunnel or another reachable desktop with the workspace. Guest invitations work without an account. If the service is down, use a previously paired direct address, a local desktop or cached work.
 
 Clerk handles sign-in. The coordination service stores account, device, workspace and invitation identifiers, authorizations and routing metadata. Desktops and browser copies hold the workspace content. Cloudflare terminates HTTPS and can read data passing through its tunnels. There is no application-level end-to-end encryption. To open uncached content, at least one desktop with that workspace must be awake and reachable.
 

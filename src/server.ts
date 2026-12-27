@@ -686,7 +686,12 @@ const replication = createPeers({
 	desktopId, root, signal: shutdown.signal, peers: network.peers, peerRequest: network.peerRequest,
 	list: registry.list, add: registry.add, remove: registry.remove,
 })
+let nextManagedSync = 0
 const replicate = function () {
+	// A managed scan authorizes both the connection probe and the catalog
+	// request for every peer. Explicit syncs and local-only scans stay prompt.
+	if (managed.enabled && Date.now() < nextManagedSync) return
+	nextManagedSync = managed.enabled ? Date.now() + 30000 : 0
 	const before = JSON.stringify(registry.index())
 	void replication.tick().then(() => {
 		if (before !== JSON.stringify(registry.index())) {

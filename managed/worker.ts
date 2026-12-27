@@ -9,6 +9,7 @@ type Dispatch = { fetch: (request: Request) => Promise<Response> }
 type Environment = ProviderConfig & {
 	ASSETS: Dispatch
 	COORDINATION: { getByName: (name: string) => Dispatch }
+	REQUEST_LIMIT?: { limit: (options: { key: string }) => Promise<{ success: boolean }> }
 	CLERK_ISSUER: string
 	CLERK_PUBLISHABLE_KEY: string
 	COMPANION_ORIGIN: string
@@ -94,6 +95,11 @@ export default {
 		const url = new URL(req.url)
 		const path = url.pathname
 		if (url.origin !== env.COMPANION_ORIGIN) return json({}, 404)
+		if (env.REQUEST_LIMIT && (path === "/coord" || path === "/sign-in" || path === "/operations")) {
+			const key = path + ":" + (req.headers.get("CF-Connecting-IP") ?? "unknown")
+			if (!(await env.REQUEST_LIMIT.limit({ key })).success)
+				return json({ error: "Too many requests. Try again in a minute." }, 429)
+		}
 		if (req.method === "POST" && (path === "/coord" || path === "/operations")) {
 			const origin = req.headers.get("origin")
 			if (origin && origin !== url.origin) return json({}, 403)

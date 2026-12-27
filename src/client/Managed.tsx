@@ -2,9 +2,9 @@ import { useEffect, useState } from "react"
 import type { z } from "zod"
 import { managedCommand, settingsSchema } from "../managed-protocol"
 import { call } from "./api"
-import { LoginLink } from "./CopyField"
+import { CopyField, LoginLink } from "./CopyField"
 import { associateGuests, clearManagedGuests } from "./GuestCache"
-import { managedAccount, setDesktopIdentity, signOutManaged } from "./managed-session"
+import { managedAccount, managedBrowserId, setDesktopIdentity, signOutManaged } from "./managed-session"
 
 const message = (error: unknown) => error instanceof Error ? error.message : "Could not reach D3."
 const Associations = function ({ account }: { account: string }) {
@@ -50,12 +50,13 @@ export const ManagedSignIn = function ({ controls = true }: { controls?: boolean
 			<Associations account={account} />
 			<div className="row">
 				<b>D3 account · {account.slice(0, 8)}</b>
+				<small>Web companion · {managedBrowserId()?.slice(0, 8)}</small>
 				<button disabled={busy} onClick={start}>Renew sign-in</button>
 				<button disabled={busy} onClick={logout}>Sign out of D3</button>
 			</div>
 		</> : <>
 			<button className="primary" onClick={start}>Sign in to D3</button>
-			<small>Use Google, Microsoft, Apple or an email code. Local pairing and guest links work without an account.</small>
+			<small>To open your own workspaces, use the same account as your desktop. Local pairing and guest links work without an account.</small>
 		</>}
 		{error && <p className="danger">{error}</p>}
 	</div>
@@ -63,7 +64,7 @@ export const ManagedSignIn = function ({ controls = true }: { controls?: boolean
 
 type Command = z.infer<typeof managedCommand>
 type Settings = z.infer<typeof settingsSchema>
-export const ManagedSettings = function () {
+export const ManagedSettings = function ({ companionOrigin }: { companionOrigin?: string }) {
 	const [settings, setSettings] = useState<Settings>()
 	const [error, setError] = useState("")
 	const [busy, setBusy] = useState(false)
@@ -113,16 +114,20 @@ export const ManagedSettings = function () {
 			{user && <>
 				<Associations account={user.account} />
 				<b>D3 account · {user.account.slice(0, 8)}</b>
+				{!user.approved && <small>This desktop · {user.device.slice(0, 8)}</small>}
 				<label><input type="checkbox" checked={settings.enabled} disabled={busy}
 					onChange={(e) => act({ op: "enable", enabled: e.target.checked })} /> Allow managed remote access</label>
 				{user.approved && <>
+					{settings.enabled && companionOrigin &&
+						<CopyField label="On your phone, open this address and sign in with the same D3 account." value={companionOrigin} />}
 					<label><input type="checkbox" checked={user.review} disabled={busy}
 						onChange={(e) => act({ op: "policy", review: e.target.checked })} /> Approve each new device on a registered desktop</label>
 					<h3>Devices · {user.devices.filter((d) => d.desktop).length} of 3 desktops</h3>
+					{user.review && <small>Match the device ID on the other screen before approving. New devices can take about a minute to appear.</small>}
 					{user.devices.map((device) => <div key={device.id} className="row">
 						<b>{device.name} · {device.id.slice(0, 8)}</b>
-						<small>{!device.approved ? "Waiting" : device.online ? "Online" : "Offline"}</small>
 						{device.id === user.device ? <small>This desktop</small> : <>
+							<small>{!device.approved ? "Waiting" : device.online ? "Online" : "Offline"}</small>
 							{!device.approved && <button disabled={busy} onClick={() => act({ op: "decide", device: device.id, approve: true })}>Approve</button>}
 							<button disabled={busy} onClick={() => act({ op: "decide", device: device.id, approve: false })}>
 								{device.approved ? "Revoke" : "Reject"}

@@ -38,6 +38,10 @@ const allocation = z.object({
 	id: z.string(), device: z.string().nullable(), created: z.number(), seen: z.number().nullable(),
 	endpoint: z.string().nullable(), port: z.number(), busy: z.number(),
 })
+const route = z.object({ workspace: z.string(), invite: z.string().nullable(), recipient: z.string().nullable() })
+const routeKey = function ({ workspace, invite, recipient }: z.infer<typeof route>) {
+	return JSON.stringify([workspace, invite, recipient])
+}
 const count = z.object({ count: z.number() })
 const onlineFor = 120000
 const hour = 3600000
@@ -152,26 +156,43 @@ export class Registry {
 			const key = "d3m." + await hash(bearer + ":" + peer.id)
 			const digest = await hash(key)
 			this.current(credential)
-			this.sql.exec("INSERT OR REPLACE INTO access VALUES(?,?,?)", digest, user.id, peer.id)
+			// The key is deterministic for this session and peer. Revocation removes the row.
+			this.sql.exec("INSERT OR IGNORE INTO access VALUES(?,?,?)", digest, user.id, peer.id)
 			const workspaces = this.read(z.object({ workspace: z.string() }),
 				"SELECT DISTINCT workspace FROM routes WHERE device=?", peer.id)
 			return { id: peer.id, name: peer.name, endpoint: peer.endpoint, direct: peer.direct ?? undefined,
 				workspaces: workspaces.map((r) => r.workspace), key }
 		}))
 	}
+	private updateRoutes(device: string, inventory: z.infer<typeof inventorySchema>) {
+		// Heartbeats carry a full inventory. Deleting and recreating even unchanged
+		// routes can exhaust the daily SQLite write allowance on one desktop.
+		const wanted = new Map<string, z.infer<typeof route>>()
+		for (const workspace of inventory) {
+			const recipients = new Map(workspace.grants?.map((g) => [g.invite, g.account]))
+			const entry = { workspace: workspace.id, invite: null, recipient: null }
+			wanted.set(routeKey(entry), entry)
+			for (const invite of workspace.invitations) {
+				const item = { workspace: workspace.id, invite, recipient: recipients.get(invite) ?? null }
+				wanted.set(routeKey(item), item)
+			}
+		}
+		const current = this.read(route.extend({ rowid: z.number() }),
+			"SELECT rowid, workspace, invite, recipient FROM routes WHERE device=?", device)
+		for (const item of current)
+			if (!wanted.delete(routeKey(item))) this.sql.exec("DELETE FROM routes WHERE rowid=?", item.rowid)
+		for (const item of wanted.values())
+			this.sql.exec("INSERT INTO routes VALUES(?,?,?,?)", device, item.workspace, item.invite, item.recipient)
+	}
 	private async heartbeat(credential: string, cmd: Extract<z.infer<typeof command>, {op:"heartbeat"}>) {
 		const user = this.current(credential)
 		if (!user.approved) return { status: "approval" }
 		const now = this.config.now()
 		const sql = this.sql
-		sql.exec("UPDATE devices SET enabled=1,direct=? WHERE id=?", cmd.direct ?? null, user.id)
-		sql.exec("DELETE FROM routes WHERE device=?", user.id)
-		for (const workspace of cmd.inventory) {
-			const recipients = new Map(workspace.grants?.map((g) => [g.invite, g.account]))
-			sql.exec("INSERT INTO routes VALUES(?,?,NULL,NULL)", user.id, workspace.id)
-			for (const id of workspace.invitations)
-				sql.exec("INSERT INTO routes VALUES(?,?,?,?)", user.id, workspace.id, id, recipients.get(id) ?? null)
-		}
+		const direct = cmd.direct ?? null
+		if (!user.enabled || user.direct !== direct)
+			sql.exec("UPDATE devices SET enabled=1,direct=? WHERE id=?", direct, user.id)
+		this.updateRoutes(user.id, cmd.inventory)
 		let lease = this.read(allocation, "SELECT * FROM leases WHERE device=?", user.id)[0]
 		if (!lease) {
 			if (this.total("leases") >= this.config.capacity) return { status: "waiting" }
@@ -185,8 +206,10 @@ export class Registry {
 			return { status: "allocated", id: lease.id, endpoint: lease.endpoint }
 		}
 		sql.exec("UPDATE leases SET busy=? WHERE id=?", now + 120000, lease.id)
+		// A provider failure retains the reservation and the retry delay. A
+		// successful call releases the lock even if registration changed meanwhile.
+		const result = await this.config.provider.allocate(lease.id, cmd.port)
 		try {
-			const result = await this.config.provider.allocate(lease.id, cmd.port)
 			if (!this.current(credential).enabled || !this.total("leases WHERE id=? AND device=?", lease.id, user.id))
 				throw new Refusal("Access stopped.")
 			sql.exec("UPDATE leases SET endpoint=?,port=? WHERE id=?", result.endpoint, cmd.port, lease.id)
@@ -280,7 +303,7 @@ export class Registry {
 		this.sql.exec("DELETE FROM claims WHERE expires<=?", now)
 		// Detach expired allocations synchronously before any external deletes.
 		// Reconnection gets a fresh hostname. Cleanup is bound only to the old ID.
-		this.sql.exec(`UPDATE leases SET device=NULL WHERE busy<=? AND
+		this.sql.exec(`UPDATE leases SET device=NULL WHERE device IS NOT NULL AND busy<=? AND
 			((seen IS NULL AND created<=?) OR seen<=?)`, now, now - hour, now - 2 * hour)
 		this.observe()
 		const expired = this.read(allocation, "SELECT * FROM leases WHERE device IS NULL AND busy<=? LIMIT 6", now)

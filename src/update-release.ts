@@ -64,7 +64,7 @@ const get = async function (url: string, signal: AbortSignal) {
 	return response
 }
 
-export const findUpdate = async function (signal: AbortSignal) {
+export const findUpdate = async function (signal: AbortSignal, launcher: string) {
 	const api = await get(latestRelease, signal)
 	const remote = nextRelease(await api.json(), version)
 	if (!remote) return
@@ -78,6 +78,9 @@ export const findUpdate = async function (signal: AbortSignal) {
 		version: remote.tag_name, size: file.size, sha256: file.digest.slice(7), signature: Buffer.from(bytes).toString("hex"),
 	})
 	authenticate(info)
+	// A detached signature cannot upgrade an unsigned Windows installation.
+	// Check before downloading the portable executable on every automatic retry.
+	if (process.platform === "win32") await verifyPublisher(launcher)
 	return { info, url }
 }
 
@@ -121,22 +124,30 @@ export const verifyPackage = async function (path: string, launcher: string, inf
 	const hash = createHash("sha256")
 	for await (const bytes of createReadStream(path)) hash.update(bytes)
 	if (hash.digest("hex") !== info.sha256) throw new UpdateError("The downloaded update changed. Check again.")
-	if (process.platform !== "win32") return
+	if (process.platform === "win32") await verifyPublisher(launcher, path)
+}
+
+const verifyPublisher = async function (launcher: string, candidate?: string) {
 	// #4: do not allow an unsigned launcher or an unexpected publisher.
 	const script = [
 		"$ErrorActionPreference='Stop'",
 		"$old=Get-AuthenticodeSignature -LiteralPath $env:D3_INSTALLED",
-		"$new=Get-AuthenticodeSignature -LiteralPath $env:D3_CANDIDATE",
-		"if ($old.Status -ne 'Valid' -or $new.Status -ne 'Valid' -or $old.SignerCertificate.Subject -cne $new.SignerCertificate.Subject) { exit 1 }",
+		"if ($old.Status -ne 'Valid') { exit 1 }",
+		...(candidate === undefined ? [] : [
+			"$new=Get-AuthenticodeSignature -LiteralPath $env:D3_CANDIDATE",
+			"if ($new.Status -ne 'Valid' -or $old.SignerCertificate.Subject -cne $new.SignerCertificate.Subject) { exit 1 }",
+		]),
 	].join("\n")
 	const system = process.env.SystemRoot
 	if (!system) throw new UpdateError("Windows signature verification unavailable.")
 	try {
 		await promisify(execFile)(join(system, "System32/WindowsPowerShell/v1.0/powershell.exe"),
 			["-NoProfile", "-NonInteractive", "-Command", script], {
-				windowsHide: true, timeout: 30000, env: { ...process.env, D3_INSTALLED: launcher, D3_CANDIDATE: path },
+				windowsHide: true, timeout: 30000, env: { ...process.env, D3_INSTALLED: launcher, D3_CANDIDATE: candidate },
 			})
 	} catch {
+		if (candidate === undefined)
+			throw new UpdateError("A newer D3 is available. Windows could not verify this installation’s publisher. Download and install the new version manually.")
 		throw new UpdateError("Windows could not verify both launchers and their publisher. Install a signed build manually.")
 	}
 }

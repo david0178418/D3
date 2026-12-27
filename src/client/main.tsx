@@ -1,10 +1,11 @@
 import { GuestSwitcher, GuestWorkspace } from "./GuestWorkspace"
 import { ManagedSignIn } from "./Managed"
-import { WorkspaceSwitcher, InstallHelp, Welcome } from "./Companion"
+import { DesktopSetup, WorkspaceSwitcher, InstallHelp, Welcome } from "./Companion"
+import { lockManaged, managedAccount, managedLocked, subscribeManagedLock } from "./managed-session"
 import { useDesktopActivity } from "./DesktopSettings"
 import { SelectiveStorage, SelectivePin, SelectiveRows, remoteRows } from "./Selective"
 import type { AITarget } from "../remote-ai-protocol"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { createRoot } from "react-dom/client"
 import {
 	Archive,
@@ -60,7 +61,7 @@ import {
 import type { Mutation } from "../applications"
 import { ownerReceiptSchema } from "../owner-protocol"
 import { ManagedFailure } from "../managed-protocol"
-import { AuthError, call, chooseWorkspace, date, params, RequestDenied, workspaceKey, selectionChanged, ownerKey, Incompatible, Unavailable } from "./api"
+import { authorizationRefused, call, chooseWorkspace, date, hosted, params, RequestDenied, workspaceKey, selectionChanged, ownerKey, Incompatible, Unavailable } from "./api"
 import { Compose, Examples } from "./Compose"
 import { RecordPrompt } from "./RecordPrompt"
 import { ReceiveResource } from "./ResourceSharing"
@@ -171,6 +172,7 @@ const matchingChat = function (item: Item, query: string) {
 const App = function () {
 	const [w, setW] = useState<Workspace>()
 	const [locked, setLocked] = useState(false)
+	const refused = useSyncExternalStore(subscribeManagedLock, managedLocked)
 	const [tab, setTab] = useState("Home")
 	const [selected, setSelected] = useState(sessionStorage.getItem("item") ?? "")
 	const [openedView, setOpenedView] = useState<string>()
@@ -238,16 +240,20 @@ const App = function () {
 			} catch (e) {
 				revision.current = ""
 				if (token !== ownerKey()) return
-				if (e instanceof AuthError || e instanceof RequestDenied) {
+				if (authorizationRefused(e) || e instanceof RequestDenied) {
 					confirmed.current = undefined
-					forgetCopy()
+					if (hosted && managedAccount()) lockManaged()
+					else forgetCopy()
 					clearSubmission()
+					setStorage(e instanceof ManagedFailure ? e.message : "")
 					setLocked(true)
 					setW(undefined)
 					setCopy(undefined)
 					setDraft(undefined)
 					return
 				}
+				if (managedLocked()) return
+				if (hosted && managedAccount()) setLocked(false)
 				if (
 					live &&
 					(e instanceof z.ZodError ||
@@ -294,13 +300,23 @@ const App = function () {
 	}
 	useEffect(() => {
 		let stopped = false
-		let timer: number
+		let timer: number | undefined
 		const repeat = async function () {
+			timer = undefined
 			await load(false)
-			if (!stopped) timer = window.setTimeout(repeat, 1100)
+			// Each managed poll requires a fresh authorization at the coordinator.
+			// Writes, explicit retries and foregrounding still refresh immediately.
+			const delay = hosted && managedAccount() ? (document.hidden ? 30000 : 5000) : 1100
+			if (!stopped) timer = window.setTimeout(repeat, delay)
 		}
 		const retry = function () {
 			void load()
+		}
+		const visibility = function () {
+			if (!hosted || !managedAccount()) return retry()
+			if (document.hidden || timer === undefined) return
+			clearTimeout(timer)
+			void repeat()
 		}
 		const changed = function (e: StorageEvent) {
 			if (e.key && selectionChanged(e.key)) {
@@ -331,11 +347,11 @@ const App = function () {
 		window.addEventListener("online", retry)
 		window.addEventListener("storage", changed)
 		window.addEventListener("d3-saved", saved)
-		document.addEventListener("visibilitychange", retry)
+		document.addEventListener("visibilitychange", visibility)
 		selectItem(selected)
 		const savedFor = ownerKey()
 		let starting = true
-		if (savedFor && !invitation && !sessionStorage.getItem("number")) {
+		if (savedFor && !managedLocked() && !invitation && !sessionStorage.getItem("number")) {
 			void readCopy().then(saved => {
 				if (!starting || stopped || !saved || ownerKey() !== savedFor || confirmed.current) return
 				setW(project(saved))
@@ -350,7 +366,7 @@ const App = function () {
 			window.removeEventListener("online", retry)
 			window.removeEventListener("storage", changed)
 			window.removeEventListener("d3-saved", saved)
-			document.removeEventListener("visibilitychange", retry)
+			document.removeEventListener("visibilitychange", visibility)
 		}
 	}, [])
 	useEffect(() => {
@@ -420,26 +436,26 @@ const App = function () {
 			setBusy(false)
 		}
 	}
-	if (locked) return invitation || sessionStorage.getItem("number") ? <Pair invitation={invitation} /> : <Welcome />
+	if (locked || refused) return invitation || sessionStorage.getItem("number") ? <Pair invitation={invitation} /> : <Welcome status={storage} />
 	const recovery = alternatives.length > 0 && <section className="stack">
 		<b>Open a different workspace</b>
 		{alternatives.map(entry => <button key={entry.id} onClick={() => chooseWorkspace(entry.id)}>{entry.name}</button>)}
 	</section>
-	if (!w)
+	if (!w) {
+		const managed = hosted && managedAccount()
+		const waiting = managed ? "Waiting for your desktop" : "Desktop unreachable. No complete local copy here. Reconnect to finish setup."
 		return (
-			<div className="guest">
-				<h2>
-					{offline
-						? "Desktop unreachable. No complete local copy here. Reconnect to finish setup."
-						: "Opening your workspace…"}
-				</h2>
+			<div className="guest stack">
+				<h2>{offline ? waiting : "Opening your workspace…"}</h2>
 				{storage}
 				{recovery}
+				<button onClick={() => void load()}>Retry</button>
 				<ManagedSignIn />
 				<GuestSwitcher />
-				<button onClick={() => void load()}>Retry</button>
+				{offline && managed && !alternatives.length && <DesktopSetup />}
 			</div>
 		)
+	}
 	const attached = new Set(
 		w.items.flatMap((i) => (i.kind === "application" && !i.personalFor ? [i.data] : [])),
 	)
