@@ -6,11 +6,13 @@ D3 keeps the host running when you close the window. Launch D3 again or use **Op
 
 By default, a desktop with managed access enabled starts in the tray at OS login. **Start silently at login** overrides this independently. Choose **Follow managed access** to return to the default. D3 uses a per-user Windows startup entry or a Linux XDG autostart entry. It runs only after login. Use an absolute path for a custom `D3_CLOUDFLARED`. The entry stores the profile and routing options, never account credentials. If you move a portable application, open its new location once to refresh the entry.
 
-Preferences are local to this installation in `desktop-settings.json` under `D3_HOME`. The portable executable and AppImage support login and update installation. Development and extracted builds can still use tray mode.
+Preferences are local to this installation in `desktop-settings.json` under `D3_HOME`. The portable executable and AppImage support login and update checks. Development and extracted builds can still use tray mode.
 
 ## Updating
 
 D3 checks the latest stable release on GitHub one minute after startup and every six hours thereafter. Automatic checks, downloads and installation share one opt-out. **Check for updates** and **Install now** remain available when automatic updates are off. **Postpone 24 hours** delays automatic installation across restarts.
+
+Install the first update-enabled release manually from [D3 releases](https://github.com/david0178418/D3/releases). Linux AppImages can then install verified updates. Windows requires a valid Authenticode publisher signature in addition to the detached update signature. The current Windows launcher has no publisher signature. When a newer version is available, D3 prompts you to download it manually and skips the automatic executable download. Quit D3 before replacing the launcher.
 
 Automatic restart requires a hidden window and five minutes without activity. D3 waits for a recent renderer report, drafts and pending desktop writes to clear, and active requests, AI work and synchronization to finish. It rechecks immediately before stopping. **Install now** skips the tray and delay requirements while still waiting for active work to finish.
 
@@ -20,11 +22,14 @@ An interrupted or unverifiable download leaves the current executable in place. 
 
 ## Release prerequisites
 
-This preview has no pinned release key. It can check for newer versions but cannot install unsigned packages. Keep development and pull-request builds independent of private signing material.
+1. Set the GitHub Actions repository variable `D3_COMPANION_ORIGIN` to the public HTTPS origin without a trailing slash. Deploy and validate the matching Worker, production Clerk instance and tunnel service first. The release checks require the hosted shell, a live Clerk publishable key on `/sign-in`, the root service worker and a successful invitation lookup against the registry.
+2. Restrict release tag creation to trusted maintainers. Restrict the `production` environment to trusted release tags. Store the matching multiline PKCS#8 Ed25519 private PEM in its `D3_UPDATE_PRIVATE_KEY` secret and keep a protected backup. Only the SPKI public PEM in `packaging/update-public-key.json` belongs in the repository. Keep development, pull-request builds and dependency installation independent of the private key.
+3. Update `packaging/Release-notes.md` for the release. Tag the verified protected `master` commit with the exact manifest version. CI reuses verified packages only for the same commit and companion origin, or builds both packages with the pinned connectors. A separate signing job validates the key, creates both detached signatures and checks them. The publication job verifies the downloaded artifacts again with the public key and checks the tag commit before creating the release. Publish fixes under a new version.
+4. Complete [Windows signing and publisher verification](https://github.com/david0178418/D3/issues/4) before enabling automatic Windows installation. Sign and timestamp the Windows application and final portable launcher before generating detached signatures. Both launchers must have valid Authenticode signatures with the same publisher subject. Moving from an unsigned launcher to a signed launcher requires manual installation.
 
-1. Before enabling updates, embed the trusted Ed25519 public key in SPKI PEM format in the `ed25519` field of `packaging/update-public-key.json`. Distribute this first trusted build manually. Only a public key belongs in the repository.
-2. Complete [Windows signing and publisher verification](https://github.com/david0178418/D3/issues/4) before producing Windows updates. Sign and timestamp the Windows application and final portable launcher. The updater requires valid Authenticode signatures on the installed and candidate launchers with the same publisher subject. Moving from an unsigned launcher to a signed launcher requires manual installation.
-3. In a trusted release environment, produce a detached 64-byte Ed25519 signature for each final asset. Append `.sig` to the exact asset name and publish both sidecars alongside the binaries. The signed UTF-8 message has six fields joined by LF, with the last field empty so the message ends in one LF.
+## Detached signatures
+
+Each final asset has a 64-byte Ed25519 signature with `.sig` appended to its exact name. The signed UTF-8 message has six fields joined by LF, with the last field empty so the message ends in one LF.
 
 ```text
 D3

@@ -8,9 +8,10 @@ export const signIn = function (issuer: string, key: string) {
 		"Content-Type": "text/html; charset=utf-8",
 		"Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
 		"Content-Security-Policy": "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; " +
-			"script-src 'nonce-" + nonce + "' " + issuer + " https://challenges.cloudflare.com; " +
-			"connect-src 'self' " + issuer + " https://clerk-telemetry.com; img-src data: https:; " +
-			"frame-src https://challenges.cloudflare.com " + issuer + "; worker-src blob:; style-src 'unsafe-inline'; font-src data: https:",
+			"script-src 'nonce-" + nonce + "' " + issuer + " https://challenges.cloudflare.com https://*.protect.clerk.com; " +
+			"connect-src 'self' " + issuer + " https://*.protect.clerk.com:* https://clerk-telemetry.com https://*.clerk-telemetry.com; " +
+			"img-src data: https:; frame-src https://challenges.cloudflare.com https://*.protect.clerk.com " + issuer + "; " +
+			"worker-src 'self' blob:; style-src 'unsafe-inline'; font-src data: https:",
 	}
 	return new Response(`<!doctype html>
 <html lang="en"><head><title>Sign in to D3</title><meta charset="utf-8">
@@ -20,6 +21,7 @@ button{border:none;padding:.75rem;background:#105550;color:white;border-radius:.
 <script defer crossorigin="anonymous" src="${issuer}/npm/@clerk/ui@1/dist/ui.browser.js"></script>
 <script defer crossorigin="anonymous" data-clerk-publishable-key="${key}" src="${issuer}/npm/@clerk/clerk-js@6/dist/clerk.browser.js"></script>
 </head><body><h1>D3</h1><p id="message">Opening sign-in…</p><div id="account"></div>
+<p><a href="/">Back to D3</a></p>
 <script nonce="${nonce}">
 const message = document.getElementById("message")
 const container = document.getElementById("account")
@@ -27,14 +29,21 @@ const sessionKey = "d3-managed-browser-v3"
 const challenge = new URLSearchParams(location.hash.slice(1)).get("confirm")
 if (/^[0-9a-f]{64}$/.test(challenge)) {
 	sessionStorage.setItem("d3-confirm", challenge)
+	sessionStorage.setItem("d3-confirm-until", String(Date.now() + 300000))
 	history.replaceState(null, "", "/sign-in")
 }
+const forgetChallenge = function () {
+	sessionStorage.removeItem("d3-confirm")
+	sessionStorage.removeItem("d3-confirm-until")
+}
+if (!(Number(sessionStorage.getItem("d3-confirm-until")) > Date.now())) forgetChallenge()
 const pending = sessionStorage.getItem("d3-confirm")
 const fail = function (error) {
 	message.textContent = error.message || "Sign-in failed. Please try again."
 }
 const post = async function (body) {
 	const token = await Clerk.session.getToken()
+	if (!token) throw Error("Sign in to D3 again.")
 	const response = await fetch("/coord", { method: "POST", credentials: "omit", redirect: "error",
 		headers: {"Content-Type":"application/json", Authorization:"Bearer "+token}, body: JSON.stringify(body) })
 	const data = await response.json()
@@ -50,26 +59,29 @@ const button = function (label, action) {
 window.addEventListener("load", async () => {
 	await Clerk.load({ui:{ClerkUI:window.__internal_ClerkUICtor}})
 	if (location.hash === "#logout" || localStorage.getItem("d3-end-clerk-session")) {
-		sessionStorage.removeItem("d3-confirm")
+		forgetChallenge()
 		if (Clerk.isSignedIn) await Clerk.signOut()
 		localStorage.removeItem("d3-end-clerk-session")
 		return location.replace("/")
 	}
 	if (!Clerk.isSignedIn) {
-		message.textContent = "Sign in to use your managed desktops."
+		message.textContent = "Sign in or create an account to connect your devices."
 		const back = location.origin + "/sign-in"
-		Clerk.mountSignIn(container, {routing:"hash", forceRedirectUrl:back, signUpForceRedirectUrl:back})
+		Clerk.mountSignIn(container, {routing:"hash", withSignUp:true, forceRedirectUrl:back, signUpForceRedirectUrl:back})
 		return
 	}
 	const who = Clerk.user.primaryEmailAddress?.emailAddress || Clerk.user.fullName || "your D3 account"
 	if (pending) {
 		message.textContent = "Register a desktop for " + who + "? Only continue if you started this on your desktop and the code matches: " + pending.slice(0, 8)
 		button("Register desktop", async () => {
+			if (Number(sessionStorage.getItem("d3-confirm-until")) <= Date.now())
+				throw Error("Confirmation timed out. Start sign-in on your desktop again.")
 			await post({op:"confirm", challenge:pending})
-			sessionStorage.removeItem("d3-confirm")
+			forgetChallenge()
 			container.replaceChildren()
 			message.textContent = "Return to D3 on your desktop to check registration. You can close this tab."
 		})
+		button("Cancel", async () => { forgetChallenge(); location.replace("/") })
 	} else {
 		message.textContent = "Continue with " + who + "?"
 		button("Use this account", async () => {

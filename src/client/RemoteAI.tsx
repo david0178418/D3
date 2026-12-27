@@ -3,6 +3,7 @@ import { destination, isCloud } from "../providers"
 import { aiHosts, type AICatalog, type AIHost, type AITarget } from "../remote-ai-protocol"
 import type { Workspace } from "../shared"
 import { call } from "./api"
+import { managedBrowserId } from "./managed-session"
 import { PlanUsage } from "./ChatGPT"
 import { OfflineContext } from "./connection"
 
@@ -16,13 +17,18 @@ export type AIProvider = {
 const useHosts = function (w: Workspace) {
 	const offline = useContext(OfflineContext)
 	const supported = !w.features || w.features.includes("remote-ai")
+	const managed = !!w.companionOrigin || !!managedBrowserId()
 	const scope = JSON.stringify([w.workspaceId, w.desktopId, w.deviceId, supported])
 	const [list, setList] = useState<{ scope: string; hosts?: AIHost[] }>()
 	useEffect(() => {
 		if (offline || !w.desktopId || !supported) return
 		const controller = new AbortController()
-		let timer: number
+		let timer: number | undefined
+		let checking = false
 		const refresh = async function () {
+			if (checking || (managed && document.hidden)) return
+			clearTimeout(timer)
+			checking = true
 			const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8000)])
 			try {
 				const hosts = aiHosts.parse(await call("/ai/hosts", {}, signal))
@@ -30,14 +36,19 @@ const useHosts = function (w: Workspace) {
 			} catch {
 				if (!controller.signal.aborted) setList({ scope })
 			}
-			if (!controller.signal.aborted) timer = window.setTimeout(refresh, 15000)
+			checking = false
+			// Each remote catalog scan authorizes two requests per desktop.
+			// Stay current when the picker opens without polling hidden windows.
+			if (!controller.signal.aborted) timer = window.setTimeout(refresh, managed ? 120000 : 15000)
 		}
 		void refresh()
+		if (managed) document.addEventListener("visibilitychange", refresh)
 		return () => {
 			controller.abort()
 			clearTimeout(timer)
+			document.removeEventListener("visibilitychange", refresh)
 		}
-	}, [scope, offline, w.desktopId, supported])
+	}, [scope, offline, w.desktopId, supported, managed])
 	if (offline || list?.scope !== scope) return { hosts: [] }
 	return { hosts: list.hosts ?? [], error: !list.hosts }
 }

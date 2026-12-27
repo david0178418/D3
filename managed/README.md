@@ -1,6 +1,6 @@
 # D3 companion operations
 
-The desktop works without this service. Build without `D3_COMPANION_ORIGIN` for local use. These instructions cover the D3 operator's deployment. Each environment needs its own Worker name, Durable Object, HTTPS domain, tunnel DNS zone, Clerk instance and secrets.
+The desktop works without this service. Build without `D3_COMPANION_ORIGIN` for local use. Each environment has its own Worker, Durable Object, Pages project, HTTPS origin, Clerk instance and configuration. Tunnel DNS must be in a Cloudflare zone with wildcard TLS. The companion can use external DNS.
 
 ## Stage locally
 
@@ -18,7 +18,36 @@ wrangler dev --local --config managed/wrangler.jsonc --port 8787
 
 Open `http://localhost:8787/`, `/pair` and `/invite`. The development origin is exact. Change `COMPANION_ORIGIN` for another address. Check the root service worker controls the reloaded tab and opens the cached shell offline. Verify `/isolated.html` retains its sandbox CSP and `Connection-Allowlist`, and `/frame.html` has a sandbox without same-origin permission. Trigger the cleanup job locally at `/cdn-cgi/local/scheduled`. The checked-in configuration has zero capacity and no credentials. Use a separate HTTPS staging environment for provider tests.
 
-## Configure an authorized environment
+## Deploy D3 with external DNS
+
+The D3 companion uses a [Pages custom subdomain](https://developers.cloudflare.com/pages/configuration/custom-domains/) so the parent domain can stay at its registrar. A [service binding](https://developers.cloudflare.com/pages/functions/bindings/#service-bindings) forwards the original request to the private Worker. Only that Worker serves the application, sets isolation headers, accepts coordination requests and runs cleanup. The Worker rejects other origins, including Pages preview URLs.
+
+| Environment | Companion | Pages project | Worker |
+| --- | --- | --- | --- |
+| staging | `d3-staging.davidgranado.com` | `d3-davidgranado-staging` | `d3-companion-staging` |
+| production | `d3.davidgranado.com` | `d3-davidgranado` | `d3-companion-production` |
+
+1. In Clerk, use the D3 development instance for staging and its production instance for production. Enable email verification codes for both sign-up and sign-in. Configure each social provider only with credentials authorized for that environment. Set the application origin and `/sign-in` path. In production add the exact Clerk verification records at the DNS provider, wait for TLS, and [restrict allowed subdomains](https://clerk.com/docs/guides/dashboard/dns-domains/subdomain-allowlist) to the D3 site. Never add tunnel hosts to that list. The Worker verifies sessions against the public issuer keys. It does not need a Clerk secret key.
+2. Authenticate Wrangler with a deployment token scoped to the account's Workers Scripts and Pages. In the operator environment set `CLOUDFLARE_ACCOUNT_ID`, `CF_ZONE_ID`, `TUNNEL_ZONE`, `CAPACITY`, `MONTH_TO_DATE_USD` and the instance's `CLERK_PUBLISHABLE_KEY`. The tunnel zone and ID belong to the account that owns the tunnels. Use a separate runtime token with Cloudflare Tunnel Edit and DNS Edit on that zone. Keep both tokens out of the desktop, Pages and public configuration.
+3. On first deployment, prepare a private JSON file outside the checkout containing `CF_API_TOKEN` (runtime), a unique random `OPERATOR_TOKEN` and an authorized HTTPS `ALERT_URL`. Point `WORKER_SECRETS` at this file. Use separate files for staging and production. Wrangler binds these as encrypted secrets. Omit `--secrets-file` on subsequent deployments that retain the current secrets.
+4. Run the local checks above, then deploy staging first. Substitute the corresponding stage and project for production after verifying staging. Each deployment updates assets and the coordination API together. Pages only needs redeployment when its forwarding code or binding changes.
+
+```sh
+stage=staging
+project=d3-davidgranado-staging
+bun managed/configure.ts "$stage"
+wrangler deploy --config "managed/$stage.local.jsonc" --dry-run --outdir build/companion-worker
+wrangler deploy --config "managed/$stage.local.jsonc" --secrets-file "$WORKER_SECRETS"
+wrangler pages project create "$project" --production-branch master  # first deployment only
+(cd "build/pages/$stage" && wrangler pages deploy --project-name "$project" --branch master)
+```
+
+5. Attach the matching custom domain in Pages first. At the registrar add the matching `d3-staging` or `d3` CNAME to the actual Pages project hostname. Do not change the apex, mail records or nameservers. Wait for an active domain and valid TLS before testing. Keep the direct Worker route and development subdomain disabled.
+6. Verify the hosted shell, service worker, registration and an actual remote desktop before tagging. `D3_COMPANION_ORIGIN=https://d3.davidgranado.com node --experimental-strip-types packaging/check-companion.ts` checks that production serves the application and a production Clerk key and can look up an invitation. This probe alone cannot demonstrate a working login or tunnel.
+
+Check [Worker limits](https://developers.cloudflare.com/workers/platform/limits/) and [Durable Object quotas](https://developers.cloudflare.com/durable-objects/platform/pricing/) across the entire account. Start with a small allocation. An online desktop checks in about every 45 seconds. Background replication on a managed desktop runs every 30 seconds. A signed-in browser polls about every five seconds when visible and every 30 seconds while hidden. Managed provider lists refresh when opened or brought to the foreground and every two minutes while visible. Each managed workspace request still requires authorization. Daily request and row quotas may limit availability well before the tunnel count does.
+
+## Configure a Worker directly on a Cloudflare zone
 
 1. Copy `managed/wrangler.jsonc` to `managed/stage.local.jsonc`. Set a unique Worker name. Add a custom domain entry such as `"routes": [{"pattern":"companion.example.org","custom_domain":true}]`, using the D3-controlled domain assigned to this environment. Set `COMPANION_ORIGIN` to the matching HTTPS origin without trailing slash. Keep [Worker-first routing](https://developers.cloudflare.com/workers/static-assets/binding/) and exact HTML file handling. Deploy the full static shell from `dist/companion`. Keep public URLs, Clerk configuration and tunnel domains separate. Exclude tunnel hosts from Worker routes, HTML rewrites, additional scripts and caching.
 2. In the environment's Clerk application, enable Google, Microsoft, Apple and email verification codes for sign-in and sign-up. Configure provider callbacks, allowed origins and redirects for this deployment, including `/sign-in`. Set `CLERK_ISSUER` to its exact HTTPS Frontend API origin and `CLERK_PUBLISHABLE_KEY` to its public key. The dedicated sign-in page uses [Clerk's JavaScript SDK and UI](https://clerk.com/docs/js-frontend/getting-started/quickstart). The Worker [verifies signatures and token claims](https://clerk.com/docs/guides/sessions/manual-jwt-verification) against this issuer and origin. Provider accounts for AI are separate.

@@ -9,7 +9,16 @@ import { GuestSwitcher } from "./GuestWorkspace"
 import { ManagedSignIn } from "./Managed"
 import { managedAccount } from "./managed-session"
 
-export const Welcome = function () {
+export const DesktopSetup = function () {
+	return <section className="card stack">
+		<h2>Set up a desktop</h2>
+		<p>Run the Windows portable app or make the Linux AppImage executable and open it.</p>
+		{hosted && <p>In Settings → Managed access, register the desktop with the same D3 account you use here. Confirm the matching code in your browser and keep D3 running.</p>}
+		<a href="https://github.com/david0178418/D3/releases" className="button"><Laptop /> Desktop downloads</a>
+	</section>
+}
+
+export const Welcome = function ({ status }: { status?: string }) {
 	const [link, setLink] = useState("")
 	const [fallback, setFallback] = useState("")
 	const [error, setError] = useState("")
@@ -46,9 +55,10 @@ export const Welcome = function () {
 		<div className="brand"><img src="/icon-192.png" /><b>Companion</b></div>
 		<h1>Open your workspace</h1>
 		<p>Your desktop keeps your work and runs your AI models. This browser connects to it and saves selected items for offline use.</p>
-		{ownerKey() && <p className="danger">Access unavailable. Check device approval on your desktop or renew sign-in.</p>}
+		{ownerKey() && <p className="danger">{status || "Access unavailable. Check device approval on your desktop or renew sign-in."}</p>}
 		<GuestSwitcher />
 		<ManagedSignIn />
+		<DesktopSetup />
 		<section className="card stack">
 			<h2>Pair without an account</h2>
 			<p>On your desktop, open Settings → Owner devices. Create a five-minute invitation and open it here or paste the link.</p>
@@ -59,11 +69,6 @@ export const Welcome = function () {
 				<p>Use your desktop’s private HTTPS address on the same network. Allow local network access if asked. Direct pairing uses separate browser storage.</p>
 				<a href={fallback}>Open the desktop’s pairing page</a>
 			</>}
-		</section>
-		<section className="card stack">
-			<h2>Set up a desktop</h2>
-			<p>When a build is available, run the Windows portable app or make the Linux AppImage executable and open it. Keep D3 running while connecting.</p>
-			<a href="https://github.com/david0178418/D3/releases" className="button"><Laptop /> Check desktop downloads</a>
 		</section>
 	</div>
 }

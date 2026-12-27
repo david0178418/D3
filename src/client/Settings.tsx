@@ -59,7 +59,7 @@ export const Settings = function ({
 		<div className="stack">
 			<h1>Settings</h1>
 			{(!w.features || w.features.includes("workspaces")) && <WorkspaceSettings w={w} reload={reload} />}
-			{w.desktop ? <ManagedSettings /> : <InstallHelp settings />}
+			{w.desktop ? <ManagedSettings companionOrigin={w.companionOrigin} /> : <InstallHelp settings />}
 			<GuestInvitations w={w} />
 			{w.desktop && (!w.features || w.features.includes("replication")) && <><LocalLinks /><Peers reload={reload} /></>}
 			{!children && <small>{shell}</small>}

@@ -11,7 +11,7 @@ afterEach(() => {
 	for (const db of dbs.splice(0)) db.close()
 })
 const device = () => ({ id: crypto.randomUUID(), name: "D3 test", proof: randomBytes(32).toString("hex") })
-const service = function (max = 3) {
+const service = function (max = 3, beforeAllocate?: (id: string) => void) {
 	const db = new Database(":memory:")
 	dbs.push(db)
 	const sql = {
@@ -30,7 +30,10 @@ const service = function (max = 3) {
 		async clerk(bearer) { return bearer },
 		async alert(event) { alerts.push(event) },
 		provider: {
-			async allocate(id) { return { endpoint: "https://" + id + ".example.invalid", token: "connector" } },
+			async allocate(id) {
+				beforeAllocate?.(id)
+				return { endpoint: "https://" + id + ".example.invalid", token: "connector" }
+			},
 			async remove(id) { removed.push(id); await hold },
 		},
 	})
@@ -108,6 +111,35 @@ test("approval, scoped owner authentication and account boundaries survive devic
 	const signedIn = await desktop(machine, "owner", false)
 	expect(await discover(signedIn)).toEqual([])
 	expect(await registry.handle({ op: "lookup", invite }, "")).toEqual([])
+})
+
+test("a changed desktop inventory drops withdrawn grants without removing another replica's routes", async () => {
+	const { desktop, browser, connect, beat, registry, invite, workspace } = service()
+	const host = await desktop()
+	const guest = await browser("recipient")
+	const primary = await connect(host, guest.account)
+	const backup = await connect(await desktop())
+	const grants = () => registry.handle({ op: "grants" }, guest.credential)
+	expect(await grants()).toEqual([{ invite, workspace }])
+	await beat(host, primary.id)
+	expect(await grants()).toEqual([])
+	await registry.handle({ op: "heartbeat", port: 4783, connected: primary.id, inventory: [] }, host.credential)
+	expect(await registry.handle({ op: "lookup", invite }, "")).toEqual([backup.endpoint])
+})
+
+test("a provider failure backs off, holds the last slot and retries the same tunnel", async () => {
+	const attempts: string[] = []
+	const { desktop, beat, advance } = service(1, function (id) {
+		attempts.push(id)
+		if (attempts.length === 1) throw Error("Provider unavailable")
+	})
+	const host = await desktop()
+	await expect(beat(host)).rejects.toThrow("Provider unavailable")
+	advance(45000)
+	expect((await beat(host)).status).toBe("provisioning")
+	expect((await beat(await desktop())).status).toBe("waiting")
+	advance(90000)
+	expect(await beat(host)).toMatchObject({ status: "allocated", id: attempts[0], token: "connector" })
 })
 
 test("a returning desktop keeps its route until cleanup wins, then uses a new endpoint with the original invitation", async () => {

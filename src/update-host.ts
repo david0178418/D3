@@ -105,7 +105,7 @@ export const desktopSettings = function (context: Context, stop: () => void) {
 		const signal = AbortSignal.any([checking.signal, AbortSignal.timeout(10 * minute)])
 		status = "Checking for updates…"
 		try {
-			const update = await findUpdate(signal)
+			const update = await findUpdate(signal, launcher)
 			if (!update) {
 				status = "D3 is up to date."
 				return

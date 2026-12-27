@@ -13,13 +13,14 @@ if (process.env.GITHUB_REF_TYPE === "tag") {
 	}
 }
 
-if (process.argv.includes("--validate-tag")) process.exit(0)
-
 // Only the public HTTPS origin may be baked into a managed desktop build.
 // Keep both local development and unconfigured packages account-free.
 const managedOrigin = process.env.D3_COMPANION_ORIGIN ?? ""
 if (managedOrigin && (!managedOrigin.startsWith("https://") || URL.parse(managedOrigin)?.origin !== managedOrigin))
 	throw Error("D3_COMPANION_ORIGIN must be an HTTPS origin without a trailing slash.")
+const releaseDesktop = process.env.GITHUB_REF_TYPE === "tag" && (process.argv.includes("--validate-tag") || process.argv.includes("--desktop"))
+if (releaseDesktop && !managedOrigin) throw Error("A release requires D3_COMPANION_ORIGIN.")
+if (process.argv.includes("--validate-tag")) process.exit(0)
 
 const assets = ["index.html", "manifest.webmanifest", "icon-192.png", "icon-512.png"]
 const stylesAndFrame = ["main.css", "frame.css", "frame.html"]
@@ -117,6 +118,7 @@ if (process.argv.includes("--desktop") || process.argv.includes("--start")) {
 			break
 		}
 		const connector = process.env[windows ? "D3_CLOUDFLARED_WINDOWS" : "D3_CLOUDFLARED_LINUX"]
+		if (releaseDesktop && !connector) throw Error("A release requires the verified cloudflared connector.")
 		const config = {
 			appId: "com.deegeegames.d3",
 			productName: "D3",
