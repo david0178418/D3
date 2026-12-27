@@ -145,6 +145,6 @@ export const useModelPause = function () {
 	const pendingEdits = useContext(PendingContext)
 	const uncertain = useSubmission()
 	if (offline) return "Model requests need a connected desktop. Your draft won’t send automatically."
-	if (pendingEdits) return "Finish syncing edits before reviewing model requests against desktop data."
+	if (pendingEdits) return "Finish syncing edits before sending model requests with desktop data."
 	if (uncertain) return "Check the previous request before sending again."
 }

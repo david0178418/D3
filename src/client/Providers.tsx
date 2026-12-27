@@ -194,7 +194,6 @@ export const ConnectAI = function ({ w, reload, available, choice, choose, usePr
 					)}
 				</div>
 			)}
-			{!choice && <small>You’ll review your request before sending it.</small>}
 		</section>
 	)
 }

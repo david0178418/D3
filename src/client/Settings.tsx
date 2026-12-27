@@ -267,8 +267,7 @@ export const Settings = function ({
 				<p>{w.sandbox}</p>
 				<h3>Remembered requests</h3>
 				<p className="muted">
-					Remembered Ollama approvals cover one conversation and model. They include the request and selected content.
-					Recent messages can include guest replies. Image pixels and side chats stay out.
+					Older clients can use saved Ollama approvals. Sending a message here doesn’t require a saved approval.
 				</p>
 				{w.items.map(
 					(i) =>
@@ -280,7 +279,7 @@ export const Settings = function ({
 									<small style={{ display: "block" }}>
 										{i.grantIncludesHistory
 											? "Includes recent messages"
-											: "Requires approval for conversation history"}
+											: "Excludes conversation history"}
 									</small>
 								</div>
 								<button onClick={() => send({ op: "forget", id: i.id })}>Revoke</button>

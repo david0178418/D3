@@ -31,7 +31,7 @@ const Privacy = function () {
 			</small>
 			<small>
 				<b>Privacy.</b> D3 sends OpenAI a desktop identifier to connect your account and check models.
-				When you approve a request, OpenAI receives your prompt and the reviewed context, which may
+				When you send a request, OpenAI receives your prompt and the included context, which may
 				include guest messages. Only send information you have permission to share. Never send personal
 				information about children under 13 or the applicable age of digital consent.
 			</small>
