@@ -1,10 +1,11 @@
 import { useState } from "react"
 import {
-	Archive, ChevronDown, ChevronRight, CircleCheck, Clock3, Home, Layers3, Library, MessageSquare, Pin, Settings,
+	Archive, ChevronDown, ChevronRight, CircleCheck, Clock3, Home, Layers3, Library, MessageSquare, Pin, PinOff, Settings,
 } from "lucide-react"
 import { section } from "../lifecycle"
-import type { Item, Workspace } from "../shared"
-import { workspaceKey } from "./api"
+import { runningTurn, type Item } from "../shared"
+import { Snooze } from "./Snooze"
+import { type Panel, workspaceKey } from "./api"
 
 const primary = [
 	{ name: "Home", icon: Home },
@@ -17,8 +18,9 @@ const library = [
 	{ name: "Archive", icon: Archive },
 ]
 
-type Props = {
-	w: Workspace
+type Props = Panel & {
+	busy: boolean
+	offline: boolean
 	selected: string
 	item?: Item
 	tab: string
@@ -26,13 +28,14 @@ type Props = {
 	open: (id: string, page?: string) => void
 }
 
-export const Navigation = function ({ w, selected, item, tab, now, open }: Props) {
+export const Navigation = function ({ w, send, busy, offline, selected, item, tab, now, open }: Props) {
 	const key = workspaceKey("expand-library")
 	const [expanded, setExpanded] = useState(() => localStorage.getItem(key) === "yes")
 	// Reveal a deep link without changing the user's preference. They can
 	// still close the section while viewing it.
 	const [closedOn, setClosedOn] = useState("")
-	const entries = w.index ?? w.items
+	const local = new Map(w.items.map(i => [i.id, i]))
+	const entries = w.index ? [...w.items, ...w.index.filter(i => !local.has(i.id))] : w.items
 	const current = item ?? entries.find((row) => row.id === selected)
 	const where = current && section(current.life, now)
 	const destination = !current ? tab : where === "active" ? current.kind === "task" ? "Conversations" : "Resources" : where
@@ -46,7 +49,16 @@ export const Navigation = function ({ w, selected, item, tab, now, open }: Props
 		setExpanded(!show)
 		localStorage.setItem(key, show ? "no" : "yes")
 	}
-	const pins = entries.filter((i) => i.kind === "task" && i.life.pinned && section(i.life, now) === "active")
+	const [snoozing, setSnoozing] = useState("")
+	const conversations = entries
+		.filter(i => i.kind === "task" && section(i.life, now) === "active")
+		.sort((a, b) => Number(b.life.pinned) - Number(a.life.pinned) || b.updated - a.updated)
+	const change = async function (id: string, action: "pin" | "snooze" | "settle", until?: number) {
+		if (!await send({ op: "life", id, action, until })) return
+		if (action === "snooze") setSnoozing("")
+		if (action !== "pin" && selected === id) open("")
+	}
+	const immediate = w.policy.archiveDays === 0
 	const settled = active === "settled" || w.policy.archiveDays > 0 || entries.some(i =>
 		i.kind === "task" && section(i.life, now) === "settled")
 	const link = function ({ name, icon: Icon }: typeof primary[number]) {
@@ -58,23 +70,49 @@ export const Navigation = function ({ w, selected, item, tab, now, open }: Props
 	}
 	return (
 		<>
-			<nav>{primary.map(link)}</nav>
+			<nav>
+				{primary.map(link)}
+				{conversations.length > 0 && (
+					<div className="conversation-list">
+						{conversations.map(entry => {
+							const { id, title, life } = entry
+							const task = local.get(id)
+							const working = task?.kind === "task"
+								? task.status === "working" || task.sideChats?.some(runningTurn)
+								: "retention" in entry && entry.retention?.running
+							const disabled = busy || (offline && !task)
+							return (
+								<div key={id} className={"conversation-row" + (selected === id ? " current" : "")}>
+									<button className="conversation-title" title={title} onClick={() => open(id)}>
+										{life.pinned && <Pin fill="currentColor" />}
+										<span>{title}</span>
+										{working && <i className="spin" title="Working" />}
+									</button>
+									<div className="conversation-actions">
+										<button title={life.pinned ? "Unpin" : "Pin"} disabled={disabled} onClick={() => change(id, "pin")}>
+											{life.pinned ? <PinOff /> : <Pin />}
+										</button>
+										<button title="Snooze" disabled={disabled} onClick={() => setSnoozing(id)}><Clock3 /></button>
+										<button title={immediate ? "Archive" : "Finish conversation"} disabled={disabled || working}
+											onClick={() => change(id, "settle")}>
+											{immediate ? <Archive /> : <CircleCheck />}
+										</button>
+									</div>
+								</div>
+							)
+						})}
+					</div>
+				)}
+			</nav>
+			{conversations.some(i => i.id === snoozing) && (
+				<Snooze presets={w.presets} close={() => setSnoozing("")} confirm={until => change(snoozing, "snooze", until)} />
+			)}
 			<nav className="library">
 				<button className={inLibrary && !show ? "active" : ""} onClick={toggle}>
 					<Library /><span className="grow">Library</span>{show ? <ChevronDown /> : <ChevronRight />}
 				</button>
 				{show && library.filter(({ name }) => name !== "Settled" || settled).map(link)}
 			</nav>
-			{pins.length > 0 && (
-				<nav>
-					<small className="eyebrow">Pinned</small>
-					{pins.map((i) => (
-						<button key={i.id} onClick={() => open(i.id)}>
-							<Pin /><span>{i.title}</span>
-						</button>
-					))}
-				</nav>
-			)}
 			<nav className="settings-link">{link({ name: "Settings", icon: Settings })}</nav>
 		</>
 	)

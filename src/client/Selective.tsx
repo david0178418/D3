@@ -70,6 +70,7 @@ export const SelectiveRows = function ({
 									{offline ? "Reconnect to open" : "On desktop"} · {date(item.updated)}
 								</small>
 							</span>
+							{item.retention?.running && <i className="spin" title="Working" />}
 							<ChevronRight />
 						</button>
 					</div>
