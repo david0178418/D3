@@ -1,6 +1,7 @@
 import { z } from "zod"
+import type { AITarget } from "../remote-ai-protocol"
 import { submissionStatusSchema, type Workspace } from "../shared"
-import { AuthError, call, RequestDenied } from "./api"
+import { AuthError, call, Incompatible, RequestDenied, workspaceKey } from "./api"
 import { createContext, useContext, useSyncExternalStore } from "react"
 
 export const OfflineContext = createContext(false)
@@ -46,17 +47,18 @@ export const useShellStatus = function () {
 
 // A per-request marker is written before dispatch. It contains only random IDs,
 // never a prompt, action or credential. Reloads may check status but cannot send.
-type Pending = { key: string; id: string; status?: z.infer<typeof submissionStatusSchema> }
+type Pending = { key: string; id: string; desktopId: string; status?: z.infer<typeof submissionStatusSchema> }
 let pending: Pending | undefined
 const prefix = function (w: Workspace) {
-	return "d3-submission/" + w.workspaceId + "/" + w.deviceId + "/"
+	return "d3-submission/" + workspaceKey(w.workspaceId + "/" + w.deviceId + "/")
 }
 const findMarker = function (w: Workspace) {
 	const start = prefix(w)
 	for (const key of Object.keys(localStorage)) {
 		if (!key.startsWith(start)) continue
 		const id = z.uuid().safeParse(key.slice(start.length))
-		if (id.success) return { key, id: id.data }
+		const host = z.uuid().safeParse(localStorage.getItem(key))
+		if (id.success && host.success) return { key, id: id.data, desktopId: host.data }
 	}
 }
 export const clearSubmission = function () {
@@ -79,7 +81,8 @@ export const readStatus = async function (w: Workspace, marker: Pending) {
 		if (pending !== marker || !marker.key.startsWith(prefix(w))) return
 		if (!localStorage.getItem(marker.key)) return checkSubmission(w)
 		const status = submissionStatusSchema.parse(
-			await call("/model-status", {
+			await call("/ai/status", {
+				desktopId: marker.desktopId,
 				workspaceId: w.workspaceId,
 				deviceId: w.deviceId,
 				id: marker.id,
@@ -98,22 +101,26 @@ export const submitModel = async function (
 	path: "/action" | "/discover" | "/record-prompt",
 	body: unknown,
 	signal?: AbortSignal,
+	target?: AITarget,
 ) {
-	if (!w.trackedPrompts || !w.workspaceId || !w.deviceId) return call(path, body, signal)
+	if (w.features && !w.features.includes("remote-ai"))
+		throw new RequestDenied("Update the connected desktop to use host selection.")
+	if (!w.trackedPrompts || !w.workspaceId || !w.deviceId || !target)
+		throw new RequestDenied("Reconnect and select a desktop and provider before sending.")
 	const id = crypto.randomUUID()
 	const key = prefix(w) + id
 	const send = async function () {
-		localStorage.setItem(key, "1")
+		localStorage.setItem(key, target.desktopId)
 		try {
 			const response = await call(
-				"/model",
-				{ workspaceId: w.workspaceId, deviceId: w.deviceId, id, path, body },
+				"/ai/model",
+				{ workspaceId: w.workspaceId, deviceId: w.deviceId, id, path, body, target, revision: w.revision },
 				signal,
 			)
 			localStorage.removeItem(key)
 			return response
 		} catch (error) {
-			if (error instanceof RequestDenied || error instanceof AuthError) localStorage.removeItem(key)
+			if (error instanceof RequestDenied || error instanceof AuthError || error instanceof Incompatible) localStorage.removeItem(key)
 			throw error
 		} finally {
 			checkSubmission(w)

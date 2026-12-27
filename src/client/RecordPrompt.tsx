@@ -4,16 +4,14 @@ import { createPortal } from "react-dom"
 import { Bot, ShieldCheck } from "lucide-react"
 import { z } from "zod"
 import { canEdit, resourceSource } from "../bindings"
-import { destination } from "../providers"
 import { promptRequest, promptResult, recordInput, type Selection } from "../record-selection"
 import { latest, type Application, type Resource, type Workspace } from "../shared"
 import { call, RequestDenied } from "./api"
-import { PlanUsage } from "./ChatGPT"
 import { Modal } from "./Compose"
-import { ModelOptions, selectedModel } from "./Providers"
+import { ProviderDetails, useAI, type AIProvider } from "./RemoteAI"
 
 type Props = { item: Application | Resource; w: Workspace; reload: () => Promise<void> }
-type Review = { request: z.infer<typeof promptRequest>; input: ReturnType<typeof recordInput> }
+type Review = { provider: AIProvider; request: z.infer<typeof promptRequest>; input: ReturnType<typeof recordInput> }
 
 const Changes = function ({ selection, input }: { selection: Selection; input: Review["input"] }) {
 	return (
@@ -66,7 +64,7 @@ const Changes = function ({ selection, input }: { selection: Selection; input: R
 const PromptDialog = function ({ item, w, reload, close }: Props & { close: () => void }) {
 	const pause = useModelPause()
 	const [prompt, setPrompt] = useState("")
-	const [choice, setChoice] = useState("")
+	const { picker, model, provider } = useAI(w)
 	const [edit, setEdit] = useState(false)
 	const [review, setReview] = useState<Review>()
 	const [answer, setAnswer] = useState<z.infer<typeof promptResult>>()
@@ -77,9 +75,12 @@ const PromptDialog = function ({ item, w, reload, close }: Props & { close: () =
 	useEffect(() => () => running.current?.abort(), [])
 	const source = resourceSource(w.items, item.id)
 	const writable = canEdit(source)
-	const model = selectedModel(w.models, choice)
-	const stale =
-		review && (review.request.revision !== w.revision || review.request.providerSession !== w.providerSession)
+	const stale = review && (
+		review.request.revision !== w.revision ||
+		review.request.providerSession !== provider?.target.providerSession ||
+		review.provider.target.desktopId !== provider?.target.desktopId ||
+		review.request.model !== model
+	)
 	const selection = answer?.selection
 	const reset = function () {
 		setReview(undefined)
@@ -88,16 +89,17 @@ const PromptDialog = function ({ item, w, reload, close }: Props & { close: () =
 		setSaved(false)
 	}
 	const prepare = function () {
-		if (!model || !prompt.trim() || (edit && !writable)) return
+		if (!provider || !prompt.trim() || (edit && !writable)) return
 		setError("")
 		setReview({
+			provider,
 			request: {
 				id: item.id,
 				prompt: prompt.trim(),
 				model,
 				mode: edit ? "edit" : "query",
 				revision: w.revision,
-				providerSession: w.providerSession,
+				providerSession: provider.target.providerSession,
 			},
 			input: recordInput(source, prompt.trim()),
 		})
@@ -114,6 +116,7 @@ const PromptDialog = function ({ item, w, reload, close }: Props & { close: () =
 				"/record-prompt",
 				review.request,
 				AbortSignal.any([controller.signal, AbortSignal.timeout(610_000)]),
+				review.provider.target,
 			)
 			if (!controller.signal.aborted) setAnswer(promptResult.parse(result))
 		} catch (e) {
@@ -129,11 +132,11 @@ const PromptDialog = function ({ item, w, reload, close }: Props & { close: () =
 		}
 	}
 	const apply = async function () {
-		if (!selection || busy || !writable || saved) return
+		if (!review || !selection || busy || !writable || saved) return
 		setError("")
 		setBusy(true)
 		try {
-			await call("/record-apply", selection)
+			await call("/ai/apply", { desktopId: review.provider.target.desktopId, selection })
 			setSaved(true)
 		} catch (e) {
 			setError(
@@ -175,12 +178,10 @@ const PromptDialog = function ({ item, w, reload, close }: Props & { close: () =
 							edit ? "What should change in these records?" : "Ask about all records, including hidden items…"
 						}
 					/>
-					{pause ? null : w.models.length ? (
+					{!pause && (
 						<div className="row controls">
 							<Bot />
-							<select className="grow" value={model} onChange={(event) => setChoice(event.target.value)}>
-								<ModelOptions models={w.models} />
-							</select>
+							{picker}
 							<button
 								className="primary"
 								disabled={!model || !prompt.trim() || (edit && !writable)}
@@ -189,9 +190,8 @@ const PromptDialog = function ({ item, w, reload, close }: Props & { close: () =
 								<ShieldCheck /> Review
 							</button>
 						</div>
-					) : (
-						<small>Connect a model in Settings → Providers. Manual edits don’t need a model.</small>
 					)}
+					{!provider && <small>Manual edits don’t need a model.</small>}
 				</>
 			) : answer ? (
 				<>
@@ -199,7 +199,7 @@ const PromptDialog = function ({ item, w, reload, close }: Props & { close: () =
 					{selection ? (
 						<>
 							<b>
-								{saved ? "Saved on this desktop" : "Proposed changes"} · {selection.edits.length}
+								{saved ? "Saved on the selected desktop" : "Proposed changes"} · {selection.edits.length}
 							</b>
 							<Changes selection={selection} input={review.input} />
 							{!saved && !writable && <p className="danger">This resource is now read-only.</p>}
@@ -236,9 +236,9 @@ const PromptDialog = function ({ item, w, reload, close }: Props & { close: () =
 				<>
 					<p>
 						Send this request and all {review.input.records.length} current records, including hidden items,
-						to <b>{destination(review.request.model)}</b>.
+						to <b>{review.provider.description}</b>.
 					</p>
-					<PlanUsage w={w} model={review.request.model} />
+					<ProviderDetails provider={review.provider} />
 					<div className="quote">{review.request.prompt}</div>
 					<details>
 						<summary>Review fields and records</summary>

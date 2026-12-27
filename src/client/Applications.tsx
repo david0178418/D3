@@ -91,13 +91,14 @@ export const SaveActions = function ({ view, w, send }: Panel & { view: Applicat
 }
 
 type ViewChoice = Panel & {
+	reload: () => Promise<void>
 	root: Application | Resource
 	busy: boolean
 	selected?: Application
 	select: (id: string) => void
 }
 
-export const ViewPicker = function ({ root, w, send, busy, selected, select }: ViewChoice) {
+export const ViewPicker = function ({ root, w, send, busy, selected, select, reload }: ViewChoice) {
 	const [creating, setCreating] = useState(false)
 	const [deleting, setDeleting] = useState<string>()
 	const [replacement, setReplacement] = useState("")
@@ -166,8 +167,8 @@ export const ViewPicker = function ({ root, w, send, busy, selected, select }: V
 								</select>
 							</label>
 							<p className="danger">
-								Existing invitations to this resource and its default view will end. Review the replacement
-								before sharing it with a new invitation.
+								Reusable links and invitations to this view will end. Guests with resource or workspace
+								access can open the replacement when they have access to its inputs.
 							</p>
 						</>
 					)}
@@ -197,7 +198,7 @@ export const ViewPicker = function ({ root, w, send, busy, selected, select }: V
 						Add a layout to this resource. Choose any extra inputs separately. This view stays in your
 						workspace.
 					</small>
-					<Compose w={w} send={send} busy={busy} personalFor={root.id} />
+					<Compose w={w} send={send} busy={busy} personalFor={root.id} reload={reload} />
 				</div>
 			)}
 		</>
@@ -276,10 +277,12 @@ export const ApplicationViewer = function ({
 									<Copy /> {isLocal(w) ? "Reconnect to make a copy" : "Make a copy"}
 								</button>
 							)}
-							<button onClick={onShare}>
-								<Share2 /> Share application
-							</button>
 						</>
+					)}
+					{!app.temporary && !(root?.kind === "application" && root.received) && (
+						<button onClick={onShare}>
+							<Share2 /> Share view
+						</button>
 					)}
 					{inline &&
 						(root?.kind === "application" || root?.kind === "resource") &&

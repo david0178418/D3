@@ -129,7 +129,10 @@ try {
 		const page = await context.newPage()
 		page.on("pageerror", (error) => errors.push(error.message))
 		await page.addInitScript(function (item) {
-			if (window === parent) sessionStorage.setItem("item", item)
+			if (window === parent) {
+				localStorage.setItem("d3-phase", "3")
+				sessionStorage.setItem("item", item)
+			}
 		}, id)
 		if (isolationUnavailable)
 			await page.addInitScript(function () {
@@ -167,6 +170,13 @@ try {
 	let page = await openItem(root.id, true)
 	await expectRows(page, "Milk", 1)
 	await page.evaluate(() => navigator.serviceWorker.ready.then(() => true))
+	await page.close()
+	// The received application is independent of Shopping. Explicitly
+	// save it before the first offline visit and retain its edit path.
+	page = await openItem(open)
+	await expectRows(page, "Milk")
+	await page.getByText("Pin for offline use", { exact: true }).click()
+	await page.getByText("Remove offline pin", { exact: true }).waitFor()
 	await page.close()
 	await context.setOffline(true)
 	page = await openItem(root.id)

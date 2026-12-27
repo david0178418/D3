@@ -51,7 +51,7 @@ self.addEventListener("fetch", event => {
 	if (request.method !== "GET") return
 	const url = new URL(request.url)
 	if (url.origin !== self.location.origin || url.search) return
-	const path = url.pathname === "/" ? "/index.html" : url.pathname
+	const path = ["/", "/pair", "/invite"].includes(url.pathname) ? "/index.html" : url.pathname
 	if (path === "/offline-isolated.html" || path === "/offline-frame.html") {
 		event.respondWith(offlineFrame(path === "/offline-isolated.html"))
 		return

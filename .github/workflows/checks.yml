@@ -79,6 +79,7 @@ jobs:
       - if: matrix.platform == 'linux'
         run: |
           bun run check
+          bunx tsc --noEmit --project managed/tsconfig.json
           bun test
       - run: bun run desktop ${{ matrix.args }}
       - name: Check extracted Linux package

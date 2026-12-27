@@ -3,22 +3,7 @@ import { ChatGPT } from "./ChatGPT"
 import { useEffect, useRef, useState } from "react"
 import { clouds, destination, isCloud, type Cloud } from "../providers"
 import { call, type Panel } from "./api"
-
-export const selectedModel = function (models: string[], choice?: string) {
-	if (choice) return models.includes(choice) ? choice : ""
-	return models.find((model) => !isCloud(model)) ?? ""
-}
-
-export const ModelOptions = function ({ models }: { models: string[] }) {
-	return (
-		<>
-			<option value="" disabled>Choose provider</option>
-			{models.map((name) => (
-				<option key={name} value={name}>{isCloud(name) ? destination(name) : "Ollama · " + name}</option>
-			))}
-		</>
-	)
-}
+import { RemoteHosts } from "./RemoteAI"
 
 const setup = {
 	Codex: {
@@ -134,8 +119,9 @@ export const Providers = function ({ w, reload }: Setup) {
 	return (
 		<section className="card stack">
 			<h2>Providers</h2>
+			<RemoteHosts w={w} />
 			<div>
-				<b>Ollama · Local</b>
+				<b>Ollama · {w.desktop ? "This desktop" : "Connected desktop"} · {w.desktopId?.slice(0, 8)}</b>
 				<p>{local.join(", ") || "Start Ollama with a local model on your desktop."}</p>
 			</div>
 			{clouds.map((provider) => provider === "ChatGPT"

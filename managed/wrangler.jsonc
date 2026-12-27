@@ -1,0 +1,29 @@
+{
+	"name": "d3-companion-staging",
+	"main": "./worker.ts",
+	"compatibility_date": "2026-10-01",
+	"workers_dev": false,
+	"preview_urls": false,
+	"observability": { "enabled": false },
+	"assets": {
+		"directory": "../dist/companion",
+		"binding": "ASSETS",
+		"run_worker_first": true,
+		"html_handling": "none"
+	},
+	"durable_objects": {
+		"bindings": [{ "name": "COORDINATION", "class_name": "Coordination" }]
+	},
+	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["Coordination"] }],
+	"triggers": { "crons": ["* * * * *"] },
+	"vars": {
+		"COMPANION_ORIGIN": "http://localhost:8787",
+		"CLERK_ISSUER": "https://clerk.example.invalid",
+		"CLERK_PUBLISHABLE_KEY": "",
+		"TUNNEL_ZONE": "example.invalid",
+		"CF_ACCOUNT_ID": "",
+		"CF_ZONE_ID": "",
+		"CAPACITY": "0",
+		"MONTH_TO_DATE_USD": "0"
+	}
+}

@@ -1,3 +1,5 @@
+import { GuestInvitations } from "./GuestInvitations"
+import { isDefault } from "../resource-views"
 import { SourceInvitation } from "./SourceInvitation"
 import type { ViewRef } from "../resource-views"
 import type { Invitation as Grant } from "./subscriptions"
@@ -184,7 +186,24 @@ const ResourceReview = function ({
 	)
 }
 
-export const Sharing = function ({ workspace, item, send, direct }: SharingProps) {
+export const Sharing = function (props: SharingProps) {
+	const { workspace, item, direct } = props
+	const [legacy, setLegacy] = useState(false)
+	if (item.kind === "task" || !workspace.workspaceId) return <ReusableLink {...props} />
+	const hasLegacy = direct || item.kind === "resource" || isDefault(workspace.items, item)
+	return <div className="stack">
+		{hasLegacy && <div className="row controls">
+			<button className={legacy ? "" : "primary"} onClick={() => setLegacy(false)}>Single recipient</button>
+			<button className={legacy ? "primary" : ""} onClick={() => setLegacy(true)}>
+				{direct ? "Reusable link for D3 import" : "Other reusable links"}
+			</button>
+		</div>}
+		{legacy ? <ReusableLink {...props} /> :
+			<GuestInvitations w={workspace} subject={{ scope: direct ? "resource" : "view", id: item.id }} />}
+	</div>
+}
+
+const ReusableLink = function ({ workspace, item, send, direct }: SharingProps) {
 	const [review, setReview] = useState(item)
 	const [revision, setRevision] = useState(workspace.revision)
 	const [recipient, setRecipient] = useState("")
@@ -419,7 +438,7 @@ export const Sharing = function ({ workspace, item, send, direct }: SharingProps
 			{direct && links.length > 0 && (
 				<small>
 					Revoke to remove the recipient’s D3 copy, personal views and pending edits on reconnect.
-					To keep read access, change Edit to View in Settings → Shared links.
+					To keep read access, change Edit to View in Settings → Reusable links.
 				</small>
 			)}
 			{links.map((link) => (

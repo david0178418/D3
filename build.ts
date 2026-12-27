@@ -15,6 +15,12 @@ if (process.env.GITHUB_REF_TYPE === "tag") {
 
 if (process.argv.includes("--validate-tag")) process.exit(0)
 
+// Only the public HTTPS origin may be baked into a managed desktop build.
+// Keep both local development and unconfigured packages account-free.
+const managedOrigin = process.env.D3_COMPANION_ORIGIN ?? ""
+if (managedOrigin && (!managedOrigin.startsWith("https://") || URL.parse(managedOrigin)?.origin !== managedOrigin))
+	throw Error("D3_COMPANION_ORIGIN must be an HTTPS origin without a trailing slash.")
+
 const assets = ["index.html", "manifest.webmanifest", "icon-192.png", "icon-512.png"]
 const stylesAndFrame = ["main.css", "frame.css", "frame.html"]
 const output = "dist/public"
@@ -70,14 +76,24 @@ const editor = await Bun.file(editorPath).text()
 await Bun.write(editorPath, editor.replace(/<\/script/gi, "<\\/script"))
 
 const shellFiles = [...assets, ...stylesAndFrame, "main.js", "frame.js", "isolated.html", "notices.txt"]
-const hashes = await Promise.all(shellFiles.map(async function (name) {
-	const content = await Bun.file(`${output}/${name}`).arrayBuffer()
-	return ["/" + name, "sha256-" + createHash("sha256").update(new Uint8Array(content)).digest("base64")]
-}))
-const worker = "const isolation = " + JSON.stringify(isolationHeaders) + "\nconst assets = " + JSON.stringify(Object.fromEntries(hashes)) + "\n" +
-	await Bun.file("public/worker.js").text()
-const cacheId = createHash("sha256").update(worker).digest("hex")
-await Bun.write(`${output}/worker.js`, `const shell = "d3-shell-${cacheId}"\n${worker}`)
+const companion = "dist/companion"
+await mkdir(companion, { recursive: true })
+for (const file of shellFiles) {
+	if (file === "index.html") {
+		const page = await Bun.file(output + "/index.html").text()
+		await Bun.write(companion + "/index.html", page.replace("<head>", '<head><meta name="d3-companion" content="hosted">'))
+	} else await copyFile(output + "/" + file, companion + "/" + file)
+}
+for (const directory of [output, companion]) {
+	const hashes = await Promise.all(shellFiles.map(async function (name) {
+		const content = await Bun.file(`${directory}/${name}`).arrayBuffer()
+		return ["/" + name, "sha256-" + createHash("sha256").update(new Uint8Array(content)).digest("base64")]
+	}))
+	const worker = "const isolation = " + JSON.stringify(isolationHeaders) + "\nconst assets = " + JSON.stringify(Object.fromEntries(hashes)) + "\n" +
+		await Bun.file("public/worker.js").text()
+	const cacheId = createHash("sha256").update(worker).digest("hex")
+	await Bun.write(`${directory}/worker.js`, `const shell = "d3-shell-${cacheId}"\n${worker}`)
+}
 
 if (process.argv.includes("--desktop") || process.argv.includes("--start")) {
 	await rm("dist/app", { recursive: true, force: true })
@@ -86,7 +102,8 @@ if (process.argv.includes("--desktop") || process.argv.includes("--start")) {
 	}))
 	await $`bun build --target node --format cjs --external electron src/desktop.ts --outfile dist/app/main.cjs`
 	// Include the relinkable program alongside the matching runtime notices.
-	await $`bun build --target bun src/server.ts --outfile dist/server.js`
+	const companionDefault = "D3_PACKAGED_COMPANION=" + JSON.stringify(managedOrigin)
+	await $`bun build --target bun --define ${companionDefault} src/update-entry.ts --outfile dist/server.js`
 	const targets = process.platform === "win32" || process.argv.includes("--windows-only") ? ["win"] : process.argv.includes("--windows") ? ["linux", "win"] : ["linux"]
 	for (const platform of targets) {
 		const windows = platform === "win"
@@ -99,6 +116,7 @@ if (process.argv.includes("--desktop") || process.argv.includes("--start")) {
 			await $`electron dist/app`
 			break
 		}
+		const connector = process.env[windows ? "D3_CLOUDFLARED_WINDOWS" : "D3_CLOUDFLARED_LINUX"]
 		const config = {
 			appId: "com.deegeegames.d3",
 			productName: "D3",
@@ -107,9 +125,13 @@ if (process.argv.includes("--desktop") || process.argv.includes("--start")) {
 			npmRebuild: false,
 			files: ["main.cjs", "!node_modules/**"],
 			extraResources: [
+				...(connector ? [
+					{ from: connector, to: windows ? "cloudflared.exe" : "cloudflared" },
+					{ from: "managed/cloudflared-LICENSE.txt", to: "third-party/cloudflared-LICENSE.txt" },
+				] : []),
 				{ from: "dist", filter: [host, "server.js"] },
 				{ from: output, to: "public", filter: [...shellFiles, "worker.js"] },
-				{ from: "packaging", filter: ["Read-me.txt", "third-party/**"] },
+				{ from: "packaging", filter: ["Read-me.txt", "Desktop-updates.md", "third-party/**"] },
 				"README.md",
 			],
 			linux: { target: "AppImage", category: "Utility", icon: "public/icon-512.png", artifactName: "D3-linux-x64.AppImage" },

@@ -1,9 +1,8 @@
 import { isLocal } from "./offline"
 import { discard, prepare as saveReview } from "./PreparedActions"
 import { useModelPause } from "./connection"
-import { PlanUsage } from "./ChatGPT"
-import { destination, isCloud } from "../providers"
-import { ModelOptions, selectedModel } from "./Providers"
+import { isCloud } from "../providers"
+import { ProviderDetails, useAI, type AIProvider } from "./RemoteAI"
 import { useEffect, useRef, useState } from "react"
 import { Bot, CornerDownLeft, MessagesSquare, Plus, ShieldCheck, Trash2, X } from "lucide-react"
 import { runningTurn, type Action, type Task } from "../shared"
@@ -13,7 +12,7 @@ import { Modal } from "./Compose"
 import { HistoryPreview } from "./HistoryPreview"
 
 type Ask = Extract<Action, { op: "askSide" }>
-type Review = { request: Ask; input: ReturnType<typeof sideInput> }
+type Review = { provider: AIProvider; revision: string; request: Ask; input: ReturnType<typeof sideInput> }
 
 export const useSideChats = function (task?: Task, request?: { id: string }) {
 	const chats = task?.sideChats ?? []
@@ -52,7 +51,7 @@ const Preview = function ({ review }: { review: Review }) {
 	return (
 		<>
 			<p>
-				Send this question and the context below to <b>{destination(review.request.model)}</b>.
+				Send this question and the context below to <b>{review.provider.description}</b>.
 				Only text is included. The reply can’t run tools or change the task.
 			</p>
 			<div className="quote">{question}</div>
@@ -86,10 +85,9 @@ export const SidePanel = function ({ task, w, busy, send, side, add }: Props) {
 	const settled = task.life.settledAt !== undefined
 	const [review, setReview] = useState<Review>()
 	const [error, setError] = useState("")
-	const [override, setOverride] = useState("")
-	const preferred = last?.model ?? task.model ?? task.grant
-	const choice = override || preferred
-	const model = selectedModel(w.models, choice)
+	const { picker, model, provider } = useAI(
+		w, last?.model ?? task.model ?? task.grant, last?.executionHost ?? task.executionHost ?? task.grantHost,
+	)
 	const pause = useModelPause()
 	const ready = !pause && !busy && !working && !!prompt.trim() && prompt.length <= 8000 && !!model
 	const transcript = useRef<HTMLDivElement>(null)
@@ -109,21 +107,25 @@ export const SidePanel = function ({ task, w, busy, send, side, add }: Props) {
 	}, [version, !!working])
 
 	const prepare = function () {
-		if (review || !ready || !model) return
+		if (review || !ready || !provider) return
 		const target = chat ? { chat: chat.id, version } : { context: sideContext(w.items, task) }
 		setError("")
 		setReview({
+			provider, revision: w.revision,
 			request: {
 				op: "askSide", task: task.id, target, prompt: prompt.trim(), model,
-				providerSession: isCloud(model) ? w.providerSession : undefined,
+				providerSession: isCloud(model) ? provider.target.providerSession : undefined,
 			},
 			input: sideInput(w.items, task, target, prompt),
 		})
 	}
-	const stale = review?.request.providerSession !== undefined && review.request.providerSession !== w.providerSession
+	const stale = review && (review.revision !== w.revision ||
+		review.provider.target.desktopId !== provider?.target.desktopId ||
+		review.provider.target.providerSession !== provider?.target.providerSession ||
+		review.request.model !== model)
 	const approve = async function () {
 		if (!review || stale) return
-		const result = await send(review.request)
+		const result = await send(review.request, review.provider.target)
 		setReview(undefined)
 		if (result?.chat) {
 			write("")
@@ -268,19 +270,15 @@ export const SidePanel = function ({ task, w, busy, send, side, add }: Props) {
 						{prompt.length > 8000 && (
 							<small className="danger">Shorten the question to 8,000 characters.</small>
 						)}
-						<PlanUsage w={w} model={model} />
-						{pause ? <small>{pause}</small> : w.models.length ? (
+						<ProviderDetails provider={provider} />
+						{pause ? <small>{pause}</small> : (
 							<div className="row controls">
 								<Bot />
-								<select className="grow" value={model} onChange={(e) => setOverride(e.target.value)}>
-									<ModelOptions models={w.models} />
-								</select>
+								{picker}
 								<button className="primary" disabled={!ready} onClick={prepare}>
 									<ShieldCheck /> Review
 								</button>
 							</div>
-						) : (
-							<small>Open Settings → Providers to connect a model.</small>
 						)}
 					</>
 				)}
@@ -288,9 +286,9 @@ export const SidePanel = function ({ task, w, busy, send, side, add }: Props) {
 			{review && (
 				<Modal title="Review side question" close={() => setReview(undefined)}>
 					{stale ? (
-						<p className="danger">The provider changed. Close and review again.</p>
+						<p className="danger">The workspace or provider changed. Close and review again.</p>
 					) : (
-						<PlanUsage w={w} model={review.request.model} />
+						<ProviderDetails provider={review.provider} />
 					)}
 					<Preview review={review} />
 					{pause && <small>{pause}</small>}

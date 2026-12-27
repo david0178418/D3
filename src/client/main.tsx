@@ -1,3 +1,9 @@
+import { GuestSwitcher, GuestWorkspace } from "./GuestWorkspace"
+import { ManagedSignIn } from "./Managed"
+import { WorkspaceSwitcher, InstallHelp, Welcome } from "./Companion"
+import { useDesktopActivity } from "./DesktopSettings"
+import { SelectiveStorage, SelectivePin, SelectiveRows, remoteRows } from "./Selective"
+import type { AITarget } from "../remote-ai-protocol"
 import { useEffect, useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
 import {
@@ -40,6 +46,7 @@ import { PreparedActions } from "./PreparedActions"
 import { SubmissionStatus } from "./SubmissionStatus"
 import { Sync, Recovery } from "./Sync"
 import {
+	selectItem,
 	snapshot,
 	readCopy,
 	refreshCopy,
@@ -52,7 +59,8 @@ import {
 } from "./offline"
 import type { Mutation } from "../applications"
 import { ownerReceiptSchema } from "../owner-protocol"
-import { AuthError, call, date, params, RequestDenied } from "./api"
+import { ManagedFailure } from "../managed-protocol"
+import { AuthError, call, chooseWorkspace, date, params, RequestDenied, workspaceKey, selectionChanged, ownerKey, Incompatible, Unavailable } from "./api"
 import { Compose, Examples } from "./Compose"
 import { RecordPrompt } from "./RecordPrompt"
 import { ReceiveResource } from "./ResourceSharing"
@@ -77,11 +85,10 @@ const Pair = function ({ invitation }: { invitation?: string }) {
 	const [number, setNumber] = useState(sessionStorage.getItem("number"))
 	const request = async function () {
 		try {
-			const { token, code } = z
+			const { code } = z
 				.object({ token: z.string(), code: z.string() })
 				.parse(await call("/pair", { invitation, name }))
 			forgetCopy()
-			localStorage.setItem("desktop", token)
 			sessionStorage.setItem("number", code)
 			setNumber(code)
 			params.delete("pair")
@@ -178,11 +185,14 @@ const App = function () {
 	const confirmed = useRef<Workspace | undefined>(undefined)
 	const [copy, setCopy] = useState<Copy>()
 	const [storage, setStorage] = useState("")
+	const [alternatives, setAlternatives] = useState<Unavailable["alternatives"]>([])
+	const [previous, setPrevious] = useState<Copy>()
 	const [draft, setDraft] = useState<{ source: string; mutation: Mutation }>()
+	useDesktopActivity(!!w?.background, busy || !!draft || !!copy?.pending.length)
 	const sending = useRef(false)
 	const invitation = params.get("pair") ?? undefined
 	const load = async function (force = true) {
-		const token = localStorage.getItem("desktop")
+		const token = ownerKey()
 		if (params.has("pair")) {
 			setLocked(true)
 			return
@@ -193,23 +203,25 @@ const App = function () {
 			return
 		}
 		const run = async function () {
-			if (token !== localStorage.getItem("desktop")) return
+			if (token !== ownerKey()) return
 			let live: Workspace | undefined
 			try {
 				live = await snapshot(force ? "" : revision.current)
-				if (token !== localStorage.getItem("desktop")) return
+				if (token !== ownerKey()) return
 				if (!live) {
 					setNow(Date.now())
 					return
 				}
+				setAlternatives([])
 				if (live.historyMissing)
 					setError("Desktop history changed. Review restored work before making further edits.")
 				checkSubmission(live)
 				if (live.workspaceId && live.deviceId && live.checkpoint && navigator.locks) {
 					const result = await refreshCopy(live)
-					if (token !== localStorage.getItem("desktop")) return
+					if (token !== ownerKey()) return
 					setCopy(result.copy)
 					setStorage("")
+					setPrevious(undefined)
 					live = result.w
 					confirmed.current = live
 					setW(project(result.copy, live))
@@ -225,7 +237,7 @@ const App = function () {
 				setNow(Date.now())
 			} catch (e) {
 				revision.current = ""
-				if (token !== localStorage.getItem("desktop")) return
+				if (token !== ownerKey()) return
 				if (e instanceof AuthError || e instanceof RequestDenied) {
 					confirmed.current = undefined
 					forgetCopy()
@@ -243,12 +255,13 @@ const App = function () {
 				) {
 					confirmed.current = undefined
 					try {
-						localStorage.setItem("d3-incomplete", live.workspaceId + "/" + live.deviceId)
+						localStorage.setItem(workspaceKey("d3-incomplete"), live.workspaceId + "/" + live.deviceId)
 					} catch {
 						forgetCopy()
 					}
 					setW(live)
 					setOffline(false)
+					setPrevious(await readCopy().catch(() => undefined))
 					setCopy(undefined)
 					setLocked(false)
 					setStorage(
@@ -256,6 +269,8 @@ const App = function () {
 					)
 					return
 				}
+				if (e instanceof Incompatible || e instanceof Unavailable || e instanceof ManagedFailure) setStorage(e.message)
+				if (e instanceof Unavailable) setAlternatives(e.alternatives)
 				if (e instanceof SyntaxError || e instanceof z.ZodError)
 					setStorage(
 						"Incomplete workspace download. Using the previous copy until a complete download succeeds.",
@@ -264,7 +279,7 @@ const App = function () {
 				setOffline(true)
 				try {
 					const saved = await readCopy()
-					if (saved && token === localStorage.getItem("desktop")) {
+					if (saved && token === ownerKey()) {
 						setW(project(saved))
 						setCopy(saved)
 						setNow(Date.now())
@@ -288,8 +303,11 @@ const App = function () {
 			void load()
 		}
 		const changed = function (e: StorageEvent) {
-			if (!e.key || e.key === "desktop" || e.key === "d3-owner-key") location.reload()
-			else if (e.key === "d3-change") retry()
+			if (e.key && selectionChanged(e.key)) {
+				sessionStorage.removeItem("item")
+				location.reload()
+			} else if (!e.key || e.key === "desktop" || e.key === workspaceKey("d3-owner-key")) location.reload()
+			else if (e.key === workspaceKey("d3-change")) retry()
 		}
 		const saved = async function () {
 			try {
@@ -303,7 +321,7 @@ const App = function () {
 					)
 						setW(project(latest, live))
 				}
-				localStorage.setItem("d3-change", crypto.randomUUID())
+				localStorage.setItem(workspaceKey("d3-change"), crypto.randomUUID())
 			} catch {
 				setStorage("Could not refresh the local preview.")
 			} finally {
@@ -314,7 +332,18 @@ const App = function () {
 		window.addEventListener("storage", changed)
 		window.addEventListener("d3-saved", saved)
 		document.addEventListener("visibilitychange", retry)
-		void repeat()
+		selectItem(selected)
+		const savedFor = ownerKey()
+		let starting = true
+		if (savedFor && !invitation && !sessionStorage.getItem("number")) {
+			void readCopy().then(saved => {
+				if (!starting || stopped || !saved || ownerKey() !== savedFor || confirmed.current) return
+				setW(project(saved))
+				setOffline(true)
+				setCopy(saved)
+			}).catch(() => {})
+		}
+		void repeat().finally(() => { starting = false })
 		return () => {
 			stopped = true
 			clearTimeout(timer)
@@ -340,6 +369,9 @@ const App = function () {
 		return () => clearTimeout(timer)
 	}, [copy])
 	const open = function (id: string, page = "Home", chat?: string, view?: string) {
+		selectItem(id)
+		if (id && !offline && w?.index?.some(row =>
+			(row.id === id || row.personalFor === id) && !w.items.some(i => i.id === row.id))) void load()
 		sessionStorage.setItem("item", id)
 		setChatRequest(chat ? { id: chat } : undefined)
 		setOpenedView(view)
@@ -350,7 +382,7 @@ const App = function () {
 		setError("")
 		window.scrollTo(0, 0)
 	}
-	const send = async function (action: Action) {
+	const send = async function (action: Action, target?: AITarget) {
 		if (sending.current || !w) return
 		sending.current = true
 		setError("")
@@ -367,8 +399,9 @@ const App = function () {
 			const result = offline
 				? await queueAction(w, action)
 				: resultSchema.parse(
-						modelAction(action) ? await submitModel(w, "/action", action) : await call("/action", action),
+						modelAction(action) ? await submitModel(w, "/action", action, undefined, target) : await call("/action", action),
 					)
+			if (result.open && result.open !== selected) selectItem(result.open)
 			await load()
 			if (result.open && result.open !== selected) open(result.open)
 			if (action.op === "setHome") sessionStorage.removeItem("item")
@@ -387,7 +420,11 @@ const App = function () {
 			setBusy(false)
 		}
 	}
-	if (locked) return <Pair invitation={invitation} />
+	if (locked) return invitation || sessionStorage.getItem("number") ? <Pair invitation={invitation} /> : <Welcome />
+	const recovery = alternatives.length > 0 && <section className="stack">
+		<b>Open a different workspace</b>
+		{alternatives.map(entry => <button key={entry.id} onClick={() => chooseWorkspace(entry.id)}>{entry.name}</button>)}
+	</section>
 	if (!w)
 		return (
 			<div className="guest">
@@ -397,22 +434,28 @@ const App = function () {
 						: "Opening your workspace…"}
 				</h2>
 				{storage}
+				{recovery}
+				<ManagedSignIn />
+				<GuestSwitcher />
 				<button onClick={() => void load()}>Retry</button>
 			</div>
 		)
 	const attached = new Set(
 		w.items.flatMap((i) => (i.kind === "application" && !i.personalFor ? [i.data] : [])),
 	)
+	const hidden = new Set(w.index?.filter(row => row.hidden).map(row => row.id))
 	const items = w.items
+		.filter(i => !hidden.has(i.id))
 		.filter((i) => !(i.kind === "application" && i.personalFor) && !(i.kind === "data" && attached.has(i.id)))
 		.filter((i) => !isRoot(i) || !i.temporary)
 		.sort((a, b) => Number(pending(w.items, b)) - Number(pending(w.items, a)) || b.updated - a.updated)
 	const selectedItem = w.items.find((i) => i.id === selected)
 	const owner = selectedItem?.kind === "application" && selectedItem.personalFor
 	const item = owner ? w.items.find((i) => i.id === owner) : selectedItem
-	const pins = items.filter((i) => i.kind === "task" && i.life.pinned && section(i.life, now) === "active")
+	const pins = (w.index ?? items).filter((i) => i.kind === "task" && i.life.pinned && section(i.life, now) === "active")
 	const query = search.toLowerCase()
 	const chatMatches = new Map<string, string>()
+	const remote = remoteRows(w, tab, query, now)
 	const visible = items.filter((i) => {
 		if (search) {
 			if (searchable(i, w.items).includes(query)) return true
@@ -467,7 +510,7 @@ const App = function () {
 								<span className="grow">
 									<b>{i.title}</b>
 									<small>
-										{sync || description} ·{" "}
+										{w.sharedIds?.includes(i.id) && "Shared · "}{sync || description} ·{" "}
 										{copy && copy.pending.length > 0 && `${copy.pending.length} pending · `}
 										{date(status === "snoozed" ? i.life.snoozeUntil : i.updated)}
 									</small>
@@ -531,7 +574,7 @@ const App = function () {
 	}
 	const atHome = tab === "Home" && !search && !selected
 	const home = atHome && w.home ? resolveView(w.items, w.home) : undefined
-	const firstTask = atHome && !items.some((item) => item.kind === "task")
+	const firstTask = atHome && !(w.index ?? items).some((item) => item.kind === "task")
 	const compose = firstTask || tab === "New task"
 	return (
 		<OfflineContext value={offline}>
@@ -554,6 +597,8 @@ const App = function () {
 								<X />
 							</button>
 						</div>
+						<WorkspaceSwitcher w={w} busy={busy || !!draft} />
+						<GuestSwitcher />
 						<button className="primary" onClick={() => open("", "New task")}>
 							<Plus /> New task
 						</button>
@@ -572,7 +617,7 @@ const App = function () {
 								}}
 							/>
 						</label>
-						{search && <button onClick={() => setMenu(false)}>Show {visible.length} results</button>}
+						{search && <button onClick={() => setMenu(false)}>Show {visible.length + remote.length} results</button>}
 						<nav>
 							{tabs.map(({ icon: Icon, name }) => (
 								<button
@@ -612,9 +657,12 @@ const App = function () {
 						)}
 					</aside>
 					<main className={atHome || item?.kind === "application" ? "wide" : undefined}>
+						<ManagedSignIn controls={tab === "Settings"} />
+						{!w.desktop && <InstallHelp />}
 						<SubmissionStatus w={w} open={open} />
 						<PreparedActions w={w} open={open} />
 						{storage && <p className="danger">{storage}</p>}
+						{recovery}
 						{draft && (
 							<div className="card">
 								Unsaved · {JSON.stringify(draft.mutation)}
@@ -646,6 +694,7 @@ const App = function () {
 								<button onClick={() => send({ op: "dismissNotice", id: n.id })}>Dismiss</button>
 							</div>
 						))}
+						{item && w.index && <SelectivePin copy={copy} id={item.id} reload={load} />}
 						{item ? (
 							<Work
 								key={selected}
@@ -655,7 +704,10 @@ const App = function () {
 								{...props}
 							/>
 						) : tab === "Settings" ? (
-							<Settings {...props}>{copy && <Recovery live={w} copy={copy} reload={load} />}</Settings>
+							<Settings {...props}>
+								{(previous || copy) && <SelectiveStorage copy={copy ?? previous} reload={load} />}
+								{copy && <Recovery live={w} copy={copy} reload={load} />}
+							</Settings>
 						) : (
 							<div className="stack page">
 								{atHome ? (
@@ -708,14 +760,15 @@ const App = function () {
 														day: "numeric",
 													})}
 										</small>
-										<h1>{search ? "Search results" : selected ? "Resource unavailable" : tab}</h1>
+										<h1>{search ? "Search results" : selected ? w.index?.some(row => row.id === selected) ? offline ? "Not saved here. Reconnect to open this item." : "Opening…" : "Resource unavailable" : tab}</h1>
 									</div>
 								)}
 								{tab === "Resources" && <ReceiveResource {...props} />}
 								{compose && <Compose {...props} />}
 								{tab !== "New task" && visible.length > 0 && rows(visible)}
 								{compose && <Examples send={send} busy={busy} />}
-								{!visible.length && !atHome && !selected && tab !== "New task" && (
+								<SelectiveRows w={w} tab={tab} query={query} now={now} open={open} offline={offline} />
+								{!visible.length && !remote.length && !atHome && !selected && tab !== "New task" && (
 									<p className="muted">
 										{search
 											? "No matches. Search includes snoozed and archived work."
@@ -735,4 +788,8 @@ const App = function () {
 const root = document.getElementById("root")
 if (!root) throw Error("Workspace unavailable")
 const guest = params.get("guest")
-createRoot(root).render(guest ? <GuestPage id={guest} /> : <App />)
+const invite = z.uuid().safeParse(params.get("invite"))
+const workspace = z.uuid().safeParse(params.get("workspace"))
+createRoot(root).render(guest ? <GuestPage id={guest} /> :
+	invite.success && workspace.success ? <GuestWorkspace workspace={workspace.data} invite={invite.data} /> :
+	params.has("invite") ? <Welcome /> : <App />)

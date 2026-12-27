@@ -114,6 +114,18 @@ await page.getByTitle("Close side chat").click()
 
 await page.getByRole("button", { name: "Settings" }).click()
 assert(await page.getByRole("button", { name: "Create 5-minute invitation" }).isDisabled())
+// Navigation restrictions must allow a workspace switch in the trusted
+// shell. The new workspace must not inherit the previous conversation.
+await page.getByPlaceholder("Workspace name").fill("Second workspace")
+await page.getByRole("button", { name: "Create workspace" }).click()
+const switcher = page.locator("aside select")
+await switcher.waitFor()
+assert.equal(await switcher.locator("option:checked").innerText(), "Second workspace")
+await prompt.waitFor()
+assert.equal(await prompt.inputValue(), "")
+await switcher.selectOption({ index: 0 })
+await page.locator("aside select option:checked").filter({ hasText: "My workspace" }).waitFor({ state: "attached" })
+await page.getByRole("button", { name: "Settings" }).click()
 const quit = page.getByRole("button", { name: "Quit D3" })
 page.once("dialog", dialog => dialog.dismiss())
 await quit.click()

@@ -70,7 +70,7 @@ const sideResult = z.union([z.strictObject({ reply: z.string() }), z.strictObjec
 const sideChat = z.object({
 	id,
 	context: sideContext,
-	turns: z.array(z.object({ prompt, model: label, result: sideResult.optional() })).min(1),
+	turns: z.array(z.object({ prompt, model: label, result: sideResult.optional(), executionHost: id.optional() })).min(1),
 })
 export type SideChat = z.infer<typeof sideChat>
 export type SideResult = z.infer<typeof sideResult>
@@ -89,6 +89,8 @@ const taskSchema = z.object({
 	status: z.enum(["working", "finished", "failed", "interrupted"]),
 	source: id.optional(),
 	grant: z.string().optional(),
+	grantHost: id.optional(),
+	executionHost: id.optional(),
 	grantIncludesHistory: z.literal(true).optional(),
 	buildingWith: z.array(id).optional(),
 	proposal: z
@@ -232,7 +234,23 @@ const deviceSchema = z.object({
 	code: z.string(),
 })
 const preset = z.int().min(1).max(525600)
+export const invitationSchema = z.object({
+	id,
+	scope: z.enum(["workspace", "resource", "view"]),
+	target: id.optional(),
+	name: label,
+	access: z.enum(["view", "edit"]),
+	conversations: z.boolean(),
+	expires: z.int().positive().optional(),
+	codeHash: z.string(),
+	claimedBy: z.string().optional(),
+	edits: z.array(z.strictObject({ operation: id, digest: z.string() })).optional(),
+	account: id.optional(),
+	revoked: z.literal(true).optional(),
+})
+export type Invitation = z.infer<typeof invitationSchema>
 export const stateSchema = z.object({
+	invitations: z.array(invitationSchema).optional(),
 	home: viewRefSchema.optional(),
 	connections: z.array(connection).optional(),
 	legacyViewIds: z.record(id, id).optional(),
@@ -390,13 +408,26 @@ export const guestSchema = z.object({
 })
 export type Guest = z.infer<typeof guestSchema>
 export const workspaceSchema = stateSchema
-	.omit({ connections: true, legacyViewIds: true, endedShares: true })
+	.omit({ connections: true, legacyViewIds: true, endedShares: true, invitations: true })
 	.extend({
 		canImport: z.boolean().optional(),
+		companionOrigin: z.string().optional(),
+		sharedIds: z.array(id).optional(),
 		workspaceId: id.optional(),
+		workspaces: z.array(z.object({ id, name: label })).optional(),
+		desktopId: id.optional(),
+		index: z.array(z.object({
+			...common, kind: z.enum(["resource", "data", "live", "application", "task"]),
+			retention: z.object({
+				pending: z.boolean(), shared: z.boolean(), running: z.boolean(), requires: z.array(id),
+			}).optional(),
+			hidden: z.boolean(), personalFor: id.optional(), dependencies: z.array(id), expires: z.number().optional(), received: z.boolean().optional(),
+		})).optional(),
 		deviceId: id.optional(),
 		checkpoint: id.optional(),
 		historyMissing: z.boolean().optional(),
+		replicationPending: z.boolean().optional(),
+		features: z.array(z.string()).optional(),
 		trackedPrompts: z.boolean().optional(),
 		devices: z.array(deviceSchema.omit({ hash: true })),
 		shares: z.array(shareSchema.omit({ codeHash: true })),
@@ -452,7 +483,7 @@ export const covers = function (
 			items.some((i) => i.id === share.item && i.kind === "resource" && i.task === id))
 	)
 }
-export const subjects = function (state: Pick<Workspace, "items" | "shares">, now: number) {
+export const subjects = function (state: Pick<Workspace, "items" | "shares" | "sharedIds"> & Pick<State, "invitations">, now: number) {
 	return state.items.map((item) => ({
 		id: item.id,
 		life: item.life,
@@ -462,7 +493,10 @@ export const subjects = function (state: Pick<Workspace, "items" | "shares">, no
 			(item.kind === "application" &&
 				!!item.received &&
 				state.items.some((i) => i.kind === "data" && i.id === item.data && !!i.replica?.pending.length)),
-		shared: state.shares.some((s) => covers(state.items, s, item.id) && s.expires > now),
+		shared: state.shares.some((s) => covers(state.items, s, item.id) && s.expires > now) ||
+			!!state.sharedIds?.includes(item.id) ||
+			!!state.invitations?.some((grant) => !grant.revoked && (!grant.expires || grant.expires > now) &&
+				(grant.target === item.id || (grant.scope === "workspace" && (item.kind !== "task" || grant.conversations)))),
 		requires:
 			item.kind === "live"
 				? [item.source]

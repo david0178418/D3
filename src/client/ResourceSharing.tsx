@@ -26,9 +26,8 @@ export const ReceiveResource = function ({ w, send }: Panel) {
 		<details className="card">
 			<summary>Open shared resource</summary>
 			<p>
-				On your desktop, choose Resources → Open shared resource. Check the owner’s address and enter
-				the invitation link and code there. Once accepted, the resource appears here automatically
-				when connected.
+				Open a single-recipient invitation in your browser and enter the separate code there.
+				For a reusable D3 import link, choose Resources → Open shared resource on your desktop.
 			</p>
 		</details>
 	)
@@ -40,7 +39,8 @@ export const ReceiveResource = function ({ w, send }: Panel) {
 			{open && (
 				<Modal title="Open shared resource" close={close}>
 					<p>
-						Use a resource invitation from someone you trust. Check the owner’s address before connecting.
+						Paste a reusable D3 import link from someone you trust. Open a single-recipient invitation
+						directly in your browser instead. Check the owner’s address before connecting.
 					</p>
 					<label>
 						Invitation link
@@ -228,7 +228,7 @@ type EditorProps = {
 
 // Use the original row version and only changed fields. Runtime owns the
 // operation ID, retry and conflict flow, just as it does for generated views.
-const Records = function ({ fields, input, mutate, builtin }: EditorProps) {
+export const Records = function ({ fields, input, mutate, builtin }: EditorProps) {
 	const [draft, setDraft] = useState<AppRow | "new">()
 	const [busy, setBusy] = useState(false)
 	const single = builtin === "document"
