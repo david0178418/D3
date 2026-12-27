@@ -507,6 +507,7 @@ const App = function () {
 									</small>
 								</span>
 								{i.life.pinned && <Pin />}
+								{i.kind === "task" && (i.status === "working" || i.sideChats?.some(runningTurn)) && <i className="spin" title="Working" />}
 								{waiting ? (
 									<span className="tag">{i.kind === "task" && i.proposal ? "Review" : "Choose"}</span>
 								) : (
@@ -616,7 +617,7 @@ const App = function () {
 							/>
 						</label>
 						{search && <button onClick={() => setMenu(false)}>Show {visible.length + remote.length} results</button>}
-						<Navigation w={w} item={item} selected={selected} tab={search ? "" : tab} now={now} open={open} />
+						<Navigation send={send} busy={props.busy} offline={offline} w={w} item={item} selected={selected} tab={search ? "" : tab} now={now} open={open} />
 						{(!w.background || offline || busy) && (
 							<div className="connection">
 								<i className={offline ? "off" : ""} />

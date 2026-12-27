@@ -387,6 +387,9 @@ main,
 	z-index: 10;
 	padding: 12px;
 }
+body > .overlay {
+	z-index: 13;
+}
 .modal {
 	width: min(100%, 620px);
 	max-height: 94dvh;
@@ -825,5 +828,54 @@ main.wide {
 @media (max-width: 650px) {
 	main.wide > .page > .card {
 		padding: 10px;
+	}
+}
+
+.conversation-list {
+	min-width: 0;
+	max-height: 46dvh;
+	overflow-y: auto;
+	scrollbar-width: thin;
+}
+.conversation-row,
+.conversation-actions {
+	display: flex;
+	align-items: center;
+}
+.conversation-row {
+	border-radius: 8px;
+	margin-left: 8px;
+}
+.conversation-row.current {
+	background: #d8e8e0;
+}
+.conversation-row button {
+	padding: 0;
+	height: 34px;
+	justify-content: center;
+	gap: 6px;
+}
+.conversation-row .conversation-title {
+	flex: 1;
+	padding-inline: 8px;
+	justify-content: flex-start;
+	font-weight: 450;
+}
+.conversation-row.current .conversation-title {
+	color: var(--teal);
+	font-weight: 650;
+}
+.conversation-row svg,
+.conversation-row .spin {
+	width: 14px;
+	height: 14px;
+	flex-shrink: 0;
+}
+.conversation-actions button {
+	width: 29px;
+}
+@media (hover: hover) and (pointer: fine) {
+	.conversation-row:not(:hover):not(:focus-within) .conversation-actions {
+		display: none;
 	}
 }

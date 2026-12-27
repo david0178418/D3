@@ -1,3 +1,4 @@
+import { Snooze } from "./Snooze"
 import { conversationApp } from "../conversation"
 import { deletionSet, isRoot, referenceTo } from "../resource-views"
 import { discard, prepare } from "./PreparedActions"
@@ -353,7 +354,6 @@ export const Work = function ({
 		return true
 	}
 	const [dialog, setDialog] = useState<"snooze" | "delete" | "share">()
-	const [until, setUntil] = useState("")
 	const close = function () {
 		setDialog(undefined)
 	}
@@ -700,24 +700,7 @@ export const Work = function ({
 				</>
 			)}
 			{dialog === "snooze" && (
-				<Modal title="When should this return?" close={close}>
-					<div className="row">
-						{[60, 1440, 10080, ...w.presets].map((minutes, i) => (
-							<button key={i} onClick={() => life("snooze", Date.now() + minutes * 60000)}>
-								{["In an hour", "Tomorrow", "In a week"][i] ?? minutes + " min"}
-							</button>
-						))}
-					</div>
-					<input type="datetime-local" value={until} onChange={(e) => setUntil(e.target.value)} />
-					<button
-						className="primary"
-						disabled={!(Date.parse(until) > now)}
-						onClick={() => life("snooze", Date.parse(until))}
-					>
-						Snooze
-					</button>
-					<small>Add your own return times in Settings.</small>
-				</Modal>
+				<Snooze presets={w.presets} close={close} confirm={until => life("snooze", until)} />
 			)}
 			{dialog === "delete" && <DeleteReview {...props} item={item} close={close} confirm={() => life("delete")} />}
 		</div>
