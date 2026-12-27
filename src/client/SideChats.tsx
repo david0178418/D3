@@ -71,13 +71,14 @@ const Preview = function ({ review }: { review: Review }) {
 }
 
 type Props = Panel & {
+	reload: () => Promise<void>
 	task: Task
 	busy: boolean
 	side: ReturnType<typeof useSideChats>
 	add: (text: string) => boolean
 }
 
-export const SidePanel = function ({ task, w, busy, send, side, add }: Props) {
+export const SidePanel = function ({ task, w, busy, send, side, add, reload }: Props) {
 	const { chat, prompt, write, select, setOpen } = side
 	const chats = task.sideChats ?? []
 	const last = chat?.turns.at(-1)
@@ -85,8 +86,8 @@ export const SidePanel = function ({ task, w, busy, send, side, add }: Props) {
 	const settled = task.life.settledAt !== undefined
 	const [review, setReview] = useState<Review>()
 	const [error, setError] = useState("")
-	const { picker, model, provider } = useAI(
-		w, last?.model ?? task.model ?? task.grant, last?.executionHost ?? task.executionHost ?? task.grantHost,
+	const { picker, settings, connection, model, provider, available } = useAI(
+		w, reload, last?.model ?? task.model ?? task.grant, last?.executionHost ?? task.executionHost ?? task.grantHost,
 	)
 	const pause = useModelPause()
 	const ready = !pause && !busy && !working && !!prompt.trim() && prompt.length <= 8000 && !!model
@@ -270,8 +271,10 @@ export const SidePanel = function ({ task, w, busy, send, side, add }: Props) {
 						{prompt.length > 8000 && (
 							<small className="danger">Shorten the question to 8,000 characters.</small>
 						)}
-						<ProviderDetails provider={provider} />
-						{pause ? <small>{pause}</small> : (
+						{!pause && connection}
+						{!pause && settings}
+						<ProviderDetails provider={provider} editing={!!settings} />
+						{pause ? <small>{pause}</small> : available && (
 							<div className="row controls">
 								<Bot />
 								{picker}

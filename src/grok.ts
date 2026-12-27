@@ -1,9 +1,12 @@
 import { existsSync } from "node:fs"
 import { mkdir, mkdtemp, rm } from "node:fs/promises"
-import { homedir, tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import type { StoredSdkCredentials } from "@cursor/sdk"
+import { providerHome } from "./provider-cli"
+import { choiceFor } from "./provider-models"
 
-const profile = resolve(process.env.D3_HOME ?? join(homedir(), ".local/share/d3"), "providers/GrokBuild")
+const profile = providerHome("GrokBuild")
 const authPath = join(profile, "auth.json")
 const backendUrl = "https://api2.cursor.sh"
 
@@ -14,8 +17,35 @@ const loadSdk = async function () {
 	return import("@cursor/sdk")
 }
 
+const usable = function (credentials?: StoredSdkCredentials) {
+	if (credentials?.apiKey.trim() && credentials.backendUrl === backendUrl &&
+		(credentials.apiKeyExpiresAtMs === undefined || credentials.apiKeyExpiresAtMs > Date.now()))
+		return credentials
+}
+
+// Let the SDK validate the on-disk profile. Cache only its expiry, never
+// credentials, and recheck the actual key when starting a request.
+let expires = 0
+let generation = 0
 export const grokConnected = function () {
-	return existsSync(authPath)
+	return expires > Date.now()
+}
+
+export const refreshGrok = async function () {
+	const version = generation
+	let next = 0
+	if (existsSync(authPath)) {
+		try {
+			const { FileCredentialStore } = await loadSdk()
+			const credentials = usable(await new FileCredentialStore(authPath).load())
+			if (credentials) next = credentials.apiKeyExpiresAtMs ?? Infinity
+		} catch {
+			// An unreadable or expired profile can be replaced by signing in.
+		}
+	}
+	if (version !== generation || next === expires) return false
+	expires = next
+	return true
 }
 
 export const grokLogin = async function (signal: AbortSignal, onLink: (url: string) => void, apiKey?: string) {
@@ -36,10 +66,12 @@ export const grokLogin = async function (signal: AbortSignal, onLink: (url: stri
 			signal,
 		})
 	}
-	const credentials = await pending.load()
+	const credentials = usable(await pending.load())
 	if (!credentials) throw Error("Grok Build sign-in failed.")
 	signal.throwIfAborted()
 	await new FileCredentialStore(authPath).save(credentials)
+	generation++
+	expires = credentials.apiKeyExpiresAtMs ?? Infinity
 	if (signal.aborted) {
 		await grokLogout()
 		signal.throwIfAborted()
@@ -48,15 +80,16 @@ export const grokLogin = async function (signal: AbortSignal, onLink: (url: stri
 
 export const grokLogout = async function () {
 	// Sign-out is local. The account owner can revoke the key in the dashboard.
+	generation++
+	expires = 0
 	await rm(profile, { recursive: true, force: true })
 }
 
 export const grokInfer = async function (system: string, content: string, signal: AbortSignal): Promise<unknown> {
+	const { selected, effort } = choiceFor("Grok")
 	const { Agent, emptyFs, FileCredentialStore, JsonlLocalAgentStore } = await loadSdk()
-	const credentials = await new FileCredentialStore(authPath).load()
-	if (!credentials?.apiKey.trim() || credentials.backendUrl !== backendUrl ||
-		(credentials.apiKeyExpiresAtMs !== undefined && credentials.apiKeyExpiresAtMs <= Date.now()))
-		throw Error("Sign in to Grok Build again.")
+	const credentials = usable(await new FileCredentialStore(authPath).load())
+	if (!credentials) throw Error("Sign in to Grok Build again.")
 	signal.throwIfAborted()
 	const root = await mkdtemp(join(tmpdir(), "d3-grok-"))
 	try {
@@ -64,7 +97,13 @@ export const grokInfer = async function (system: string, content: string, signal
 		await mkdir(cwd)
 		const agent = await Agent.create({
 			apiKey: credentials.apiKey,
-			model: { id: "default" },
+			model: selected === "default" ? { id: selected } : {
+				id: "grok-4.7",
+				params: [
+					{ id: "reasoning_effort", value: effort ?? "medium" },
+					{ id: "fast", value: String(selected === "grok-4.7-fast") },
+				],
+			},
 			tools: [],
 			local: {
 				cwd,

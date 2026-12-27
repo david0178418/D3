@@ -1,10 +1,12 @@
 import { useContext, useEffect, useState } from "react"
-import { destination, isCloud } from "../providers"
+import { clouds, destination, isCloud } from "../providers"
 import { aiHosts, type AICatalog, type AIHost, type AITarget } from "../remote-ai-protocol"
 import type { Workspace } from "../shared"
 import { call } from "./api"
 import { managedBrowserId } from "./managed-session"
 import { PlanUsage } from "./ChatGPT"
+import { ConnectAI, type SetupChoice } from "./Providers"
+import { ModelPicker, modelLabel } from "./ModelPicker"
 import { OfflineContext } from "./connection"
 
 export type AIProvider = {
@@ -85,19 +87,31 @@ const keyOf = function (id: string, model: string) {
 	return JSON.stringify([id, model])
 }
 
-export const useAI = function (w: Workspace, preferred?: string, executionHost?: string, connect?: () => void) {
+type Draft = { destination?: string; chooseDestination: (value: string) => void }
+
+export const useAI = function (
+	w: Workspace, reload: () => Promise<void>, preferred?: string, executionHost?: string, draft?: Draft,
+) {
 	const { hosts: peers, error } = useHosts(w)
+	const offline = useContext(OfflineContext)
+	const [setup, open] = useState<SetupChoice>()
 	const supported = !w.features || w.features.includes("remote-ai")
+	const canConnect = supported && !!w.desktopId && !offline
 	const hosts: AIHost[] = w.desktopId && supported ? [{
 		id: w.desktopId,
 		name: w.desktop ? "This desktop" : "Connected desktop",
 		catalog: {
 			desktopId: w.desktopId, models: w.models, providerSession: w.providerSession,
-			sandbox: w.sandbox, chatgpt: w.chatgpt, claudeBilling: w.claudeBilling,
+			sandbox: w.sandbox, chatgpt: w.chatgpt, claudeBilling: w.claudeBilling, providerModels: w.providerModels,
 		},
 	}, ...peers] : []
-	const [choice, select] = useState("")
-	const value = choice || (preferred && executionHost ? keyOf(executionHost, preferred) : "")
+	const [choice, setChoice] = useState("")
+	const select = draft?.chooseDestination ?? setChoice
+	// Pick once for a fresh draft. Never retarget a conversation or switch
+	// services underneath a draft when accounts or desktops change.
+	const initial = !preferred && canConnect && clouds.find(name => w.models.includes(name))
+	const value = draft?.destination || choice || (preferred && executionHost ? keyOf(executionHost, preferred) : "")
+	if (!value && initial && w.desktopId) setChoice(keyOf(w.desktopId, initial))
 	let provider: AIProvider | undefined
 	for (const host of hosts) {
 		const catalog = host.catalog
@@ -111,9 +125,11 @@ export const useAI = function (w: Workspace, preferred?: string, executionHost?:
 			remote: host.id !== w.desktopId,
 		}
 	}
-	const available = hosts.some((host) => host.catalog?.models.length)
+	// Local discovery alone shouldn't replace sign-in on a fresh desktop.
+	const hasModels = hosts.some(host => host.catalog?.models.length)
+	const available = hasModels && (!w.desktop || !!provider || hosts.some(host => host.catalog?.models.some(isCloud)))
 	const placeholder = !supported ? "Update the desktop for provider selection" : value && !provider ? "Selected provider unavailable"
-		: available ? "Choose desktop and AI"
+		: hasModels ? available ? "Choose desktop and AI" : "Choose an Ollama model"
 		: error ? "Other desktops unavailable" : "No provider connected"
 	const picker = (
 		<select
@@ -121,8 +137,11 @@ export const useAI = function (w: Workspace, preferred?: string, executionHost?:
 			value={provider ? value : ""}
 			title={provider?.description}
 			onChange={(event) => {
-				if (event.target.value === "connect") connect?.()
-				else select(event.target.value)
+				if (event.target.value === "connect") open("choose")
+				else {
+					select(event.target.value)
+					open(undefined)
+				}
 			}}
 		>
 			<option value="" disabled>{placeholder}</option>
@@ -137,17 +156,37 @@ export const useAI = function (w: Workspace, preferred?: string, executionHost?:
 					)}
 				</optgroup>
 			))}
-			{connect && <option value="connect">Connect another AI…</option>}
+			{canConnect && available && <option value="connect">Connect another AI…</option>}
 		</select>
 	)
-	return { picker, provider, model: provider?.target.model ?? "", available, supported, error, unavailable: !!value && !provider }
+	const connection = canConnect && (!available || setup) && (
+		<ConnectAI w={w} reload={reload} available={available} choice={setup} choose={open}
+			localPicker={hasModels && !available && picker}
+			useProvider={name => {
+				if (w.desktopId) select(keyOf(w.desktopId, name))
+				open(undefined)
+			}} />
+	)
+	const service = provider?.target.model
+	const settings = !connection && provider && w.desktop && !provider.remote && service && isCloud(service)
+		? <ModelPicker key={service} w={w} provider={service} reload={reload} /> : undefined
+	return {
+		picker, settings, connection, provider, destination: value, model: service ?? "",
+		available, canConnect, error, unavailable: !!value && !provider,
+	}
 }
 
-export const ProviderDetails = function ({ provider }: { provider?: AIProvider }) {
+export const ProviderDetails = function ({ provider, editing }: { provider?: AIProvider; editing?: boolean }) {
 	if (!provider) return null
 	const { catalog, target } = provider
-	if (target.model === "Claude" && catalog.claudeBilling) return <small>{catalog.claudeBilling}</small>
-	if (isCloud(target.model) && target.model !== "ChatGPT")
-		return <small>Your provider’s usage limits and charges may apply.</small>
-	return <PlanUsage chatgpt={catalog.chatgpt} model={target.model} />
+	if (!isCloud(target.model)) return null
+	const menu = target.model === "ChatGPT" ? catalog.chatgpt : catalog.providerModels?.[target.model]
+	const label = modelLabel(menu)
+	return (
+		<div className="row provider-details">
+			{!editing && label && <small><b>{label}</b></small>}
+			{target.model === "ChatGPT" ? <PlanUsage chatgpt={catalog.chatgpt} model={target.model} />
+				: <small>{target.model === "Claude" && catalog.claudeBilling || "Your provider’s usage limits and charges may apply."}</small>}
+		</div>
+	)
 }

@@ -17,8 +17,10 @@ import { loginLink, openLogin } from "./browser-login"
 import { ChatGPTAuthError, onInvalidated } from "./chatgpt-auth"
 import { chatgptStatus, clearModels, connectChatGPT, onPlanLimit, refreshModels, selectModel } from "./chatgpt"
 import { ChatGPTError } from "./chatgpt-responses"
-import { clouds, isCloud, type Cloud } from "./providers"
+import { clouds, effortSchema, isCloud, modelSlug, otherProviders, type Cloud } from "./providers"
+import { chooseModel, menusFor } from "./provider-models"
 import { claudeStatus, refreshClaude } from "./claude"
+import { refreshGrok } from "./grok"
 import { install } from "./provider-install"
 import { available, login, logout } from "./provider-runtime"
 import { randomInt } from "node:crypto"
@@ -85,14 +87,16 @@ onInvalidated(() => {
 	providerChanged()
 })
 onPlanLimit(providerChanged)
-const otherProviders = z.enum(clouds).exclude(["ChatGPT"])
 const providerAction = z.union([
 	z.strictObject({
 		provider: z.literal("ChatGPT"), action: z.literal("login"), method: z.literal("browser"),
 		clientId: z.string().min(1).max(512).optional(), attempt: z.uuid().optional(),
 	}),
 	z.strictObject({ provider: z.literal("ChatGPT"), action: z.literal("refresh") }),
-	z.strictObject({ provider: z.literal("ChatGPT"), action: z.literal("select"), model: z.string().min(1).max(200) }),
+	z.strictObject({
+		provider: z.enum(clouds), action: z.literal("select"), model: modelSlug,
+		effort: effortSchema.optional(), providerSession: z.uuid().optional(),
+	}),
 	z.strictObject({ provider: z.enum(clouds), action: z.literal("logout") }),
 	z.strictObject({
 		provider: otherProviders,
@@ -109,6 +113,7 @@ const providerAction = z.union([
 	}),
 ])
 let models = await localModels()
+await refreshGrok()
 const updateClaude = async function () {
 	if (!connecting.has("Claude") && await refreshClaude(shutdown.signal)) providerChanged()
 }
@@ -453,6 +458,13 @@ const openWorkspace = function (store: Store, name: string, desktopId: string, i
 			try {
 				if (request.action === "logout") {
 					await logout(provider)
+				} else if (request.action === "select") {
+					if (request.providerSession && request.providerSession !== providerSession)
+						throw new Denied("The provider changed. Review your model choice again.")
+					if (request.provider === "ChatGPT") selectModel(request.model, request.effort)
+					else if (!available().includes(request.provider) || !chooseModel(request.provider, request.model, request.effort))
+						throw new Denied("Choose an available model and effort.")
+					providerChanged()
 				} else {
 					const lifetime = AbortSignal.any([signal, shutdown.signal, AbortSignal.timeout(600_000)])
 					const onLink = function (url: string) {
@@ -462,8 +474,7 @@ const openWorkspace = function (store: Store, name: string, desktopId: string, i
 						openLogin(provider, url)
 					}
 					if (request.provider === "ChatGPT") {
-						if (request.action === "select") selectModel(request.model)
-						else if (request.action === "refresh") await refreshModels(lifetime)
+						if (request.action === "refresh") await refreshModels(lifetime)
 						else return json(await connectChatGPT(request.clientId, lifetime, onLink))
 						return json({})
 					}
@@ -480,13 +491,14 @@ const openWorkspace = function (store: Store, name: string, desktopId: string, i
 			} catch (error) {
 				if (error instanceof Denied) throw error
 				if (error instanceof ChatGPTError || error instanceof ChatGPTAuthError) throw new Denied(error.message)
+				if (action === "select") throw new Denied("Could not save the model choice. Check desktop storage.")
 				if (provider === "ChatGPT") throw new Denied("Could not update ChatGPT. Check your connection and desktop storage.")
 				throw new Denied(provider + (action === "login" ? " sign-in did not finish. Try again." : " could not sign out."))
 			} finally {
 				if (provider === "Codex") deviceCode = undefined
 				loginLinks.delete(attempt)
 				connecting.delete(provider)
-				providerChanged()
+				if (action !== "select") providerChanged()
 			}
 			return json({})
 		}
@@ -532,6 +544,10 @@ const openWorkspace = function (store: Store, name: string, desktopId: string, i
 			const enrolled = replication.enrolled(store.workspaceId)
 			const supportsPlan = z.object({ chatgptPlan: z.literal(true) }).safeParse(body).success
 			const supportsClaude = z.object({ claudeCode: z.literal(true) }).safeParse(body).success
+			// Older clients label every model as local in their approval dialog.
+			const online = z.object({ onlineProviders: z.literal(true) }).safeParse(body).success
+				? available().filter(name => (name !== "Claude" || supportsClaude) && (name !== "ChatGPT" || supportsPlan))
+				: []
 			const { connections, legacyViewIds, endedShares, invitations, ...visible } = state
 			const workspace: Workspace = {
 				...visible,
@@ -556,10 +572,8 @@ const openWorkspace = function (store: Store, name: string, desktopId: string, i
 				...(supportsClaude && claudeStatus()),
 				loginLinks: desktop ? Object.fromEntries(loginLinks) : undefined,
 				deviceCode: desktop ? deviceCode : undefined,
-				// Older clients label every model as local in their approval dialog.
-				models: z.object({ onlineProviders: z.literal(true) }).safeParse(body).success
-					? [...models, ...available().filter((name) => (name !== "Claude" || supportsClaude) && (name !== "ChatGPT" || supportsPlan))]
-					: models,
+				models: [...online, ...models],
+				providerModels: menusFor(online, desktop),
 				sandbox,
 				shares: state.shares.map(({ codeHash, ...s }) => s),
 				devices: desktop ? owners.devices.map(({ hash, ...d }) => d) : [],
@@ -635,8 +649,13 @@ const openWorkspace = function (store: Store, name: string, desktopId: string, i
 		peers: () => network.peers(),
 		peerRequest: (...args) => network.peerRequest(...args),
 		sync: () => replication.tick(),
-		current: () => ({ state, revision, models: [...models, ...available()], providerSession, sandbox,
-			chatgpt: chatgptStatus(false), ...claudeStatus() }),
+		current: () => {
+			const online = available()
+			return {
+				state, revision, models: [...online, ...models], providerSession, sandbox,
+				providerModels: menusFor(online, false), chatgpt: chatgptStatus(false), ...claudeStatus(),
+			}
+		},
 	})
 	return {
 		id: store.workspaceId, name, store, api, ai, commit,
@@ -709,6 +728,7 @@ const maintenance = setInterval(async () => {
 				draft.devices = draft.devices.filter(d => d.state === "active" || d.expires > now)
 			})
 		for (const workspace of registry.list()) workspace.maintain(now)
+		if (!connecting.has("Grok") && await refreshGrok()) providerChanged()
 		const list = await localModels()
 		if (list.join() !== models.join()) {
 			models = list

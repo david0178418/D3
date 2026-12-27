@@ -8,6 +8,7 @@ import { prepare, discard, usePreparedPolicy } from "./PreparedActions"
 import { isLocal } from "./offline"
 import { useShellStatus } from "./connection"
 import { Providers } from "./Providers"
+import { RemoteHosts } from "./RemoteAI"
 import { useState, type ReactNode } from "react"
 import { Check, Download, Smartphone } from "lucide-react"
 import { policySchema, subjects, type Result } from "../shared"
@@ -72,13 +73,14 @@ export const Settings = function ({
 						stop the host.
 					</p>
 					<p>
-						Sign in or change the ChatGPT model under Providers on your desktop. Return here to see updated
+						Sign in or change models and effort under Providers on your desktop. Return here to see updated
 						connections and choose a model in your draft.
 					</p>
 					<button onClick={reload}>Refresh connections</button>
 				</section>
 			)}
 			<Providers w={w} reload={reload} />
+			<RemoteHosts w={w} />
 			{w.background && (
 				<section className="card stack">
 					<DesktopSettings />

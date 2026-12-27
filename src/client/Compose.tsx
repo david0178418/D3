@@ -1,11 +1,10 @@
 import { OfflineContext, useModelPause } from "./connection"
 import { isCloud } from "../providers"
 import { ProviderDetails, useAI } from "./RemoteAI"
-import { ConnectAI } from "./Providers"
 import { useContext, useState, type ReactNode, type Ref } from "react"
 import {
-	ArrowUp, ArrowUpRight, Check, ChevronDown, ChevronsLeftRight, ChevronUp, Circle, CircleCheck,
-	Globe, ImagePlus, Info, MessagesSquare, Monitor, PanelsTopLeft, Plug, ShieldCheck, X,
+	ArrowUp, ArrowUpRight, Check, ChevronDown, ChevronsLeftRight, Circle, CircleCheck,
+	Globe, ImagePlus, MessagesSquare, Monitor, PanelsTopLeft, ShieldCheck, X,
 } from "lucide-react"
 import type { Reference } from "../applications"
 import { canBind } from "../bindings"
@@ -79,13 +78,15 @@ export const readImages = async function (files: FileList | null): Promise<[stri
 
 type DraftContent = {
 	text: string
+	destination?: string
 	images?: [string, string]
 	loading?: Promise<[string, string]>
 	error?: string
 }
 
 // The workspace shell keeps the unsent draft through navigation, including provider setup.
-// Only user input belongs here. Context, destination and approvals stay with the composer.
+// Remember the destination, but resolve it against a fresh catalog. Context,
+// provider sessions and approvals stay with the composer.
 export const useNewDraft = function (w?: Workspace) {
 	const scope = JSON.stringify([w?.workspaceId ?? w?.desktopId, w?.deviceId])
 	const [draft, setDraft] = useState<DraftContent & { scope: string }>({ scope, text: "" })
@@ -93,9 +94,9 @@ export const useNewDraft = function (w?: Workspace) {
 	const change = function (next: Partial<DraftContent>) {
 		setDraft((current) => current.scope === scope ? { ...current, ...next } : current)
 	}
-	const attach = async function (files: FileList | null) {
+	const attach = async function (files: FileList | null, destination: string) {
 		const loading = readImages(files)
-		change({ loading, error: undefined })
+		change({ loading, destination, error: undefined })
 		try {
 			const images = await loading
 			setDraft(current => current.loading === loading ? { ...current, images, loading: undefined } : current)
@@ -105,7 +106,8 @@ export const useNewDraft = function (w?: Workspace) {
 	}
 	return {
 		...draft,
-		change: (text: string) => change({ text }),
+		change: (text: string, destination: string) => change({ text, destination }),
+		chooseDestination: (destination: string) => change({ destination }),
 		setImages: (images?: [string, string]) => change({ images, loading: undefined, error: undefined }),
 		attach,
 		// The owner may have left the approval screen and started a new
@@ -155,14 +157,11 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 	const content = newDraft ?? localDraft
 	const { images, setImages, loading, error } = content
 	const prompt = draft?.text ?? content.text
-	const setPrompt = draft?.change ?? content.change
 	const command = draft && prompt.trim().match(/^\/(?:side|btw)(?:\s+(.*))?$/is)
-	const [setup, setSetup] = useState(false)
-	const { picker, model: selected, provider, available, supported, error: hostError, unavailable } = useAI(
-		w, task?.model ?? task?.grant, task?.executionHost ?? task?.grantHost,
-		offline ? undefined : () => setSetup(true),
-	)
-	const canConnect = supported && !!w.desktopId && !offline
+	const {
+		picker, settings, connection, destination, model: selected, provider, available, canConnect, error: hostError, unavailable,
+	} = useAI(w, reload, task?.model ?? task?.grant, task?.executionHost ?? task?.grantHost, newDraft)
+	const setPrompt = draft?.change ?? ((text: string) => content.change(text, destination))
 	const [approve, setApprove] = useState<string>()
 	const [saveResult, setSaveResult] = useState(false)
 	const [remember, setRemember] = useState(false)
@@ -242,7 +241,6 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 			setPrompt("")
 			return
 		}
-		if (!available && canConnect) return setSetup(true)
 		if (pause || !selected) return
 		if (appMode) return setReview(requestScope)
 		if (allowed) return run("granted")
@@ -333,16 +331,11 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 								multiple
 								accept="image/jpeg,image/png,image/webp"
 								onChange={(e) => {
-									void content.attach(e.target.files)
+									void content.attach(e.target.files, destination)
 									e.target.value = ""
 								}}
 							/>
 						</label>
-					)}
-					{canConnect && (setup || (!command && !available)) && (
-						<button className={setup ? "" : "primary"} onClick={() => setSetup(!setup)}>
-							{setup ? <><ChevronUp /> Close setup</> : <><Plug /> Connect AI</>}
-						</button>
 					)}
 					{!command && available && (
 						<div className="model">
@@ -376,21 +369,13 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 					)}
 				</div>
 			</div>
-			{!command && <ProviderDetails provider={provider} />}
+			{!command && settings}
+			{!command && <ProviderDetails provider={provider} editing={!!settings} />}
 			{pause && <small>{pause}</small>}
 			{!offline && !canConnect && <small>Update the connected desktop to choose an AI provider.</small>}
 			{canConnect && !available && unavailable && <small>The selected AI provider is unavailable.</small>}
 			{hostError && <small>Couldn’t check other desktops. D3 will check again.</small>}
-			{canConnect && setup && <ConnectAI w={w} reload={reload} />}
-			{!command && !pause && !setup && canConnect && !available && (
-				prompt.trim() || images ? (
-					<p className="draft-notice">
-						<Info /> Your draft stays here while you connect AI. You’ll review it before sending.
-					</p>
-				) : (
-					<small>Custom requests use AI. You’ll review your first request before sending.</small>
-				)
-			)}
+			{!command && connection}
 			{!command && !appMode && selected && (
 				<details className="draft-options">
 					<summary>Advanced options{saveResult && " · Saving the next result separately"}</summary>

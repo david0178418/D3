@@ -1,10 +1,10 @@
-import { ChevronRight, Globe, Monitor, ShieldCheck } from "lucide-react"
+import { Check, ChevronDown, X } from "lucide-react"
 import { CopyField, LoginLink } from "./CopyField"
 import { ChatGPT } from "./ChatGPT"
-import { useEffect, useRef, useState } from "react"
-import { clouds, destination, isCloud, type Cloud } from "../providers"
+import { useEffect, useRef, useState, type ReactNode } from "react"
+import { destination, isCloud, signIns, type Cloud } from "../providers"
 import { call, type Panel } from "./api"
-import { RemoteHosts } from "./RemoteAI"
+import { ModelPicker, modelLabel } from "./ModelPicker"
 
 const setup = {
 	Codex: {
@@ -20,7 +20,7 @@ const setup = {
 		placeholder: "Cursor key with cli:session access",
 	},
 	Claude: {
-		description: "D3 runs Claude Code and uses Anthropic’s installer if needed. Choose your Claude plan to use subscription limits. Console and API key usage are billed separately. Console sign-in requires permission to create an API key.",
+		description: "D3 runs Claude Code and uses Anthropic’s installer if needed. For Sonnet 5.6, use version 2.1.354 or later. Choose your Claude plan to use subscription limits. Console and API key usage are billed separately. Console sign-in requires permission to create an API key.",
 		browser: "Sign in with a Claude subscription",
 		key: "Anthropic API key · API billing",
 		placeholder: "Anthropic API key",
@@ -77,6 +77,9 @@ const Provider = function ({ provider, w, reload }: Setup & { provider: Exclude<
 				<span>{connected ? "Connected" : stale ? "Unavailable" : pending ? "Signing in…" : "Signed out"}</span>
 			</div>
 			{provider === "Claude" && connected && w.claudeBilling && <small>{w.claudeBilling}</small>}
+			{connected && (w.desktop
+				? <ModelPicker w={w} provider={provider} reload={reload} disabled={pending} />
+				: <small>{modelLabel(w.providerModels?.[provider])}</small>)}
 			{stale && <small>Claude Code couldn’t verify this connection. Sign out on the desktop before reconnecting.</small>}
 			{w.desktop && !disconnect && (
 				<>
@@ -115,104 +118,97 @@ const Provider = function ({ provider, w, reload }: Setup & { provider: Exclude<
 	)
 }
 
-const OnlineProviders = function ({ w, reload, inline }: Setup & { inline?: boolean }) {
-	const [choice, select] = useState<Cloud>("ChatGPT")
-	const providers = inline ? [choice] : clouds
+const OnlineProvider = function ({ provider, w, reload }: Setup & { provider: Cloud }) {
+	return provider === "ChatGPT"
+		? <ChatGPT w={w} reload={reload} />
+		: <Provider provider={provider} w={w} reload={reload} />
+}
+
+const Advanced = function ({ w, reload, localPicker }: Setup & { localPicker?: ReactNode }) {
+	const local = w.models.filter(model => !isCloud(model))
 	return (
-		<>
-			{inline && (
-				<label className="row">
-					Provider
-					<select value={choice} onChange={({ target }) => {
-						if (isCloud(target.value)) select(target.value)
-					}}>
-						{clouds.toSorted().map((name) => (
-							<option key={name} value={name}>{name === "Grok" ? "Grok Build" : name}</option>
-						))}
-					</select>
-				</label>
-			)}
-			<small>
-				{!w.desktop && "Manage sign-ins on the desktop. "}
-				All paired owner devices can use connected providers. Review each online request before sending.
-				Your provider’s usage limits and charges may apply.
-			</small>
-			{providers.map((provider) => provider === "ChatGPT"
-				? <ChatGPT key={provider} w={w} reload={reload} />
-				: <Provider key={provider} provider={provider} w={w} reload={reload} />)}
-		</>
+		<div className="stack">
+			<div className="stack local-provider">
+				<b>Ollama on {w.desktop ? "this desktop" : "the connected desktop"}</b>
+				{!local.length && <p>Start Ollama and install a local GGUF model that supports structured output.</p>}
+				{localPicker || (local.length > 0 && <p>{local.join(", ")}</p>)}
+				<small>D3 checks for models automatically. Ollama runs requests on the selected desktop.</small>
+			</div>
+			{w.desktop && !local.length && <CopyField label="Ollama download page" value="https://ollama.com/download" />}
+			<Provider provider="Codex" w={w} reload={reload} />
+		</div>
 	)
+}
+
+const notice = "Paired owner devices can use connected providers. Usage limits and charges may apply."
+
+export type SetupChoice = (typeof signIns)[number] | "advanced" | "choose"
+type ConnectProps = Setup & {
+	choice?: SetupChoice
+	choose: (choice?: SetupChoice) => void
+	useProvider: (provider: Cloud) => void
+	available: boolean
+	localPicker: ReactNode
 }
 
 const reveal = function (element: HTMLElement | null) {
 	element?.scrollIntoView({ block: "nearest" })
 }
 
-export const ConnectAI = function ({ w, reload }: Setup) {
-	const local = w.models.filter((model) => !isCloud(model))
+export const ConnectAI = function ({ w, reload, available, choice, choose, useProvider, localPicker }: ConnectProps) {
+	const selected = choice === "advanced" ? "Codex" : choice === "choose" ? undefined : choice
+	if (!w.desktop) return (
+		<div className="stack connect-ai">
+			<small>Sign in to ChatGPT, Claude, or Grok under Settings → Providers on the connected desktop. Then refresh here.</small>
+			<div className="row">
+				<button onClick={reload}>Refresh connections</button>
+				{available && <button onClick={() => choose()}>Close</button>}
+			</div>
+		</div>
+	)
 	return (
-		<section className="card connect-ai" ref={reveal}>
-			<h2>Connect AI</h2>
-			<small>Choose where to run your request. Connecting won’t send your draft.</small>
-			<details onToggle={({ currentTarget }) => currentTarget.open && reveal(currentTarget)}>
-				<summary>
-					<span className="provider-icon"><Monitor /></span>
-					<span className="grow">
-						<b>Ollama on {w.desktop ? "this computer" : "the connected desktop"}</b>
-						<small>
-							{local.length
-								? `${local.length} local ${local.length === 1 ? "model" : "models"} available beside your draft.`
-								: "Uses a local model. Start Ollama and install a model to continue."}
-						</small>
-					</span>
-					<ChevronRight />
-				</summary>
-				<div className="stack">
-					<small>
-						Start Ollama on {w.desktop ? "this computer" : "the connected desktop"} and install a local GGUF
-						model that supports structured output. D3 checks for models automatically.
-						Choose one beside your draft when it appears.
-					</small>
-					{w.desktop && !local.length && <CopyField label="Ollama download page" value="https://ollama.com/download" />}
-				</div>
-			</details>
-			<details onToggle={({ currentTarget }) => currentTarget.open && reveal(currentTarget)}>
-				<summary>
-					<span className="provider-icon online"><Globe /></span>
-					<span className="grow">
-						<b>Online providers</b>
-						<small>ChatGPT, Claude, Codex or Grok Build. Usage limits and charges may apply.</small>
-					</span>
-					<ChevronRight />
-				</summary>
-				<div className="stack">
-					{w.desktop ? <OnlineProviders w={w} reload={reload} inline /> : (
-						<small>
-							Open Settings → Providers on the connected desktop to sign in or choose a ChatGPT model.
-							Then choose the connection beside your draft here.
-						</small>
+		<section className="connect-ai">
+			<div className="row sign-ins">
+				<b>{available ? "Connect AI" : "Sign in to use AI"}</b>
+				{signIns.map(provider => (
+					<button key={provider} className={choice === provider ? "chosen" : ""}
+						onClick={() => choose(choice === provider ? undefined : provider)}>
+						{w.models.includes(provider) && <Check />}{provider}
+					</button>
+				))}
+				<button className="plain" onClick={() => choose(choice === "advanced" ? undefined : "advanced")}>
+					Advanced <ChevronDown />
+				</button>
+				{choice && <button className="plain" title="Close setup" onClick={() => choose()}><X /></button>}
+			</div>
+			{choice && choice !== "choose" && (
+				<div className="stack card setup-panel" ref={reveal} key={choice}>
+					<small>{notice} Signing in won’t send your draft.</small>
+					{choice === "advanced"
+						? <Advanced w={w} reload={reload} localPicker={localPicker} />
+						: <OnlineProvider w={w} provider={choice} reload={reload} />}
+					{selected && w.models.includes(selected) && (
+						<div className="row">
+							<button className="primary" onClick={() => useProvider(selected)}>Use {selected}</button>
+						</div>
 					)}
 				</div>
-			</details>
-			{!w.desktop && <button onClick={reload}>Refresh connections</button>}
-			<p className="draft-notice">
-				<ShieldCheck /> Before sending, review the provider, model and information you’ll share.
-			</p>
+			)}
+			{!choice && <small>You’ll review your request before sending it.</small>}
 		</section>
 	)
 }
 
 export const Providers = function ({ w, reload }: Setup) {
-	const local = w.models.filter((model) => !isCloud(model))
 	return (
 		<section className="card stack">
 			<h2>Providers</h2>
-			<RemoteHosts w={w} />
-			<div>
-				<b>Ollama · {w.desktop ? "This desktop" : "Connected desktop"} · {w.desktopId?.slice(0, 8)}</b>
-				<p>{local.join(", ") || "Start Ollama with a local model on your desktop."}</p>
-			</div>
-			<OnlineProviders w={w} reload={reload} />
+			<small>{notice} Change the model and effort on the desktop for all its workspaces.</small>
+			{signIns.map(provider => <OnlineProvider key={provider} provider={provider} w={w} reload={reload} />)}
+			<details className="advanced-providers">
+				<summary>Advanced · Ollama and Codex</summary>
+				<Advanced w={w} reload={reload} />
+			</details>
 		</section>
 	)
 }
