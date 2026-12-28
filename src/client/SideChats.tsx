@@ -47,7 +47,7 @@ export const useSideChats = function (task?: Task, request?: { id: string }) {
 }
 
 const Preview = function ({ review }: { review: Review }) {
-	const { parent, resource, history, question } = review.input
+	const { parent, history, question } = review.input
 	return (
 		<>
 			<p>
@@ -56,15 +56,6 @@ const Preview = function ({ review }: { review: Review }) {
 			</p>
 			<div className="quote">{question}</div>
 			<HistoryPreview history={parent} label="Main conversation" />
-			{resource && (
-				<details>
-					<summary>
-						{resource.title} · v{resource.version}
-						{resource.truncated && " · excerpt only"}
-					</summary>
-					<div className="message-preview">{resource.text}</div>
-				</details>
-			)}
 			<HistoryPreview history={history} label="Side chat" />
 		</>
 	)
@@ -109,7 +100,7 @@ export const SidePanel = function ({ task, w, busy, send, side, add, reload }: P
 
 	const prepare = function () {
 		if (review || !ready || !provider) return
-		const target = chat ? { chat: chat.id, version } : { context: sideContext(w.items, task) }
+		const target = chat ? { chat: chat.id, version } : { context: sideContext(task) }
 		setError("")
 		setReview({
 			provider, revision: w.revision,
@@ -117,7 +108,7 @@ export const SidePanel = function ({ task, w, busy, send, side, add, reload }: P
 				op: "askSide", task: task.id, target, prompt: prompt.trim(), model,
 				providerSession: isCloud(model) ? provider.target.providerSession : undefined,
 			},
-			input: sideInput(w.items, task, target, prompt),
+			input: sideInput(task, target, prompt),
 		})
 	}
 	const stale = review && (review.revision !== w.revision ||

@@ -19,17 +19,16 @@ import {
 } from "lucide-react"
 import { z } from "zod"
 import {
-	latest,
 	modelAction,
 	pending,
-	resolveResource,
 	resultSchema,
 	runningTurn,
 	type Action,
 	type Item,
 	type Workspace,
 } from "../shared"
-import { records, sourceFields } from "../bindings"
+import { records } from "../bindings"
+import type { SavedTemplate } from "../templates"
 import { section } from "../lifecycle"
 import { PendingContext, OfflineContext, submitModel, checkSubmission, clearSubmission } from "./connection"
 import { PreparedActions } from "./PreparedActions"
@@ -43,25 +42,20 @@ import {
 	refreshCopy,
 	project,
 	queueAction,
-	queueRow,
-	hasCopy,
 	forgetCopy,
 	type Copy,
 } from "./offline"
-import type { Mutation } from "../applications"
-import { ownerReceiptSchema } from "../owner-protocol"
 import { ManagedFailure } from "../managed-protocol"
 import { authorizationRefused, call, chooseWorkspace, date, hosted, params, RequestDenied, workspaceKey, selectionChanged, ownerKey, Incompatible, Unavailable } from "./api"
-import { Compose, Examples, useNewDraft } from "./Compose"
-import { PickerExamples } from "./Composition"
+import { Compose, Drafts, useNewDraft, type DraftContent } from "./Compose"
 import { Navigation, QuickNav } from "./Navigation"
-import { StarterHome, isEmptyDashboard } from "./StarterHome"
+import { StarterHome, Starters } from "./StarterHome"
 import { catalog, itemType, viewMatches } from "./item-labels"
 import { AppIcon, Audience, iconName } from "./AppIcons"
 import { Apps, type Open } from "./Apps"
 import { AppScreen } from "./AppScreen"
 import { TemplateGallery } from "./Templates"
-import { Work, ReplyDrafts } from "./Work"
+import { Work } from "./Work"
 import { isRoot, resolveView } from "../resource-views"
 import { GuestPage } from "./Sharing"
 import { Settings } from "./Settings"
@@ -123,15 +117,10 @@ const Pair = function ({ invitation }: { invitation?: string }) {
 }
 
 const searchable = function (item: Item, items: Item[]) {
-	if (item.kind === "data") return (item.title + " " + JSON.stringify(records(item))).toLowerCase()
-	if (item.kind === "application") {
-		const data = items.find((i) => i.id === item.data)
-		if (data?.kind === "data") return (item.title + " " + JSON.stringify(records(data))).toLowerCase()
-	}
-	const r = resolveResource(items, item)
-	const data =
-		item.kind === "task" ? item.messages.map((m) => m.text) : r?.history.filter((v) => v.kind !== "compare")
-	return [item.title, JSON.stringify(data), r?.choice?.note].join(" ").toLowerCase()
+	const data = item.kind === "data" ? item : item.kind === "application" ? items.find(i => i.id === item.data) : undefined
+	const text = item.kind === "task" ? item.messages.map(m => m.text) :
+		data?.kind === "data" ? records(data).map(({ file, ...row }) => ({ ...row, file: file?.name })) : []
+	return [item.title, JSON.stringify(text)].join(" ").toLowerCase()
 }
 
 const matchingChat = function (item: Item, query: string) {
@@ -181,7 +170,7 @@ const App = function () {
 	const [w, setW] = useState<Workspace>()
 	const newDraft = useNewDraft(w)
 	const appDraft = useNewDraft(w)
-	const [drafts, update] = useState<Record<string, string>>({})
+	const [drafts, update] = useState<Record<string, DraftContent>>({})
 	const [creating, setCreating] = useState("")
 	const [locked, setLocked] = useState(false)
 	const refused = useSyncExternalStore(subscribeManagedLock, managedLocked)
@@ -201,9 +190,9 @@ const App = function () {
 	const [storage, setStorage] = useState("")
 	const [alternatives, setAlternatives] = useState<Unavailable["alternatives"]>([])
 	const [previous, setPrevious] = useState<Copy>()
-	const [draft, setDraft] = useState<{ source: string; mutation: Mutation }>()
-	const composing = [newDraft, appDraft].some(draft => draft.text || draft.images || draft.loading) || Object.values(drafts).some(Boolean)
-	useDesktopActivity(!!w?.background, busy || composing || !!draft || !!copy?.pending.length)
+	const [starter, chooseStarter] = useState<SavedTemplate>()
+	const composing = [newDraft, appDraft, ...Object.values(drafts)].some(draft => draft.text || draft.attachments?.length || draft.loading)
+	useDesktopActivity(!!w?.background, busy || composing || !!copy?.pending.length)
 	const sending = useRef(false)
 	const invitation = params.get("pair") ?? undefined
 	const load = async function (force = true) {
@@ -262,7 +251,6 @@ const App = function () {
 					setLocked(true)
 					setW(undefined)
 					setCopy(undefined)
-					setDraft(undefined)
 					update({})
 					return
 				}
@@ -400,6 +388,7 @@ const App = function () {
 	}, [copy])
 	const open = function (id: string, page = "Home", chat?: string, view?: string) {
 		setCreating("")
+		chooseStarter(undefined)
 		const row = id ? w?.items.find(item => item.id === id) ?? w?.index?.find(entry => entry.id === id) : undefined
 		if (row?.kind === "application" && row.personalFor) {
 			view = id
@@ -407,7 +396,7 @@ const App = function () {
 		}
 		selectItem(id)
 		if (!offline) {
-			const visit = row?.kind === "resource" || row?.kind === "application" ? id :
+			const visit = row?.kind === "application" ? id :
 				!id && page === "Home" ? w?.home?.resourceId : undefined
 			// Count intentional opening separately from the browser's cache
 			// LRU. A refreshed card or a background sync never comes here.
@@ -497,7 +486,7 @@ const App = function () {
 	const items = w.items
 		.filter(i => !hidden.has(i.id))
 		.filter((i) => !(i.kind === "application" && i.personalFor) && !(i.kind === "data" && attached.has(i.id)))
-		.sort((a, b) => Number(pending(w.items, b)) - Number(pending(w.items, a)) || b.updated - a.updated)
+		.sort((a, b) => Number(pending(b)) - Number(pending(a)) || b.updated - a.updated)
 	const selectedItem = w.items.find((i) => i.id === selected)
 	const owner = selectedItem?.kind === "application" && selectedItem.personalFor
 	const item = owner ? w.items.find((i) => i.id === owner) : selectedItem
@@ -508,7 +497,7 @@ const App = function () {
 	const remote = remoteRows(w, tab, query, now, matchingViews)
 	const visible = items.filter((i) => {
 		if (search) {
-			if (matchingViews.has(i.id) || itemType(resolveResource(w.items, i) ?? i).toLowerCase().includes(query) || searchable(i, w.items).includes(query)) return true
+			if (matchingViews.has(i.id) || itemType(i).toLowerCase().includes(query) || searchable(i, w.items).includes(query)) return true
 			const match = matchingChat(i, query)
 			if (match) chatMatches.set(i.id, match.id)
 			return !!match
@@ -524,8 +513,8 @@ const App = function () {
 					const match = chatMatches.get(i.id)
 					const view = matchingViews.get(i.id)
 					const status = section(i.life, now)
-					const waiting = pending(w.items, i)
-					const type = itemType(resolveResource(w.items, i) ?? i)
+					const waiting = pending(i)
+					const type = itemType(i)
 					const data = i.kind === "application" && w.items.find((d) => d.id === i.data)
 					const copy = data && data.kind === "data" && data.replica
 					const access = copy && (copy.access === "read" ? "View only" : "Shared")
@@ -550,7 +539,7 @@ const App = function () {
 								{i.life.pinned && <Pin />}
 								{i.kind === "task" && (i.status === "working" || i.sideChats?.some(runningTurn)) && <i className="spin" title="Working" />}
 								{waiting ? (
-									<span className="tag">{i.kind === "task" ? "Review" : "Choose"}</span>
+									<span className="tag">Review</span>
 								) : (
 									i.kind === "task" && <small>{i.sideChats?.some(runningTurn) ? "Side chat working" : i.status}</small>
 								)}
@@ -562,62 +551,30 @@ const App = function () {
 			</div>
 		)
 	}
-	const changeRow = async function (source: string, mutation: Mutation) {
-		if (sending.current || !w) return
-		sending.current = true
-		setBusy(true)
-		setError("")
-		try {
-			if (hasCopy(w)) await queueRow(w, source, mutation)
-			else {
-				const item = w.items.find((i) => i.id === source)
-				if (item?.kind !== "resource") throw Error("This item is unavailable.")
-				ownerReceiptSchema.parse(
-					await call("/owner-write", {
-						source,
-						mutation,
-						fields: sourceFields(item),
-						operation: crypto.randomUUID(),
-						workspaceId: w.workspaceId,
-						deviceId: w.deviceId,
-						checkpoint: w.checkpoint,
-					}),
-				)
-			}
-			setDraft(undefined)
-			if (!hasCopy(w)) await load()
-		} catch (e) {
-			setError("Not saved. " + String(e))
-			if (hasCopy(w)) setDraft({ source, mutation })
-		} finally {
-			sending.current = false
-			setBusy(false)
-		}
-	}
 	const props = {
 		w,
 		send,
-		busy: busy || !!draft,
+		busy,
 		open,
 		reload: load,
-		changeRow: w.workspaceId ? changeRow : undefined,
 	}
 	const atHome = tab === "Home" && !search && !selected
 	const home = atHome && w.home ? resolveView(w.items, w.home) : undefined
-	const starter = home?.kind === "application" && isEmptyDashboard(w.items, home) ? home : undefined
-	const homeApp = !starter && home && w.items.find(entry => entry.id === w.home?.resourceId)
+	const onboarding = atHome && !w.home
+	const homeApp = home && w.items.find(entry => entry.id === w.home?.resourceId)
 	const app = homeApp || item
-	const openedApp = app && app.kind !== "task" && app.kind !== "data" ? app : undefined
+	const openedApp = app?.kind === "application" ? app : undefined
 	const missing = w.index?.some(row => row.id === selected)
 		? offline ? "Not saved here. Reconnect to open this item." : "Opening…"
 		: "This item is unavailable"
 	const heading = search ? "Search results" : selected ? missing : tab === "Archive" ? "Archived" : tab
 	const caption = search ? "All work" : tab === "New conversation" ? "Conversations" :
 		new Date(now).toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" })
-	const openHome = function () {
-		if (w.home) open(w.home.resourceId, "Home", undefined, w.home.viewId === w.home.resourceId ? "" : w.home.viewId)
-	}
-	const examples = <><Audience w={w} /><Examples send={send} busy={props.busy} /></>
+	const examples = <section className="stack">
+		<div className="row between"><h2>Try an example</h2><small>No AI or sign-in needed</small></div>
+		<Audience w={w} />
+		<Starters choose={template => { open("", "Templates"); chooseStarter(template) }} />
+	</section>
 	const pin = (id: string) => w.index && <SelectivePin copy={copy} id={id} reload={load} />
 	const history = historyTabs.some(({ name }) => name === tab)
 	const unread = new Set(entries.flatMap(item =>
@@ -646,7 +603,7 @@ const App = function () {
 								<X />
 							</button>
 						</div>
-						<WorkspaceSwitcher w={w} busy={busy || !!draft} />
+						<WorkspaceSwitcher w={w} busy={busy} />
 						<GuestSwitcher />
 						<button className="primary" onClick={() => open("", "New conversation")}>
 							<Plus /> New conversation
@@ -694,13 +651,6 @@ const App = function () {
 						<PreparedActions w={w} open={open} />
 						{storage && <p className="danger">{storage}</p>}
 						{recovery}
-						{draft && (
-							<div className="card">
-								Unsaved · {JSON.stringify(draft.mutation)}
-								<button onClick={() => changeRow(draft.source, draft.mutation)}>Try saving again</button>
-								<button onClick={() => setDraft(undefined)}>Discard</button>
-							</div>
-						)}
 						{copy && (offline || copy.pending.length > 0) && (
 							<Sync copy={copy} reload={load} offline={offline} />
 						)}
@@ -743,22 +693,23 @@ const App = function () {
 						) : tab === "Apps" && !selected ? (
 							<Apps {...props} now={now} />
 						) : tab === "Templates" && !selected ? (
-							<TemplateGallery {...props} />
+							<TemplateGallery {...props} initial={starter} />
 						) : tab === "Settings" ? (
 							<Settings {...props}>
 								{(previous || copy) && <SelectiveStorage copy={copy ?? previous} reload={load} />}
 								{copy && <Recovery live={w} copy={copy} reload={load} />}
 							</Settings>
 						) : (
-							<div className={starter ? "stack page starter" : "stack page"}>
-								{starter ? (
-									<StarterHome {...props} dashboard={starter} openHome={openHome}>
+							<div className={onboarding ? "stack page starter" : "stack page"}>
+								{onboarding ? (
+									<>
+										<StarterHome {...props} now={now} />
 										{examples}
 										<section className="stack">
 											<h2>Have your own idea?</h2>
 											<Compose {...props} newDraft={newDraft} />
 										</section>
-									</StarterHome>
+									</>
 								) : atHome ? (
 									<div className="card stack">
 										<h1>Home is unavailable</h1>
@@ -787,7 +738,7 @@ const App = function () {
 									{tab === "New app" && <small>Describe what you want. Your new app opens when it’s ready.</small>}
 									<Compose {...props} createApp={tab === "New app"} newDraft={tab === "New app" ? appDraft : newDraft} />
 								</>}
-								{!compose && !selected && visible.length > 0 && rows(visible)}
+								{!atHome && !compose && !selected && visible.length > 0 && rows(visible)}
 								{tab === "New conversation" && examples}
 								{!selected && <SelectiveRows rows={remote} matches={matchingViews} open={open} offline={offline} />}
 								{!visible.length && !remote.length && !atHome && !selected && !compose && (
@@ -806,9 +757,9 @@ const App = function () {
 			</PendingContext>
 		</OfflineContext>
 	)
-	return <ReplyDrafts value={{ drafts, update }}>
-		<PickerExamples value={examples}>{workspace}</PickerExamples>
-	</ReplyDrafts>
+	return <Drafts value={{ drafts, update }}>
+		{workspace}
+	</Drafts>
 }
 const root = document.getElementById("root")
 if (!root) throw Error("Workspace unavailable")

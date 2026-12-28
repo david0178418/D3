@@ -2,11 +2,10 @@ import { isDeepStrictEqual } from "node:util"
 import { z } from "zod"
 import { digest } from "./storage"
 import { fieldsFor, validRows, type AppRow, type Values } from "./applications"
-import { sourceFields, sourceRows } from "./bindings"
+import { records } from "./bindings"
 import { currentField } from "./layout-data"
-import { type DataResource, latest, type Resource, viewSchema } from "./shared"
+import type { DataResource } from "./shared"
 
-type Source = DataResource | Resource
 const same = function (a: unknown, b: unknown) {
 	return isDeepStrictEqual(a, b) || JSON.stringify(a) === JSON.stringify(b)
 }
@@ -39,8 +38,8 @@ const fieldClock = function (entry: Clocks[string], key: string) {
 
 // Field clocks must follow a renamed field, never a new one that reuses
 // its old name. Unversioned clocks describe the original definition.
-const alignClock = function (source: Source, row: AppRow, stamp?: Clocks[string]) {
-	if (!stamp?.fields || source.kind !== "data" || !source.definitions ||
+const alignClock = function (source: DataResource, row: AppRow, stamp?: Clocks[string]) {
+	if (!stamp?.fields || !source.definitions ||
 		stamp.definition === source.definitions.at(-1)?.id) return stamp
 	const prior = stamp.definition ?
 		source.definitions.find((d) => d.id === stamp.definition) : source.definitions[0]
@@ -51,12 +50,45 @@ const alignClock = function (source: Source, row: AppRow, stamp?: Clocks[string]
 	return { ...stamp, fields: Object.fromEntries(renamed) }
 }
 
+const fieldHashes = function (row: AppRow) {
+	return Object.entries(row.values).map(([key, value]) => [key, digest(JSON.stringify(value))] as const)
+}
+
+// Two desktops can independently receive the same creation before syncing.
+// Its seed values precede every edit on either desktop. Starting from them
+// also tracks rows deleted before the first capture.
+const initialClocks = function (source: DataResource): Clocks {
+	const initial = byId(source.history[0]?.rows ?? [])
+	const baseline: Clocks = Object.fromEntries([...initial.values()].map(row => [row.id, {
+		clock: {}, definition: source.definitions?.[0]?.id,
+		fields: Object.fromEntries(fieldHashes(row).map(([key, hash]) => [key, { hash }])),
+	}]))
+	// An edit and a subsequent undo before the first capture are still a
+	// local decision. Only untouched seed fields get the shared baseline.
+	for (const change of source.history.slice(1)) {
+		if (change.reset) {
+			for (const stamp of Object.values(baseline)) stamp.fields = {}
+			break
+		}
+		const removed = change.removed && baseline[change.removed]
+		if (removed) removed.fields = {}
+		for (const row of change.rows) {
+			const fields = baseline[row.id]?.fields
+			const seed = initial.get(row.id)
+			if (!fields || !seed) continue
+			for (const name of Object.keys(fields))
+				if (row.values[name] !== seed.values[name]) delete fields[name]
+		}
+	}
+	return baseline
+}
+
 // A history replay can interleave branches, so its common prefix isn't a
 // causal ancestor. Track the last edit of each field, including edits which
 // restore an earlier value, and retain deletion clocks for missing rows.
-export const trackRecords = function (source: Source, clock: Clock, prior: Clocks = {}, other?: Clocks) {
-	if (source.kind === "data" ? !!source.replica : !source.rowHistory || latest(source).kind === "compare") return
-	const rows = byId(sourceRows(source))
+export const trackRecords = function (source: DataResource, clock: Clock, prior = initialClocks(source), other?: Clocks) {
+	if (source.replica) return
+	const rows = byId(records(source))
 	const result: Clocks = {}
 	for (const id of new Set([...rows.keys(), ...Object.keys(prior), ...Object.keys(other ?? {})])) {
 		const row = rows.get(id)
@@ -67,7 +99,7 @@ export const trackRecords = function (source: Source, clock: Clock, prior: Clock
 			result[id] = { clock: merged ?? (a && !a.fields ? a.clock : clock) }
 			continue
 		}
-		const hashes = Object.entries(row.values).map(([key, value]) => [key, digest(JSON.stringify(value))] as const)
+		const hashes = fieldHashes(row)
 		const unchanged = a?.fields && hashes.every(([key, hash]) => a.fields?.[key]?.hash === hash)
 		const revision = merged ?? (unchanged ? a.clock : clock)
 		const fields = Object.fromEntries(hashes.map(([key, hash]) => {
@@ -79,7 +111,7 @@ export const trackRecords = function (source: Source, clock: Clock, prior: Clock
 		}))
 		result[id] = {
 			clock: revision, fields,
-			definition: source.kind === "data" ? source.definitions?.at(-1)?.id : undefined,
+			definition: source.definitions?.at(-1)?.id,
 		}
 	}
 	return result
@@ -118,7 +150,7 @@ const mergeRows = function (
 			if (y || keep) alternative.push(row)
 			continue
 		}
-		if (x.collection !== y.collection) return
+		if (x.collection !== y.collection || !same(x.file, y.file)) return
 		// An absent optional value is unknown. Adding it on one peer
 		// should not conflict with a change to another field.
 		const chosen = { ...y.values, ...x.values }
@@ -146,48 +178,33 @@ const mergeRows = function (
 	return { primary, alternative: same(primary, alternative) ? undefined : alternative }
 }
 
-const structure = function (item: Source) {
+const structure = function (item: DataResource) {
 	const { updated, receipts, history, ...metadata } = item
-	if ("rowHistory" in metadata) delete metadata.rowHistory
 	return metadata
 }
 
-const withRows = function (item: Source, rows: AppRow[]): Source | undefined {
-	if (item.kind === "data") {
-		if (!validRows(item, rows)) return
-		const data = { ...item, history: [...item.history] }
-		const final = byId(rows)
-		const replay = byId(sourceRows(data))
-		for (const id of replay.keys()) if (!final.has(id)) data.history.push({ removed: id, rows: [] })
-		const changed = rows.filter((row) => !same(row, replay.get(row.id)))
-		if (changed.length) data.history.push({ rows: changed })
-		return data
-	}
-	if (!item.rowHistory) return
-	const kind = latest(item).kind
-	const values = rows.map((r) => r.values)
-	const view = viewSchema.safeParse(
-		kind === "document" && rows.length === 1 ? { kind, ...values[0] } :
-			kind === "list" ? { kind, rows: values } : { kind, bars: values },
-	)
-	if (!view.success) return
-	return {
-		...item, history: [...item.history, view.data],
-		rowHistory: [...item.rowHistory, rows.map(({ id, version }) => ({ id, version }))],
-	}
+const withRows = function (item: DataResource, rows: AppRow[]): DataResource | undefined {
+	if (!validRows(item, rows)) return
+	const data = { ...item, history: [...item.history] }
+	const final = byId(rows)
+	const replay = byId(records(data))
+	for (const id of replay.keys()) if (!final.has(id)) data.history.push({ removed: id, rows: [] })
+	const changed = rows.filter((row) => !same(row, replay.get(row.id)))
+	if (changed.length) data.history.push({ rows: changed })
+	return data
 }
 
 // Choosing the other branch is a fresh edit. Keep later independent edits
 // and advance row versions so previously opened forms cannot overwrite it.
-export const resolveRecords = function (atConflict: AppRow[], choice: Source, current: Source) {
+export const resolveRecords = function (atConflict: AppRow[], choice: DataResource, current: DataResource) {
 	if (!same(structure(choice), structure(current))) return
-	const rows = mergeRows(atConflict, sourceRows(choice), sourceRows(current))
+	const rows = mergeRows(atConflict, records(choice), records(current))
 	if (rows) return withRows({ ...current, updated: Date.now() }, rows.primary)
 }
 
-export const combinedReceipts = function (a: Source, b: Source) {
-	const receipts = new Map((a.receipts ?? []).map((r) => [r.operation, r]))
-	for (const r of b.receipts ?? []) {
+export const combinedReceipts = function (a: DataResource, b: DataResource) {
+	const receipts = new Map(a.receipts.map((r) => [r.operation, r]))
+	for (const r of b.receipts) {
 		const prior = receipts.get(r.operation)
 		if (prior && !same(prior, r)) {
 			if (prior.digest !== r.digest || (prior.row && r.row && prior.row.id !== r.row.id)) return
@@ -209,17 +226,17 @@ export const combinedReceipts = function (a: Source, b: Source) {
 
 // Translate through a known ancestor only. A field that no longer fits,
 // a missing parent or an ambiguous insert needs a whole-app choice.
-const alignRows = function (target: DataResource, prior: Source, stamps: Clocks) {
+const alignRows = function (target: DataResource, prior: DataResource, stamps: Clocks) {
 	const definitions = target.definitions
-	const existing = prior.kind === "data" ? prior.definitions?.at(-1) : undefined
+	const existing = prior.definitions?.at(-1)
 	const before = existing ? definitions?.find((d) => d.id === existing.id) : definitions?.[0]
 	if (!before || before.id === definitions?.at(-1)?.id) return
 	if (!existing && !same(before.fields.map(({ name, type }) => ({ name, type })),
-		sourceFields(prior).map(({ name, type }) => ({ name, type })))) return
-	const rowsById = byId(sourceRows(target))
+		prior.fields.map(({ name, type }) => ({ name, type })))) return
+	const rowsById = byId(records(target))
 	const rows: AppRow[] = []
 	const clocks = { ...stamps }
-	for (const row of sourceRows(prior)) {
+	for (const row of records(prior)) {
 		const oldFields = fieldsFor(before, row.collection)
 		const current = fieldsFor(target, row.collection)
 		if (!oldFields || !current) return
@@ -247,30 +264,26 @@ const alignRows = function (target: DataResource, prior: Source, stamps: Clocks)
 	return { rows, clocks }
 }
 
-export const mergeRecords = function (a: Source, b: Source, left: Clocks, right: Clocks) {
-	if ((a.kind === "data" && a.replica) || (a.kind === "resource" && latest(a).kind === "compare")) return
+export const mergeRecords = function (a: DataResource, b: DataResource, left: Clocks, right: Clocks) {
+	if (a.replica || b.replica) return
+	// The same creation ID with different seed records is a competing
+	// adoption, not a retry. Keep both versions for the owner to review.
+	if (!same(a.history[0], b.history[0])) return
 	const revised = !same(structure(a), structure(b))
-	const aligned = revised && a.kind === "data" ? alignRows(a, b, right) : undefined
+	const aligned = revised ? alignRows(a, b, right) : undefined
 	if (revised && !aligned) return
-	const merged = mergeRows([], sourceRows(a), aligned?.rows ?? sourceRows(b), { left, right: aligned?.clocks ?? right })
+	const merged = mergeRows([], records(a), aligned?.rows ?? records(b), { left, right: aligned?.clocks ?? right })
 	const receipts = combinedReceipts(a, b)
 	if (!merged || !receipts) return
 	const common = { updated: Math.max(a.updated, b.updated), receipts }
 	let offset = 0
 	while (offset < Math.min(a.history.length, b.history.length) && same(a.history[offset], b.history[offset]))
 		offset++
-	const materialize = function (rows: AppRow[]): Source | undefined {
+	const materialize = function (rows: AppRow[]): DataResource | undefined {
 		// The old branch uses different fields. Append only its translated
 		// changes, never splice old records behind the new definition.
-		if (revised && a.kind === "data") return withRows({ ...a, ...common }, rows)
-		if (a.kind === "data" && b.kind === "data")
-			return withRows({ ...a, ...common, history: [...a.history, ...b.history.slice(offset)] }, rows)
-		if (a.kind !== "resource" || b.kind !== "resource" || !a.rowHistory || !b.rowHistory) return
-		return withRows({
-			...a, ...common,
-			history: [...a.history, ...b.history.slice(offset)],
-			rowHistory: [...a.rowHistory, ...b.rowHistory.slice(b.rowHistory.length - b.history.length + offset)],
-		}, rows)
+		if (revised) return withRows({ ...a, ...common }, rows)
+		return withRows({ ...a, ...common, history: [...a.history, ...b.history.slice(offset)] }, rows)
 	}
 	const primary = materialize(merged.primary)
 	const alternative = merged.alternative && materialize(merged.alternative)

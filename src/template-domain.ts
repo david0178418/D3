@@ -1,6 +1,7 @@
 import { checksum } from "./peer-state"
 import { validateProgram } from "./program-validation"
-import { createApplication, finishApp, type BuildJob } from "./app-domain"
+import { adoptDesign as adopt, freshRows } from "./template-adoption"
+import { finishApp, type BuildJob } from "./app-domain"
 import { type AppRow, fieldsFor } from "./applications"
 import { Denied } from "./bindings"
 import { reopen } from "./lifecycle"
@@ -11,40 +12,11 @@ import {
 	sameDraft, savedTemplateSchema, templateStructure, validateTemplateDraft, type SavedTemplate, type TemplateDesign,
 } from "./templates"
 
-// Re-key every row in one pass, including references into reusable setup.
-// An adoption starts at version 1 with no prior app, trial or receipt history.
-const freshRows = function (design: TemplateDesign, rows: AppRow[]): AppRow[] {
-	const schema = templateStructure(design)
-	const ids = new Map(rows.map((r) => [r.id, crypto.randomUUID()]))
-	const remap = function (id: unknown) {
-		const next = typeof id === "string" && ids.get(id)
-		if (!next) throw new Denied("A linked entry is missing. Review this template.")
-		return next
-	}
-	return rows.map((row) => {
-		const values = { ...row.values }
-		for (const field of fieldsFor(schema, row.collection) ?? [])
-			if (field.references && Object.hasOwn(values, field.name)) values[field.name] = remap(values[field.name])
-		return { ...row, version: 1, id: remap(row.id), values }
-	})
-}
-
 export const adoptDesign = function (
 	state: Pick<State, "items">, design: TemplateDesign, entries: AppRow[], now: number, id: string,
 ) {
-	if (state.items.some((item) => item.id === id)) throw new Denied("This trial has already been used.")
 	for (const { program } of [design, ...design.views]) validateProgram(program)
-	const { fields, program, title, collections, views, setup = [] } = design
-	const app = createApplication(state, {
-		fields, program, title, records: [],
-		collections: collections?.map((group) => ({ ...group, records: [] })),
-	}, now)
-	app.id = id
-	app.icon = design.icon
-	const data = state.items.find((item) => item.id === app.data)
-	if (data?.kind === "data") data.history = [{ rows: freshRows(design, [...setup, ...entries]) }]
-	for (const view of views) createApplication(state, { ...view, fields, records: [] }, now, [], id)
-	return id
+	return adopt(state, design, entries, now, id)
 }
 
 // Save only a design and fictional data. Never spread a draft into a public

@@ -1,12 +1,12 @@
-import { canEdit, Denied, resourceSource, sourceFields, sourceRows } from "./bindings"
+import { canEdit, Denied, resourceSource, records } from "./bindings"
 import { defaultView } from "./resource-views"
 import { directFrame } from "./grants"
-import { indexView, RecordConflict } from "./records"
+import { RecordConflict } from "./records"
 import { ChooseDestination } from "./delivery"
 import { deliverRecord } from "./deliver-record"
 import { layoutDefinition } from "./layout-data"
 import { exchange, type ExchangeResult } from "./resource-protocol"
-import { latest, type Share, type State } from "./shared"
+import type { Share, State } from "./shared"
 import { digest } from "./storage"
 
 export const grantResource = function (state: State, share: Share) {
@@ -15,13 +15,12 @@ export const grantResource = function (state: State, share: Share) {
 	if (
 		!share.access ||
 		!share.recipient ||
-		(root?.kind !== "application" && root?.kind !== "resource") ||
+		root?.kind !== "application" ||
 		defaultView(state.items, root).history.length !== share.version ||
-		(root.kind === "application" && root.received) ||
+		root.received ||
 		(share.access === "edit" && !canEdit(source))
 	)
 		throw new Denied("Check the item and access level before sharing.")
-	if (source.kind === "resource" && !source.rowHistory) indexView(source)
 }
 
 // Retain only enough information to authenticate loss of access. An unknown
@@ -52,8 +51,7 @@ export const serveResource = function (
 	const source = resourceSource(state.items, share.item)
 	if (write && share.access === "edit") {
 		const { operation, mutation } = write
-		if (mutation.name !== "self" && !(source.kind === "data" &&
-			source.collections?.some((c) => c.name === mutation.name)))
+		if (mutation.name !== "self" && !source.collections?.some((c) => c.name === mutation.name))
 			throw new Denied("Only the shared records can be edited.")
 		try {
 			const row = commit((draft) =>
@@ -68,26 +66,21 @@ export const serveResource = function (
 			throw e
 		}
 	}
-	const builtin = source.kind === "resource" ? latest(source).kind : undefined
-	if (builtin === "compare") throw new Denied("This item is unavailable.")
-	const first = source.kind === "data" && source.definitions?.[0]
+	const first = source.definitions?.[0]
 	const view = state.items.find((i) => i.id === frame.path[0]?.id)
 	const snapshot = {
 		...(includeViews && { resourceId: share.item, viewId: frame.path[0]?.id, embeds: frame.embeds }),
 		title: frame.title,
 		program: frame.program,
 		missing: frame.missing,
-		builtin,
-		fields: sourceFields(source),
-		...(source.kind === "data" && {
-			collections: source.collections,
-			definition: source.definitions?.at(-1)?.id,
-			layout: view?.kind === "application" ? layoutDefinition(view, source, "self") : undefined,
-			// A pre-upgrade replica knows only its original field order.
-			// Supply opaque identities, never retired names, code or old values.
-			initial: first ? { id: first.id, fields: first.fields.flatMap((f) => f.id ? [f.id] : []) } : undefined,
-		}),
-		rows: sourceRows(source),
+		fields: source.fields,
+		collections: source.collections,
+		definition: source.definitions?.at(-1)?.id,
+		layout: view?.kind === "application" ? layoutDefinition(view, source, "self") : undefined,
+		// A pre-upgrade replica knows only its original field order.
+		// Supply opaque identities, never retired names, code or old values.
+		initial: first ? { id: first.id, fields: first.fields.flatMap((f) => f.id ? [f.id] : []) } : undefined,
+		rows: records(source),
 		access: share.access,
 		expires: share.expires,
 	}

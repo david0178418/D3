@@ -23,7 +23,6 @@ if (releaseDesktop && !managedOrigin) throw Error("A release requires D3_COMPANI
 if (process.argv.includes("--validate-tag")) process.exit(0)
 
 const assets = ["index.html", "manifest.webmanifest", "icon-192.png", "icon-512.png"]
-const frame = ["frame.css", "frame.html"]
 const styles = ["main", "home", "compose", "work", "sharing", "templates"]
 const output = "dist/public"
 
@@ -31,13 +30,12 @@ await mkdir(output, { recursive: true })
 for (const file of assets) await copyFile(`public/${file}`, `${output}/${file}`)
 const css = await Promise.all(styles.map(name => Bun.file(`src/client/${name}.css`).text()))
 await Bun.write(`${output}/main.css`, css.join("\n"))
-for (const file of frame) await copyFile(`src/client/${file}`, `${output}/${file}`)
 
 // React DOM also ships Scheduler. Preserve the installed notices, including
 // the separate terms for icons derived from Feather.
 const notices = await Promise.all(
 	[...Object.keys(dependencies), "scheduler", "@statsig/js-client"].map(async (name) => {
-		const file = name === "@cursor/sdk" || name === "jose" ? "LICENSE.md" : "LICENSE"
+		const file = ["@cursor/sdk", "jose", "uuid"].includes(name) ? "LICENSE.md" : "LICENSE"
 		const text = await Bun.file(`node_modules/${name}/${file}`).text()
 		return `${name}\n\n${text}`
 	}),
@@ -46,7 +44,7 @@ const project = await Promise.all(["LICENSE", "TRADEMARKS.md"].map((file) => Bun
 await Bun.write(`${output}/notices.txt`, [...project, ...notices].join("\n\n"))
 
 await Bun.build({
-	entrypoints: ["src/client/main.tsx", "src/client/frame.tsx"],
+	entrypoints: ["src/client/main.tsx"],
 	target: "browser",
 	format: "iife",
 	outdir: output,
@@ -73,14 +71,11 @@ await Bun.write(`${output}/isolated.html`, `<!doctype html>
 <style>body { margin: 0; display: flow-root; font: 15px/1.5 system-ui, sans-serif; color: #193434 }</style>
 </head><body><script>${script}</script></body></html>`)
 
-// React may emit a literal closing tag. Escape before hashing so that
-// the inline offline editor and its CSP hash agree across Bun versions.
-const editorPath = `${output}/frame.js`
-const editor = await Bun.file(editorPath).text()
-await Bun.write(editorPath, editor.replace(/<\/script/gi, "<\\/script"))
-
-const shellFiles = [...assets, ...frame, "main.css", "main.js", "frame.js", "isolated.html", "notices.txt"]
+const shellFiles = [...assets, "main.css", "main.js", "isolated.html", "notices.txt"]
 const companion = "dist/companion"
+// Managed deployments publish the whole directory. Exclude obsolete assets
+// even when rebuilding in a checkout with an earlier shell.
+await rm(companion, { recursive: true, force: true })
 await mkdir(companion, { recursive: true })
 for (const file of shellFiles) {
 	if (file === "index.html") {

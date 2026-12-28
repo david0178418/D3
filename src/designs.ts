@@ -1,32 +1,32 @@
-import { currentProgram, Denied, sourceFields } from "./bindings"
+import { currentProgram, Denied } from "./bindings"
 import { isRoot } from "./resource-views"
-import { latest, type State, type Workspace } from "./shared"
+import type { State, Workspace } from "./shared"
 import { starterTemplates } from "./template-starters"
 import type { Field, Program } from "./applications"
 import type { DesignShape } from "./request-schema"
 
 type Catalog = Pick<Workspace, "items" | "templates" | "index">
-export const freshStart = (prompt: string) =>
-	/\b(from scratch|start (?:completely )?fresh|no (?:templates?|reuse)|without (?:reusing|a template)|blank app)\b/i.test(prompt)
-export const independent = (prompt: string) => freshStart(prompt) ||
-	/\b(like this|like my|separate|independent|similar to|borrow|same (?:controls|design|interaction|swipe)|without (?:my|the) (?:data|entries))\b/i.test(prompt) &&
-	!(/\b(import|use (?:my|these|the)|using (?:my|these|the)|transfer|copy (?:my|the) (?:data|entries|records))\b/i.test(prompt))
+export const freshStart = function (prompt: string) {
+	return /\b(from scratch|start (?:completely )?fresh|no (?:templates?|reuse)|without (?:reusing|a template)|blank app)\b/i.test(prompt)
+}
+export const independent = function (prompt: string) {
+	if (freshStart(prompt)) return true
+	const design = /\b(like this|like my|separate|independent|similar to|borrow|same (?:controls|design|interaction|behavior|layout)|without (?:my|the) (?:data|entries))\b/i
+	const reuse = /\b(import|use (?:my|these|the)|using (?:my|these|the)|transfer|copy (?:my|the) (?:data|entries|records))\b/i
+	return design.test(prompt) && !reuse.test(prompt)
+}
 
-// Use a fixed vocabulary. Neither a program literal nor an arbitrary string
-// from a title, example, default or description is a model instruction.
-const vocabulary = new Set("task done checked complete item name label title price quantity amount notes group date status category aisle list count due description time cost unit value priority trip".split(" "))
-const purposes = new Set("shopping grocery checklist task packing project budget gradebook invoice inventory meal schedule tracker dashboard journal chart note travel expense habit".split(" "))
-const signals: [string, RegExp][] = [
-	["swipe to complete", /swipe|(?:pointerup|touchend)[\s\S]{0,600}(?:checked|complete|done|toggle\()/i],
-	["grouping", /groupBy|grouped|group\b|byAisle/i],
-	["filter", /filter\(|type=.search/],
-	["sort", /\.sort\(/],
-	["checklist", /checkbox|checked|complete/i],
-	["drag and drop", /dragstart|ondrop/i],
-	["compact rows", /compact|dense|grid-template-columns/i],
-	["progress", /progress/i],
-	["editable rows", /d3\.update/],
-	["repeat a list", /duplicate|copyList|shop again/i],
+// Describe only platform capabilities. No application identifiers, literals,
+// field names, defaults or code from private designs go to the model.
+const capabilities: [string, RegExp][] = [
+	["pointer gestures", /\b(?:on(?:pointer|touch)move\b|addEventListener\s*\(\s*["'](?:pointer|touch)move["'])/],
+	["drag and drop", /\b(?:on(?:dragstart|drop)\b|addEventListener\s*\(\s*["'](?:dragstart|drop)["'])/],
+	["live updates", /\bd3\.subscribe\s*\(/],
+	["add entries", /\bd3\.insert\s*\(/],
+	["edit entries", /\bd3\.update\s*\(/],
+	["remove entries", /\bd3\.remove\s*\(/],
+	["embedded views", /\bd3\.embed\s*\(/],
+	["view picker", /\bd3\.pickResource\s*\(/],
 ]
 const words = function (text: string) {
 	return new Set((text.toLowerCase().match(/[\p{L}\d]+/gu) ?? [])
@@ -35,17 +35,12 @@ const words = function (text: string) {
 }
 
 type Shape = { fields: Field[]; collections?: { name: string; fields: Field[] }[] }
-const describe = function (kind: string, program: Program | undefined, shape: Shape, purpose: string): DesignShape {
-	const code = program ? [program.html, program.css, program.js].join("\n") : ""
+const describe = function (program: Program, shape: Shape): DesignShape {
 	const collections = [{ name: "self", fields: shape.fields }, ...shape.collections ?? []]
-	const structure = collections.map(({ fields }) => fields.map(field => {
-		const name = field.name.toLowerCase()
-		const type = field.references ? "link to group " + (collections.findIndex(c => c.name === field.references) + 1) : field.type
-		return vocabulary.has(name) ? name + " " + type : type
-	}))
-	const interactions = program ? signals.filter(([, pattern]) => pattern.test(code)).map(([name]) => name) :
-		kind === "list" ? ["checklist", "grouping", "editable rows"] : []
-	return { kind, purpose: [...words(purpose)].filter(t => purposes.has(t)).slice(0, 4), structure, interactions }
+	const structure = collections.map(({ fields }) => fields.map(field =>
+		field.references ? "link to group " + (collections.findIndex(c => c.name === field.references) + 1) : field.type))
+	const interactions = capabilities.filter(([, pattern]) => pattern.test(program.js)).map(([name]) => name)
+	return { kind: "interactive app", purpose: [], structure, interactions }
 }
 
 export type Design = {
@@ -66,7 +61,6 @@ export const appDesigns = function (items: State["items"], find?: Set<string>) {
 		if (seen.has(id)) return true
 		seen.add(id)
 		const item = index.get(id)
-		if (item?.kind === "resource") return !item.fixed
 		if (item?.kind === "data") return !item.replica
 		if (item?.kind !== "application" || item.received || item.disconnected.length) return false
 		if (item.data && !eligible(item.data, seen)) return false
@@ -74,15 +68,12 @@ export const appDesigns = function (items: State["items"], find?: Set<string>) {
 	}
 	for (const item of items) {
 		if (find && !find.has(item.id)) continue
-		if ((item.kind !== "application" && item.kind !== "resource") || item.defaultView) continue
-		const owner = item.kind === "application" && item.personalFor ? index.get(item.personalFor) : item
+		if (item.kind !== "application" || item.defaultView) continue
+		const owner = item.personalFor ? index.get(item.personalFor) : item
 		if (!isRoot(owner) || !eligible(item.id) || (owner !== item && !eligible(owner.id))) continue
-		const data = owner.kind === "resource" ? owner : owner.data ? index.get(owner.data) : undefined
-		if (owner.kind === "application" && owner.data && data?.kind !== "data") continue
-		const fields = data?.kind === "data" ? data : { fields: data?.kind === "resource" ? sourceFields(data) : [] }
-		const program = item.kind === "application" ? currentProgram(item) : undefined
-		const shape = describe(item.kind === "resource" ? latest(item).kind : "interactive app", program, fields,
-			owner.title + " " + item.title)
+		const data = owner.data ? index.get(owner.data) : undefined
+		if (owner.data && data?.kind !== "data") continue
+		const shape = describe(currentProgram(item), data?.kind === "data" ? data : { fields: [] })
 		if (JSON.stringify(shape).length <= 1800) result.set(item.id, {
 			id: item.id, version: item.history.length, origin: item === owner ? "app" : "view", shape,
 		})
@@ -93,10 +84,10 @@ export const appDesigns = function (items: State["items"], find?: Set<string>) {
 const candidates = function (state: Catalog, prompt: string, current?: string, find?: Set<string>) {
 	const tokens = words(prompt)
 	const result: Candidate[] = []
-	const add = function (design: Design, label: string) {
+	const add = function (design: Design, label: string, metadata = "") {
 		const { shape, origin, id } = design
 		const named = label.length >= 3 && prompt.toLowerCase().includes(label.toLowerCase())
-		const terms = words([label, shape.kind, ...shape.purpose, ...shape.interactions, ...shape.structure.flat()].join(" "))
+		const terms = words(label + " " + metadata)
 		const match = [...tokens].filter(t => terms.has(t)).length
 		const here = current === id && independent(prompt)
 		if (!named && !here && !match && !find) return
@@ -120,11 +111,14 @@ const candidates = function (state: Catalog, prompt: string, current?: string, f
 		if (find && !find.has(entry.id)) continue
 		const { id, version, design } = entry
 		const starter = starterTemplates.includes(entry)
-		const shape = describe(starter ? design.title : "interactive app", design.program, design,
-			design.title + " " + design.description)
+		const shape = describe(design.program, design)
+		if (starter) {
+			shape.kind = design.title
+			shape.purpose = [design.description]
+		}
 		shape.additionalViews = design.views.length
 		shape.setup = !!design.setup?.length
-		add({ id, version, stamp: entry.stamp, origin: starter ? "starter" : "workspace template", shape }, design.title)
+		add({ id, version, stamp: entry.stamp, origin: starter ? "starter" : "workspace template", shape }, design.title, design.description)
 	}
 	return result.sort((a, b) => b.score - a.score)
 }

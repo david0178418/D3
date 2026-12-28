@@ -48,8 +48,6 @@ export const privateCopy = function (workspace: Workspace): Workspace {
 			switch (item.kind) {
 				case "task":
 					return { ...item, grant: undefined, grantIncludesHistory: undefined }
-				case "resource":
-					return { ...item, receipts: undefined, decisionShare: undefined }
 				case "data":
 					return { ...item, receipts: [] }
 				default:

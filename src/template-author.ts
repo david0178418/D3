@@ -1,15 +1,13 @@
-import { currentProgram, Denied, sourceFields, viewSource } from "./bindings"
-import { builtinProgram } from "./builtin-program"
+import { Denied, viewSource } from "./bindings"
 import { defaultView } from "./resource-views"
-import { latest, type Application, type Item, type Resource } from "./shared"
+import type { Application, Item } from "./shared"
 import { type AppRow, type Field, type Program, type Values } from "./applications"
-import { starterTemplates } from "./template-starters"
 import { templateDraftSchema, type TemplateDesign, type TemplateDraft } from "./templates"
 
 // An arbitrary program can contain personal records in text, CSS, JS, assets
-// and constants. Never try to scrub those with substitutions. Use known code
-// or a fresh form driven only by the records' structure. The author can
-// inspect, edit and try every view and its example before publication.
+// and constants. Never try to scrub those with substitutions. Use a fresh form
+// driven only by the records' structure. The author can inspect, edit
+// and try every view and its example before publication.
 const cleanFields = function (fields: Field[]) {
 	return fields.map(({ id, default: initial, ...field }) => field)
 }
@@ -115,65 +113,34 @@ render()`,
 	}
 }
 
-const knownStarter = function (program: Program) {
-	return starterTemplates.find((t) => t.design.program.js === program.js)
-}
-
-// Restore only defaults D3 ships. Values from the source may be personal,
-// and the shopping starter needs these defaults for name-only additions.
-const useStarterDefaults = function (shape: Shape, starter: Shape) {
-	const original = groups(starter)
-	for (const group of groups(shape)) {
-		const fields = original.find((entry) => entry.name === group.name)?.fields
-		for (const field of group.fields) {
-			const prior = fields?.find((f) => f.name === field.name && f.type === field.type && !field.references)
-			if (prior?.default !== undefined) field.default = prior.default
-		}
-	}
-}
-export const draftFromApp = function (items: Item[], root: Resource | Application, icon: string): TemplateDraft {
-	if (root.kind === "application" && (root.received || root.personalFor))
+export const draftFromApp = function (items: Item[], root: Application, icon: string): TemplateDraft {
+	if (root.received || root.personalFor)
 		throw new Denied("Choose an app you own to make a template.")
 	const original = { id: root.id, updated: root.updated }
 	const data = viewSource(items, root.id)
-	const fields = data ? cleanFields(sourceFields(data)) : []
-	const collections = data?.kind === "data"
-		? data.collections?.map((group) => ({ name: group.name, fields: cleanFields(group.fields) })) : undefined
+	const fields = data ? cleanFields(data.fields) : []
+	const collections = data?.collections?.map((group) => ({ name: group.name, fields: cleanFields(group.fields) }))
 	const shape = { fields, collections }
 	const primary = defaultView(items, root)
 	const warnings = new Set<string>()
-	const programFor = function (item: Application | Resource) {
-		if (item.kind === "resource" && latest(item).kind === "list") return builtinProgram(item, true, "restored")
-		if (item.kind === "application") {
-			if (item.bindings.length || item.disconnected.length)
-				warnings.add("Connected inputs were left out. Supply fresh setup or change the example before saving.")
-			const program = currentProgram(item)
-			const starter = knownStarter(program)
-			if (starter) {
-				const clean = starter.design.program
-				if (clean.html !== program.html || clean.css !== program.css)
-					warnings.add("D3 kept the starter controls. Review custom labels and styles before restoring the original code.")
-				useStarterDefaults(shape, starter.design)
-				return clean
-			}
-		}
+	const programFor = function (item: Application) {
+		if (item.bindings.length || item.disconnected.length)
+			warnings.add("Connected inputs were left out. Supply fresh setup or change the example before saving.")
 		warnings.add("Original code and defaults may contain private content. D3 started with clean controls. Review the views and restore any special behavior before saving.")
 		return freshProgram(shape, item.id !== primary.id)
 	}
 	const program = programFor(primary)
 	const views = items.flatMap((item) => item.kind === "application" && item.personalFor === root.id && item.id !== primary.id
 		? [{ title: item.title, program: programFor(item) }] : [])
-	const starter = knownStarter(program)
 	const draft: TemplateDraft = {
 		trial: crypto.randomUUID(), version: 1, author: true, original,
 		design: {
 			title: root.title.slice(0, 200), icon,
-			description: starter?.design.description ?? "A reusable " + root.title.slice(0, 180) + " with a clean start.",
-			prompts: starter?.design.prompts ?? ["Make the controls more compact", "Add a notes field"],
+			description: "A reusable " + root.title.slice(0, 180) + " with a clean start.",
+			prompts: ["Make the controls more compact", "Change the layout"],
 			fields, collections, views, program,
 		},
-		warnings: [...warnings], entries: [], examples: starter ? structuredClone(starter.examples) : samples(shape),
+		warnings: [...warnings], entries: [], examples: samples(shape),
 	}
-	if (!templateDraftSchema.safeParse(draft).success) draft.examples = samples(shape)
 	return templateDraftSchema.parse(draft)
 }

@@ -4,7 +4,9 @@ import { Denied, records } from "../src/bindings"
 import { change, maintain } from "../src/domain"
 import { serveInvitations, visit } from "../src/guest-host"
 import { visitResult } from "../src/guest-protocol"
-import { applyData, capture, decodeSnapshot, wireSchema } from "../src/peer-state"
+import { applyData, capture, conflicts, decodeSnapshot, reconcile, wireSchema } from "../src/peer-state"
+import { ownerActionBase, ownerActionSchema, projectOwnerAction } from "../src/owner-protocol"
+import { writeSource } from "../src/records"
 import { restoreOwner } from "../src/recovery"
 import { isRoot } from "../src/resource-views"
 import { stateSchema, actionSchema, type State, type Action, type Invitation, type Task } from "../src/shared"
@@ -28,6 +30,97 @@ const invite = function (state: State, scope: Invitation["scope"], access: Invit
 	return { device: crypto.randomUUID(), invite: grant.id, code: grant.code }
 }
 
+test("retries on disconnected desktops converge on one app and dataset for each owner and guest creation", () => {
+	const template = starterTemplates.find(t => t.design.title === "Grocery Lists")
+	if (!template) throw Error("Missing related entries template")
+	const initial = workspace()
+	const guest = invite(initial, "workspace", "edit")
+	visit(initial, guest, fn => fn(initial))
+	const draft = editTrial(trialFor(template), "entries", { op: "insert", name: "self", values: { title: "Weekend" } })
+	const action = { op: "useTemplate", draft, revision: "current" } as const
+	const request = ownerActionSchema.parse({
+		action, base: ownerActionBase(initial, action),
+		operation: crypto.randomUUID(), workspaceId: crypto.randomUUID(), deviceId: crypto.randomUUID(), checkpoint: crypto.randomUUID(),
+	})
+	const edits = [
+		{ operation: crypto.randomUUID(), action: { op: "useTemplate", id: template.id, version: template.version, stamp: template.stamp } },
+		{ operation: crypto.randomUUID(), action: { op: "create", definition: {
+			title: "Journal", fields: [{ name: "entry", type: "string" }], records: [{ entry: "First" }],
+			program: { html: "", css: "", js: "void 0" },
+		} } },
+	]
+	const base = capture(initial, {}, crypto.randomUUID())
+	const deliver = function (time: number, online: boolean, complete = false) {
+		const state = structuredClone(initial)
+		if (online) act(state, action)
+		else projectOwnerAction(state, request, time)
+		for (const edit of edits) visit(state, { device: guest.device, invite: guest.invite, edit }, fn => fn(state))
+		// Force differing receipt times even when both deliveries run in the same millisecond.
+		for (const item of state.items) item.updated = time
+		const desktop = crypto.randomUUID()
+		const created = capture(state, base.ledger, desktop)
+		if (!complete) return created
+		const app = state.items.find(item => item.id === draft.trial)
+		const data = app?.kind === "application" && state.items.find(item => item.id === app.data)
+		const row = data && data.kind === "data" && records(data)[0]
+		if (!row || !data || data.kind !== "data") throw Error("Lost new trial record")
+		writeSource(data, crypto.randomUUID(), {
+			op: "update", name: "self", id: row.id, version: row.version, values: { complete: true },
+		}, time + 1, data.id)
+		return capture(state, created.ledger, desktop)
+	}
+	const left = deliver(1, true)
+	const right = deliver(2, false, true)
+	expect(conflicts(reconcile(left, deliver(3, true)))).toEqual([])
+	expect(conflicts(reconcile(deliver(4, false), right))).toEqual([])
+	const result = reconcile(left, right)
+	expect(conflicts(result)).toEqual([])
+	const state = workspace()
+	applyData(state, result.data)
+	expect(state.items.filter(isRoot)).toHaveLength(3)
+	expect(state.items.filter(item => item.kind === "data")).toHaveLength(3)
+	const rows = state.items.flatMap(item => item.kind === "data" ? records(item).map(row => row.values) : [])
+	expect(rows).toContainEqual({ entry: "First" })
+	expect(rows).toContainEqual({ title: "Weekend", complete: true })
+})
+
+test("a lost trial reply cannot discard a replacement or an intentional undo made before the first sync", () => {
+	const starter = starterTemplates.find(t => t.design.title === "To-do List")
+	if (!starter) throw Error("Missing starter")
+	const trial = trialFor(starter)
+	const entry = function (task: string) {
+		return editTrial(trial, "entries", { op: "insert", name: "self", values: { task, done: false } })
+	}
+	const original = entry("Weekend")
+	const deliver = function (draft: typeof original, edits: string[], remove = false) {
+		const state = workspace()
+		act(state, { op: "useTemplate", draft, revision: "current" })
+		const data = state.items.find(item => item.kind === "data")
+		const row = data && records(data)[0]
+		if (!data || !row) throw Error("Missing trial record")
+		for (const [i, task] of edits.entries()) writeSource(data, crypto.randomUUID(), {
+			op: "update", name: "self", id: row.id, version: i + 1, values: { task },
+		}, 20 + i, data.id)
+		if (remove) writeSource(data, crypto.randomUUID(), {
+			op: "remove", name: "self", id: row.id, version: edits.length + 1,
+		}, 30, data.id)
+		return capture(state, {}, crypto.randomUUID())
+	}
+	const deleted = deliver(original, [], true)
+	const replaced = deliver(entry("Replacement"), [])
+	const undone = deliver(original, ["Work", "Weekend"])
+	const renamed = deliver(original, ["Holiday"])
+	const choices = function (a: typeof deleted, b: typeof deleted) {
+		const [conflict] = conflicts(reconcile(a, b))
+		expect(conflict?.choices).toHaveLength(2)
+		return conflict?.choices.join(" ")
+	}
+	expect(choices(deleted, replaced)).toContain("Replacement")
+	expect(choices(undone, deleted)).toContain("Weekend")
+	expect(choices(renamed, undone)).toContain("Weekend")
+	expect(choices(undone, renamed)).toContain("Holiday")
+})
+
 test("a private trial survives sync and recovery without publishing the chat or adopting examples", () => {
 	const state = workspace()
 	const template = starterTemplates.find((t) => t.design.title === "Grocery Lists")
@@ -37,6 +130,7 @@ test("a private trial survives sync and recovery without publishing the chat or 
 	const sample = trial.examples.find((r) => r.values.name === "Milk")
 	if (!sample) throw Error("Missing example")
 	const edited = editTrial(trial, "examples", { op: "update", name: "items", id: sample.id, version: 1, values: { checked: true } })
+	expect(edited.exampleChanges).toContain(sample.id)
 	expect(trialFor(template).examples.find((r) => r.id === sample.id)?.values.checked).toBeFalse()
 	const trip = editTrial(edited, "entries", { op: "insert", name: "self", values: { title: "Weekend" } })
 	const original = trip.entries[0]
@@ -111,9 +205,8 @@ test("only saving the reviewed authoring draft completes a template request, eve
 	}
 	state.items.push(request)
 	const draft = { ...draftFromApp(state.items, app, "ShoppingCart"), origin }
-	expect(draft.design.program.js).toBe(starter.design.program.js)
 	expect(JSON.stringify(draft)).not.toContain("Private details")
-	const changed = editTrial(draft, "setup", { op: "insert", name: "self", values: { title: "Weekly" } })
+	const changed = editTrial(draft, "setup", { op: "insert", name: "self", values: { title: "Weekly", complete: false } })
 	const task = crypto.randomUUID()
 	state.items.push({ ...request, steps: [], activity: [], id: task, templateDraft: changed, previousDraft: draft })
 	const save = { op: "saveTemplate", task, draft: changed, revision: "current" } as const
@@ -142,6 +235,8 @@ test("template snapshots isolate personal data, code and connections and recheck
 	createApplication(state, { title: "Summary", program, fields, records: [] }, 3, [], connected.id)
 	const appOnly = invite(state, "resource", "view", connected.id)
 	const draft = draftFromApp(state.items, connected, "BookOpen")
+	const examples = draft.examples.map(row => ({ ...row, file: { name: "Private.txt", url: "data:text/plain;base64,SGk=" } }))
+	expect(() => act(state, { op: "saveTemplate", draft: { ...draft, examples }, revision: "current" })).toThrow()
 	act(state, { op: "saveTemplate", draft, revision: "current" })
 	const template = state.templates?.[0]
 	if (!template) throw Error("Missing snapshot")

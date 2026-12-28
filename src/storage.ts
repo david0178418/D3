@@ -16,6 +16,7 @@ import {
 import { join } from "node:path"
 import { z } from "zod"
 import { stateSchema, type State } from "./shared"
+import { supported } from "./compatibility"
 import { ownerReceiptSchema } from "./owner-protocol"
 import { viewRefSchema } from "./resource-protocol"
 
@@ -24,6 +25,9 @@ export const digest = function (text: string) {
 }
 
 const asset = z.object({ asset: z.string().regex(/^[a-f0-9]{64}$/) }).strict()
+// Earlier workspaces have no format marker. Only open them if the entire
+// saved state is still valid. Never replace an unreadable snapshot on startup.
+const snapshot = stateSchema.strict().extend({ dataVersion: z.literal(supported.data.max).optional() })
 const empty: State = {
 	items: [],
 	devices: [],
@@ -72,20 +76,29 @@ export const storage = function (root: string, workspaceId?: string) {
 	})
 	const row = db.query<{ content: string }, []>("SELECT content FROM workspace WHERE id=1").get()
 	let owned = new Set<string>()
-	const state = row
-		? stateSchema.parse(
-				JSON.parse(row.content, (key, value: unknown) => {
-					// Model-defined fields (including "asset") are data, never file references.
-					if ((key === "values" || key === "records") && typeof value === "string") return JSON.parse(value)
-					if (typeof value !== "object" || value === null || !("asset" in value)) return value
-					const { asset: id } = asset.parse(value)
-					owned.add(id)
-					const text = readFileSync(join(files, id), "utf8")
-					if (digest(text) !== id) throw Error("An attachment is damaged.")
-					return text
-				}),
-			)
-		: structuredClone(empty)
+	const load = function (): State {
+		if (!row) return structuredClone(empty)
+		try {
+			const stored: unknown = JSON.parse(row.content, (key, value: unknown) => {
+				// Model-defined fields (including "asset") are data, never file references.
+				if ((key === "values" || key === "records") && typeof value === "string") return JSON.parse(value)
+				if (typeof value !== "object" || value === null || !("asset" in value)) return value
+				const { asset: id } = asset.parse(value)
+				owned.add(id)
+				const text = readFileSync(join(files, id), "utf8")
+				if (digest(text) !== id) throw Error("An attachment is damaged.")
+				return text
+			})
+			const { dataVersion, ...state } = snapshot.parse(stored)
+			return state
+		} catch (error) {
+			db.close()
+			if (error instanceof z.ZodError || error instanceof SyntaxError)
+				throw Error("Incompatible or damaged workspace. Keep this directory for the matching D3 version and use a fresh D3_HOME.")
+			throw error
+		}
+	}
+	const state = load()
 	let ownedTasks = new Set(state.items.filter((i) => i.kind === "task").map((i) => i.id))
 	let afterCommit: (() => void)[] | undefined
 	const transaction = function <T>(fn: () => T): T {
@@ -112,10 +125,10 @@ export const storage = function (root: string, workspaceId?: string) {
 				work.add(item.id)
 				mkdirSync(join(tasks, item.id), { recursive: true, mode: 0o700 })
 			}
-		const content = JSON.stringify(next, (key, value: unknown) => {
+		const content = JSON.stringify({ ...next, dataVersion: supported.data.max }, (key, value: unknown) => {
 			// Seed records in a pending revision may also have an ordinary field called asset.
 			if (key === "values" || key === "records") return JSON.stringify(value)
-			if (typeof value !== "string" || !value.startsWith("data:image/") || value.length < 128) return value
+			if (typeof value !== "string" || key !== "url" || !value.startsWith("data:")) return value
 			const id = digest(value)
 			const path = join(files, id)
 			used.add(id)

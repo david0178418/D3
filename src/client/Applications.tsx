@@ -8,7 +8,7 @@ import { Runtime } from "./Runtime"
 import { isLocal } from "./offline"
 import { isDefault, storedViews, viewRevision } from "../resource-views"
 import { currentProgram, records } from "../bindings"
-import type { Application, DataResource, Item, Resource, Task } from "../shared"
+import type { Application, DataResource, Item, Task } from "../shared"
 import type { Panel } from "./api"
 import { catalog, viewName } from "./item-labels"
 import { Audience } from "./AppIcons"
@@ -70,7 +70,7 @@ const levels = { read: "Read only", edit: "Read and edit", view: "Embedded view"
 
 type ViewChoice = Panel & {
 	reload: () => Promise<void>
-	root: Application | Resource
+	root: Application
 	busy: boolean
 	selected?: Application
 	select: (id: string) => void
@@ -92,7 +92,7 @@ export const ViewPicker = function ({ root, w, send, busy, selected, select, rel
 	}) : []
 	const otherViews = views.filter((view) => view.id !== selected?.id)
 	const canDelete = original
-		? !(root.kind === "application" && root.received) && !!otherViews.length
+		? !root.received && !!otherViews.length
 		: true
 	return (
 		<>
@@ -134,7 +134,7 @@ export const ViewPicker = function ({ root, w, send, busy, selected, select, rel
 					</p>
 					{w.home?.viewId === id && <p className="danger">This device’s Home will be unavailable until you choose a new Home.</p>}
 					{placements.length > 0 && <p>Referenced by {placements.map(app => app.title).join(", ")}.</p>}
-					<p>Cards using this view will stop working. Invitations to this view will end.</p>
+					<p>Apps using this view will lose that connection. Invitations to this view will end.</p>
 					{original && (
 						<>
 							<label>
@@ -177,7 +177,7 @@ export const ViewPicker = function ({ root, w, send, busy, selected, select, rel
 				<div className="stack">
 					<h2>New view for {root.title}</h2>
 					<small>
-						{(root.kind === "resource" || root.data) && "The new view uses the same data as the original. "}
+						{root.data && "The new view uses the same data as the original. "}
 						It stays in your workspace. Choose any additional inputs separately.
 					</small>
 					<Compose w={w} send={send} busy={busy} personalFor={root.id} reload={reload} />
@@ -387,11 +387,11 @@ export const ReviewRevision = function ({ task, w, send, revise }: Panel & { tas
 	if (!proposal) return null
 	const { plan } = proposal
 	const original = w.items.find((i) => i.id === proposal.app)
-	const source = original?.kind === "application" ? w.items.find((i) => i.id === original.data) : original
-	const current = (original?.kind === "application" || original?.kind === "resource") &&
+	const source = original?.kind === "application" ? w.items.find((i) => i.id === original.data) : undefined
+	const current = original?.kind === "application" &&
 		original.history.length === proposal.version &&
-		(!plan || ((source?.kind === "data" || source?.kind === "resource") && source.history.length === plan.at)) &&
-		(original.kind === "resource" || original.bindings.length === proposal.bindingCount)
+		(!plan || (source?.kind === "data" && source.history.length === plan.at)) &&
+		original.bindings.length === proposal.bindingCount
 	const app = typeof draft === "object" ? draft.app : original?.kind === "application" ? original : undefined
 	const needsSync = !!pause && (!!plan || !!proposal.additions?.length || w.sharedIds?.includes(proposal.app))
 	const copy = plan?.change.mode === "copy"
@@ -452,6 +452,7 @@ export const DataViewer = function ({ data, w, open }: Props & { data: DataResou
 	const group = definition.collections?.find((c) => c.name === collection)
 	const fields = group?.fields ?? definition.fields
 	const rows = records(data, past).filter((r) => r.collection === group?.name)
+	const files = rows.some(row => row.file)
 	const linked = w.items.filter(
 		(i) =>
 			i.kind === "application" &&
@@ -461,7 +462,7 @@ export const DataViewer = function ({ data, w, open }: Props & { data: DataResou
 	return (
 		<section className="card stack">
 			<div className="row between">
-				<h2>{rows?.length} records</h2>
+				<h2>{rows.length} records</h2>
 				<select value={past ?? ""} onChange={(e) => setPast(Number(e.target.value) || undefined)}>
 					<option value="">Current · v{data.history.length}</option>
 					{data.history.slice(0, -1).map((_, i) => (
@@ -481,6 +482,7 @@ export const DataViewer = function ({ data, w, open }: Props & { data: DataResou
 				<table>
 					<thead>
 						<tr>
+							{files && <th>Attached file</th>}
 							{fields.map((f) => (
 								<th key={f.name}>
 									{f.name}
@@ -490,8 +492,9 @@ export const DataViewer = function ({ data, w, open }: Props & { data: DataResou
 						</tr>
 					</thead>
 					<tbody>
-						{rows?.map((row) => (
+						{rows.map((row) => (
 							<tr key={row.id}>
+								{files && <td>{row.file?.name}</td>}
 								{fields.map((f) => (
 									<td key={f.name}>{Object.hasOwn(row.values, f.name) ? String(row.values[f.name]) : "Unknown"}</td>
 								))}

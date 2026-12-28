@@ -16,7 +16,7 @@ const intersect = function (a: GuestAccess, b: GuestAccess) {
 }
 
 export const sharable = function (item?: Item) {
-	return isRoot(item) && !(item.kind === "application" && item.received)
+	return isRoot(item) && !item.received
 }
 
 export const activeInvitations = function (state: State, now: number) {
@@ -54,8 +54,8 @@ export const guestCatalog = function (items: Item[], grants: Invitation[], templ
 		}
 		if (!isRoot(root) || !sharable(root)) continue
 		const permission = union(workspace, resources.get(root.id) ?? none)
-		const source = root.kind === "resource" ? root : root.data && byId.get(root.data)
-		if (!source || (source.kind !== "resource" && (source.kind !== "data" || source.replica))) continue
+		const source = root.data && byId.get(root.data)
+		if (!source || source.kind !== "data" || source.replica) continue
 		sources.set(source.id, permission)
 		if (permission.readUntil) catalog.push({
 			...permission, kind: "records", key: "records:" + root.id, id: root.id, resource: root.id,
@@ -68,43 +68,40 @@ export const guestCatalog = function (items: Item[], grants: Invitation[], templ
 	const permissionFor = function (id: string, path: string[]): GuestAccess {
 		if (path.includes(id) || path.length >= 6) return none
 		const view = byId.get(id)
-		if ((view?.kind !== "application" && view?.kind !== "resource") || view.defaultView) return none
+		if (view?.kind !== "application" || view.defaultView) return none
 		const ref = referenceTo(view)
 		if (!sharable(byId.get(ref.resourceId)) || !resolveView(items, ref)) return none
 		let inherited = union(workspace, resources.get(ref.resourceId) ?? none)
-		if (view.kind === "application") {
-			const deps: GuestAccess[] = []
-			if (view.data) deps.push(sources.get(view.data) ?? none)
-			for (const binding of view.bindings) {
-				if (binding.access === "model") continue
-				deps.push(binding.access === "view"
-					? permissionFor(binding.id, [...path, id])
-					: sources.get(binding.id) ?? none)
-			}
-			if (deps.length) inherited = deps.reduce(intersect)
-			if (view.disconnected.length) inherited = none
+		const deps: GuestAccess[] = []
+		if (view.data) deps.push(sources.get(view.data) ?? none)
+		for (const binding of view.bindings) {
+			if (binding.access === "model") continue
+			deps.push(binding.access === "view"
+				? permissionFor(binding.id, [...path, id])
+				: sources.get(binding.id) ?? none)
 		}
+		if (deps.length) inherited = deps.reduce(intersect)
+		if (view.disconnected.length) inherited = none
 		return path.length ? inherited : union(inherited, views.get(id) ?? none)
 	}
 	for (const view of items) {
-		if (view.kind !== "resource" && view.kind !== "application") continue
+		if (view.kind !== "application") continue
 		const access = permissionFor(view.id, [])
 		if (!access.readUntil) continue
 		const resource = referenceTo(view).resourceId
-		const aliases = view.kind === "application" ? view.bindings.flatMap(({ access, name, id }) => {
+		const aliases = view.bindings.flatMap(({ access, name, id }) => {
 			const child = byId.get(id)
-			if (access !== "view" || (child?.kind !== "resource" && child?.kind !== "application")) return []
+			if (access !== "view" || child?.kind !== "application") return []
 			return [{ name, target: referenceTo(child) }]
-		}) : []
+		})
 		catalog.push({
 			...access, key: "view:" + view.id, id: view.id, kind: "view", title: view.title,
-			resource, version: view.kind === "application" ? view.history.length : 1, aliases,
-			generated: view.kind === "application",
+			resource, version: view.history.length, aliases,
 			// Disconnecting an input does not necessarily change the code version.
 			// Invalidate unopened cached projections even when they are not fetched.
-			bindings: view.kind === "application" ? digest(JSON.stringify([
+			bindings: digest(JSON.stringify([
 				view.data, view.bindings.map((b) => [b, sources.has(b.id)]), view.disconnected,
-			])) : undefined,
+			])),
 		})
 	}
 	for (const { id, design, version, stamp } of templates) {

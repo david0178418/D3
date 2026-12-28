@@ -1,13 +1,13 @@
 import { useState } from "react"
-import { canBind, canEdit, resourceSource, sourceRows } from "../bindings"
-import { editableList, reviewedHistory } from "../conversation"
+import { canBind, canEdit, records, resourceSource } from "../bindings"
+import { reviewedHistory } from "../conversation"
 import { requestView } from "../request-context"
 import type { RequestStep } from "../request-schema"
 import type { Task, Workspace } from "../shared"
 import type { Panel } from "./api"
 import { Modal } from "./Compose"
 import type { Reference, Values } from "../applications"
-import { AppInputs, AppReview, type Build } from "./AppCompose"
+import { AppInputs, AppReview, nextAlias, type Build } from "./AppCompose"
 import type { AIProvider } from "./RemoteAI"
 import { CreateTemplate } from "./Templates"
 import { isRoot, viewChoices } from "../resource-views"
@@ -26,9 +26,9 @@ const ProposedEntries = function ({ w, step, apply, busy }: {
 		const data = resourceSource(w.items, step.target)
 		if (!canBind(data) || !canEdit(data) || data.history.length !== step.recordVersion)
 			return <p className="danger">The entries or access changed. Decline this part and ask again.</p>
-		const rows = sourceRows(data)
+		const rows = records(data)
 		const label = function (values: Values) {
-			const text = values.title ?? values.name ?? values.label ?? values.task ?? values.item
+			const text = Object.values(values).find(value => typeof value === "string" && value.trim())
 			return String(text ?? Object.values(values)[0] ?? "Entry")
 		}
 		const names = new Map(rows.map(row => [row.id, label(row.values)]))
@@ -72,16 +72,15 @@ const BuildStep = function ({ task, step, w, provider, busy, paused, send, reloa
 	const [review, setReview] = useState("")
 	const [prompt, edit] = useState(step.request)
 	const [choice, choose] = useState("")
-	const [inputs, change] = useState<Reference[]>([])
 	const options: Destination[] = [{ kind: "create", label: labels.create }]
 	for (const root of w.items.filter(isRoot)) {
 		options.push({ kind: "view", target: root.id, label: labels.view + " · " + root.title })
-		if (root.kind === "resource" ? editableList(root) : !root.defaultView && !root.received && root.data)
+		if (!root.defaultView && !root.received && root.data)
 			options.push({ kind: "import", target: root.id, label: labels.import + " · " + root.title })
 	}
 	for (const { ref, title, viewTitle } of viewChoices(w.items)) {
 		const view = requestView(w.items, ref.viewId)
-		if (!view || (view.kind === "resource" ? !editableList(view) : view.received)) continue
+		if (!view || view.received) continue
 		options.push({ kind: "revise", target: ref.viewId, label: labels.revise + " · " + title + " · " + viewTitle })
 	}
 	const key = (d: Destination) => d.kind + (d.target ?? "")
@@ -89,14 +88,27 @@ const BuildStep = function ({ task, step, w, provider, busy, paused, send, reloa
 	const target = requestView(w.items, selected?.target)
 	const kind = selected?.kind
 	const app = kind === "revise" || kind === "import" ? target : undefined
-	const view = app?.kind === "application" ? app : undefined
+	// Only suggest files from the turn which proposed this action. The
+	// generation review shows each live grant and allows its removal.
+	const [inputs, change] = useState<Reference[]>(() => {
+		if (step.requestIndex === undefined || kind === "import") return []
+		const refs: Reference[] = []
+		for (const id of task.messages[step.requestIndex]?.attachments ?? []) {
+			const known = [...app?.bindings ?? [], ...refs]
+			if (target?.data === id || known.some(ref => ref.id === id)) continue
+			const name = nextAlias(known, app)
+			if (name) refs.push({ id, name, access: "read" })
+		}
+		return refs
+	})
 	const historyThrough = kind === "create" ? undefined : task.messages.length
 	const build: Build = {
 		op: "build", task: task.id, step: step.id, app: app?.id, destination: kind,
-		personalFor: kind === "view" ? selected?.target : view?.personalFor,
-		references: [...view?.bindings ?? [], ...inputs], prompt,
+		personalFor: kind === "view" ? selected?.target : app?.personalFor,
+		references: [...app?.bindings ?? [], ...inputs], prompt,
 		historyThrough, revision: w.revision, model: provider?.target.model ?? "",
 	}
+	const overLimit = build.references.length > 12
 	const scope = JSON.stringify([build, provider?.target])
 	const generate = async function (selectSkills: boolean, designs: string[]) {
 		if (busy || paused || !provider || review !== scope || !selected) return
@@ -107,6 +119,8 @@ const BuildStep = function ({ task, step, w, provider, busy, paused, send, reloa
 		{kind === "import" && <small>Copy entries once. Later edits stay in each app.</small>}
 		{kind === "create" && !inputs.length && <small>No imported records or live connections.</small>}
 		{!selected && <p className="danger">This destination is unavailable. Choose another or decline.</p>}
+		{!!inputs.length && <small>{inputs.length} additional inputs for this app. Review or remove them below.</small>}
+		{overLimit && <p className="danger">Remove inputs to stay within the 12-input limit.</p>}
 		<details>
 			<summary>Adjust request or destination</summary>
 			<label className="stack">Destination
@@ -119,7 +133,7 @@ const BuildStep = function ({ task, step, w, provider, busy, paused, send, reloa
 			{kind && kind !== "import" && <AppInputs {...{ reload, provider, w, app, inputs, change }} request={build} />}
 		</details>
 		{(choice || prompt !== step.request) && <small>Updated · {selected?.label} · {prompt}</small>}
-		<button disabled={busy || paused || !provider || !selected || !prompt.trim()}
+		<button disabled={busy || paused || overLimit || !provider || !selected || !prompt.trim()}
 			onClick={() => setReview(scope)}>Review request</button>
 		{review === scope && provider && kind && <Modal title={labels[kind]} close={() => setReview("")}>
 			<AppReview w={w} app={app} provider={provider} request={build} busy={busy || paused}

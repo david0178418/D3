@@ -1,4 +1,3 @@
-import { dashboardProgram, isDashboardProgram } from "../dashboard/program"
 import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { z } from "zod"
 import { mutationSchema, type AppInput, type Mutation, type Program } from "../applications"
@@ -156,8 +155,9 @@ const Running = function (props: Props & { stop: (reason: string) => void }) {
 				}
 				if (data.type === "drag") return setDragging(data.active)
 				if (data.type === "pick") {
-					if (latest.current.picker && navigator.userActivation.isActive) setPicking(true)
-					else send(port, { type: "selection", ref: null })
+					if (navigator.userActivation.isActive) setPicking(true)
+					if (!latest.current.picker || !navigator.userActivation.isActive)
+						send(port, { type: "selection", ref: null })
 					return
 				}
 				if (data.type === "failure") return stop(data.error)
@@ -190,7 +190,7 @@ const Running = function (props: Props & { stop: (reason: string) => void }) {
 				}
 			}
 			const { program, inputs } = latest.current
-			send(port, { type: "start", program: isDashboardProgram(program) ? dashboardProgram : program, inputs })
+			send(port, { type: "start", program, inputs })
 		}
 		window.addEventListener("message", connect)
 		for (const event of ["pointerup", "pointercancel", "blur"]) window.addEventListener(event, release)
@@ -234,11 +234,16 @@ const Running = function (props: Props & { stop: (reason: string) => void }) {
 					</div>
 				))}
 			</div>
-			{picking && props.picker?.(choose)}
+			{picking && (props.picker ? props.picker(choose) : (
+				<div className="row controls">
+					<small>The view picker is unavailable in this preview. Open the saved app to choose a view.</small>
+					<button onClick={() => setPicking(false)}>Dismiss</button>
+				</div>
+			))}
 			{!props.embedded && (
 				<div className="row controls">
 					{!ready && <small>Opening…</small>}
-					<button onClick={() => stop("")}>Close {isDashboardProgram(props.program) ? "dashboard" : "app"}</button>
+					<button onClick={() => stop("")}>Close app</button>
 				</div>
 			)}
 			{ready &&
@@ -261,7 +266,7 @@ export const Isolated = function (props: Props) {
 		<div className="stack">
 			{closed && <p className="danger">Application stopped · {closed}</p>}
 			<div className="row controls">
-				<button onClick={() => close()}>Reopen {isDashboardProgram(props.program) ? "dashboard" : "app"}</button>
+				<button onClick={() => close()}>Reopen app</button>
 			</div>
 		</div>
 	)

@@ -1,45 +1,36 @@
-import { currentContext } from "../request-context"
+import { records } from "../bindings"
 import { Snooze } from "./Snooze"
-import { conversationApp, conversationApps, editableList } from "../conversation"
+import { conversationApp, conversationApps } from "../conversation"
 import { deletionSet, isRoot, referenceTo } from "../resource-views"
 import { discard, prepare } from "./PreparedActions"
-import { ContentEditor } from "./ContentEditor"
 import { isLocal } from "./offline"
-import { createContext, useContext, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react"
+import { useEffect, useRef, useState } from "react"
 import {
 	Archive,
 	ArrowUpRight,
 	ChevronRight,
 	CircleCheck,
 	Clock3,
-	Copy,
 	Ellipsis,
-	History,
 	Home,
 	MessageSquare,
 	MessagesSquare,
-	Pencil,
 	Pin,
 	Share2,
 	Trash2,
-	Undo2,
 } from "lucide-react"
 import {
 	awaitingReview,
 	covers,
-	latest,
-	resolveResource,
 	runningTurn,
 	subjects,
 	type Application,
 	type Item,
-	type Resource,
 	type Task,
-	type View,
 } from "../shared"
 import { section } from "../lifecycle"
 import { type Panel, call, date } from "./api"
-import { Compose, Modal, readImages } from "./Compose"
+import { Compose, Modal, useNewDraft } from "./Compose"
 import { Sharing, shareTitles } from "./Sharing"
 import { SidePanel, useSideChats } from "./SideChats"
 import { AppHistory, DataViewer, LiveView, ReviewRevision } from "./Applications"
@@ -47,7 +38,6 @@ import { AppIcon, Audience, iconName } from "./AppIcons"
 import { Favorite } from "./Apps"
 import { TemplateConversation } from "./Templates"
 import { ShareItem } from "./ResourceSharing"
-import { Tool } from "./Tool"
 import { catalog, itemNoun } from "./item-labels"
 
 export type WorkProps = Panel & {
@@ -55,177 +45,7 @@ export type WorkProps = Panel & {
 	open: (id: string, page?: string, chat?: string, view?: string) => void
 	reload: () => Promise<void>
 }
-export type Display = Resource | Application
-
-const Viewer = function ({ r, w, send, busy, changeRow }: WorkProps & { r: Resource }) {
-	const [editing, setEditing] = useState(false)
-	const view = latest(r)
-	const version = r.history.length
-	const editable = !r.fixed && !r.choice
-	return (
-		<>
-			<Tool
-				key={r.id}
-				view={view}
-				version={version}
-				choice={r.choice}
-				busy={busy}
-				onChoose={editable ? (choice) => send({ op: "choose", id: r.id, version, choice }) : undefined}
-				index={editable && changeRow ? r.rowHistory?.at(-1) : undefined}
-				mutate={
-					editable && changeRow && r.rowHistory?.length ? (mutation) => changeRow(r.id, mutation) : undefined
-				}
-				onEdit={editable ? (view) => send({ op: "edit", id: r.id, version, view }) : undefined}
-			/>
-			{editable && (view.kind === "chart" || view.kind === "document") && (
-				<div className="row controls">
-					<button onClick={() => setEditing(true)}><Pencil /> Edit {view.kind}</button>
-					{editing && (
-						<ContentEditor
-							key={r.id}
-							id={r.id}
-							version={version}
-							view={view}
-							busy={busy}
-							send={send}
-							close={() => setEditing(false)}
-						/>
-					)}
-				</div>
-			)}
-			{w.shares.some((s) => s.item === r.id && s.mode === "decision" && s.version !== version) && (
-				<p className="danger">
-					An older decision link shows a different pair. It cannot submit. Revoke it and share the current
-					version.
-				</p>
-			)}
-		</>
-	)
-}
-
-const ResourceHistory = function ({ r }: { r: Resource }) {
-	const [history, setHistory] = useState(false)
-	return (
-		<>
-			<button onClick={() => setHistory(true)}>
-				<History /> Version history
-			</button>
-			{history && (
-				<Modal title="Version history" close={() => setHistory(false)}>
-					{r.history.map((v, i) => (
-						<details key={i}>
-							<summary>Version {i + 1}</summary>
-							<Tool view={v} />
-						</details>
-					))}
-				</Modal>
-			)}
-		</>
-	)
-}
-
-export const ResourceTools = function ({ r, send }: WorkProps & { r: Resource }) {
-	const [preview, setPreview] = useState<{ view: View; base: number }>()
-	const [error, setError] = useState("")
-	const view = latest(r)
-	const version = r.history.length
-	const previous = r.history.at(-2)
-	const editable = !r.fixed && !r.choice
-	return (
-		<>
-			<div className="row controls">
-				<small>Version {version}</small>
-				{previous && <ResourceHistory r={r} />}
-				{editable && previous && (
-					<button onClick={() => setPreview({ view: previous, base: version })}>
-						<Undo2 /> Undo
-					</button>
-				)}
-				{editable && view.kind === "compare" && (
-					<label className="button">
-						Replace pair
-						<input
-							hidden
-							type="file"
-							multiple
-							accept="image/jpeg,image/webp,image/png"
-							onChange={async (e) => {
-								try {
-									setError("")
-									setPreview({
-										view: { kind: "compare", images: await readImages(e.target.files) },
-										base: version,
-									})
-								} catch (e) {
-									setError(String(e))
-								}
-							}}
-						/>
-					</label>
-				)}
-			</div>
-			{error && <p className="danger">{error}</p>}
-			{preview && (
-				<Modal title={"Preview replacement for v" + preview.base} close={() => setPreview(undefined)}>
-					<Tool view={preview.view} />
-					{preview.base !== version && (
-						<p className="danger">This {itemNoun(r)} changed. Close and review the latest version.</p>
-					)}
-					<p>
-						All linked copies will update. Earlier versions stay in history.
-						{view.kind === "compare" && " Older decision links will stop accepting responses."}
-					</p>
-					<button
-						className="primary"
-						disabled={preview.base !== version}
-						onClick={async () => {
-							if (await send({ op: "edit", id: r.id, version: preview.base, view: preview.view }))
-								setPreview(undefined)
-						}}
-					>
-						Apply as version {version + 1}
-					</button>
-				</Modal>
-			)}
-		</>
-	)
-}
-
-export const ResourceCopy = function ({ r, send, busy, w }: WorkProps & { r: Resource }) {
-	const [copy, setCopy] = useState(false)
-	const [name, setName] = useState((r.title + " copy").slice(0, 200))
-	if (r.defaultView) return null
-	return (
-		<>
-			<button onClick={() => setCopy(true)}><Copy /> Make a copy</button>
-			{copy && (
-				<Modal title={"Copy this " + itemNoun(r)} close={() => setCopy(false)}>
-					<label>
-						Name
-						<input value={name} maxLength={200} onChange={(e) => setName(e.target.value)} />
-					</label>
-					<p>A linked copy uses the original data. Changes appear in both places.</p>
-					<p>A snapshot keeps this version and can’t be edited.</p>
-					<Audience w={w} />
-					<div className="row">
-						{[true, false].map((live) => (
-							<button
-								key={String(live)}
-								className="primary"
-								disabled={busy || !name.trim()}
-								onClick={() => send({ op: "copy", id: r.id, version: r.history.length, live, title: name })}
-							>
-								{live ? "Create linked copy" : "Save snapshot"}
-							</button>
-						))}
-					</div>
-				</Modal>
-			)}
-		</>
-	)
-}
-
-export const HomeButton = function ({ view, w, send, busy }: WorkProps & { view: Display }) {
+export const HomeButton = function ({ view, w, send, busy }: WorkProps & { view: Application }) {
 	const { resourceId, viewId } = referenceTo(view)
 	if (w.home?.resourceId === resourceId && w.home.viewId === viewId)
 		return <small className="saved-status"><Home /> Home on this device</small>
@@ -236,15 +56,7 @@ export const HomeButton = function ({ view, w, send, busy }: WorkProps & { view:
 	)
 }
 
-export const ItemContent = function ({ view, ...props }: WorkProps & { view: Display }) {
-	return view.kind === "application" ? (
-		<LiveView key={view.id} apps={[view]} w={props.w} reload={props.reload} />
-	) : (
-		<Viewer {...props} r={view} />
-	)
-}
-
-const InlineResult = function ({ view, ...props }: WorkProps & { view: Display }) {
+const InlineResult = function ({ view, ...props }: WorkProps & { view: Application }) {
 	const owner = isRoot(view) ? view : props.w.items.find((i) => i.id === view.personalFor)
 	if (!isRoot(owner)) return <p className="muted">This app is no longer available.</p>
 	return (
@@ -265,7 +77,7 @@ const InlineResult = function ({ view, ...props }: WorkProps & { view: Display }
 				</div>
 				<Audience w={props.w} />
 			</div>
-			<ItemContent {...props} view={view} />
+			<LiveView key={view.id} apps={[view]} w={props.w} reload={props.reload} />
 			<div className="row controls inline-actions">
 				<HomeButton {...props} view={view} />
 				<ShareItem {...props} item={owner} view={view} />
@@ -273,11 +85,6 @@ const InlineResult = function ({ view, ...props }: WorkProps & { view: Display }
 		</div>
 	)
 }
-
-// Keep replies in memory in the current owner session. Never restore a draft
-// into a new request or submit one when a connection comes back.
-type Drafts = Record<string, string>
-export const ReplyDrafts = createContext<{ drafts: Drafts; update: Dispatch<SetStateAction<Drafts>> } | undefined>(undefined)
 
 const useReadReceipt = function (reload: WorkProps["reload"], task?: Task) {
 	const unread = task?.unread
@@ -309,11 +116,7 @@ export const Work = function ({
 	const task = item.kind === "task" ? item : undefined
 	const side = useSideChats(task, chatRequest)
 	useReadReceipt(props.reload, task)
-	const replies = useContext(ReplyDrafts)
-	const conversation = replies?.drafts[item.id] ?? ""
-	const setConversation = function (next: string) {
-		replies?.update(previous => ({ ...previous, [item.id]: next }))
-	}
+	const replyDraft = useNewDraft(w, item.id)
 	const [options, setOptions] = useState(false)
 	const [proposal, setProposal] = useState<{ index: number; text: string; active: boolean }>()
 	const [retry, setRetry] = useState<{
@@ -329,10 +132,10 @@ export const Work = function ({
 	const pending = original?.role === "you" ? suggestion : undefined
 	const saved = proposal && proposal.index === pending?.requestIndex ? proposal : undefined
 	const preparing = !!saved?.active
-	const draft = preparing ? saved.text : conversation
+	const draft = preparing ? saved.text : replyDraft.text
 	const setDraft = function (text: string) {
 		if (preparing) setProposal({ ...saved, text })
-		else setConversation(text)
+		else replyDraft.change(text)
 	}
 	const prepareApp = function (active: boolean) {
 		if (pending && original) setProposal({ index: pending.requestIndex, text: saved?.text ?? original.text, active })
@@ -376,7 +179,7 @@ export const Work = function ({
 			close()
 			if (action === "delete") {
 				discard(w, { kind: "item", id: item.id })
-				setConversation("")
+				replyDraft.clearSubmitted()
 			}
 			if (action === "delete" || action === "snooze") open("", "Conversations")
 		}
@@ -391,12 +194,8 @@ export const Work = function ({
 		</button>
 	)
 	const last = item.kind === "task" ? item.messages.findLast((m) => m.resource) : undefined
-	const context = task && currentContext(task)
-	const source = context ? resolveResource(w.items, w.items.find(i => i.id === context)) : undefined
 	const attached = task?.source && w.items.find(i => i.id === task.source)
 	const needsReview = task && awaitingReview(task)
-	const example = task?.status === "finished" && task.messages.length === 2 &&
-		task.activity.includes("Opened a built-in example")
 	const content = (
 		<div className="stack work">
 			<div className="row between work-nav">
@@ -482,12 +281,11 @@ export const Work = function ({
 						if (m.build && accepted && item.messages[accepted.requestIndex]?.text === m.text) return null
 						const linked = w.items.find((i) => i.id === m.resource)
 						const recover = m.recover ? w.items.find((i) => i.id === m.recover) : undefined
-						const result = linked?.kind === "application" ? linked : resolveResource(w.items, linked)
+						const result = linked?.kind === "application" ? linked : undefined
 						// The proposal below has its own read-only preview. Keeping
 						// a second, live copy of the source above it invites edits
 						// to the original during a one-time import.
-						const linkOnly = item.proposal?.app === result?.id ||
-							(m !== last && (result?.kind === "application" || result?.id === last?.resource))
+						const linkOnly = item.proposal?.app === result?.id || m !== last
 						return (
 							<div key={i} className="stack conversation-message">
 								<div className={"message " + m.role}>
@@ -513,18 +311,15 @@ export const Work = function ({
 											<MessagesSquare />
 										</button>
 									)}
-									{m.images && (
-										<details>
-											<summary>Two original images</summary>
-											{m.images.map((src, n) => (
-												<img style={{ width: "50%" }} key={n} src={src} />
-											))}
-										</details>
-									)}
+									{m.attachments?.map(id => {
+										const data = w.items.find(item => item.id === id)
+										const file = data?.kind === "data" && records(data).find(row => row.file)?.file
+										const title = file ? file.name : w.index?.find(entry => entry.id === id)?.title
+										return <div key={id}><small>{title ?? "Attachment unavailable"}</small></div>
+									})}
 								</div>
 								{recover?.kind === "application" && !recover.received && !recover.defaultView &&
 									<AppHistory {...props} app={recover} />}
-								{recover?.kind === "resource" && editableList(recover) && <ResourceHistory r={recover} />}
 								{m.resource && !result && <small>This app or view was removed or is no longer available.</small>}
 								{result && (result.defaultView || linkOnly ? (
 									<button className="plain" onClick={() => open(result.id)}>
@@ -551,7 +346,7 @@ export const Work = function ({
 					<div className="row between conversation-status">
 						<details key={String(w.detailed)} open={w.detailed}>
 							<summary>
-								{example ? <><CircleCheck /> Example complete</> : "Activity · " + item.status}
+								Activity · {item.status}
 							</summary>
 							<ol>
 								{item.activity.map((line, i) => (
@@ -581,14 +376,12 @@ export const Work = function ({
 								key={editing?.reply}
 								{...props}
 								task={item}
-								source={source}
 								app={target}
 								draft={{
 									additions: editing?.additions,
 									text: draft, change: setDraft, editor, side: side.start, suggestion: pending, preparing,
 									prepare: prepareApp,
-									clearSubmitted: () => replies?.update(current => current[item.id] === draft
-										? { ...current, [item.id]: "" } : current),
+									content: replyDraft,
 								}}
 							/>
 						</div>
@@ -643,12 +436,12 @@ export const DeleteReview = function ({ item, w, busy, close, confirm }: WorkPro
 		return subject && !removed.has(entry.id) && (!task || subject.running) &&
 			subject.requires.some(id => removed.has(id))
 	})
-	const shares = w.shares.filter((s) => Array.from(removed).some((id) => covers(w.items, s, id)))
+	const shares = w.shares.filter((s) => Array.from(removed).some((id) => covers(s, id)))
 	const linked = new Set(task && conversationApps(w.items, task))
 	const results = task ? entries.filter(entry => linked.has(entry.id) ||
 		("task" in entry && entry.task === task.id && isRoot(entry))) : []
 	const running = task?.status === "working" || task?.sideChats?.some(runningTurn)
-	const noun = item.kind === "live" ? "linked copy" : itemNoun(item)
+	const noun = itemNoun(item)
 	return (
 		<Modal title={"Delete this " + noun + "?"} close={close}>
 			<b>{item.title}</b>
@@ -661,7 +454,6 @@ export const DeleteReview = function ({ item, w, busy, close, confirm }: WorkPro
 			) : (
 				<p>
 					This permanently deletes the {noun} and its history.
-					{item.kind === "live" && " The original stays in Apps."}
 					{item.kind === "application" && !item.received && item.data &&
 						" Its records will also be deleted. Independent sources stay in place."}
 					{item.kind === "application" && item.received &&

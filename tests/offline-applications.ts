@@ -482,6 +482,61 @@ try {
 	assert.deepEqual((await rows(owner, shared)).map((row) => row.values), [{ item: "Owner", done: true }])
 	await guest.close()
 	console.log("Guest edits kept their original field bases and blocked a dependent delete after a conflicting rename")
+
+	// A workspace editor may create an app and place another shared view in
+	// it. A reader with only the outer view must not receive the child.
+	const invited = async function (target?: string) {
+		const { workspaceId, revision } = await owner.workspace()
+		const issued = invitationList.parse(await owner.call("/invitations", {
+			op: "issue", scope: target ? "view" : "workspace", target, name: "Guest",
+			access: target ? "view" : "edit", conversations: false, revision,
+		})).issued
+		assert(issued)
+		const page = await browser.newPage({ viewport: { width: 390, height: 820 } })
+		page.setDefaultTimeout(12_000)
+		await page.goto(owner.origin + "/invite#invite=" + issued.id + "&workspace=" + workspaceId)
+		await page.getByPlaceholder("Invitation code").fill(issued.code)
+		await page.getByText("Accept invitation").click()
+		return page
+	}
+	const editor = await invited()
+	const select = editor.locator(".guest > select")
+	await select.selectOption({ label: "Shared groceries · View" })
+	await expectRows(editor, "Soy Butter")
+	await select.selectOption({ label: "Guest groceries · View" })
+	await expectRows(editor, "Owner✓")
+	await editor.getByText("New shared app", { exact: true }).click()
+	const start = editor.locator("details").filter({ hasText: "New shared app" })
+	await start.locator("select").selectOption({ label: "Dashboard" })
+	await start.getByPlaceholder("Dashboard").fill("Fieldwork")
+	await start.getByText("Create shared app").click()
+	await select.selectOption({ label: "Fieldwork · View" })
+	await frame(editor).getByText("Add to dashboard", { exact: true }).waitFor()
+	// Start under the installed service worker so new isolated frames can
+	// load from the verified shell while offline.
+	await editor.evaluate(async () => { await navigator.serviceWorker.ready })
+	await editor.context().setOffline(true)
+	await editor.reload()
+	await clickInView(editor, "Add to dashboard")
+	await editor.getByRole("button", { name: "Guest groceries", exact: true }).click()
+	await expectRows(editor, "Owner✓", 1)
+	await editor.getByText(/1 pending/).waitFor()
+	await editor.getByText(/Offline storage ·/).click()
+	await editor.getByText("Clear recent copies").click()
+	await editor.locator("button:disabled").filter({ hasText: "Clear recent copies" }).waitFor()
+	await expectRows(editor, "Owner✓", 1)
+	await editor.context().setOffline(false)
+	await editor.evaluate(() => window.dispatchEvent(new Event("online")))
+	await editor.getByText(/\d+ pending/).waitFor({ state: "hidden" })
+	const created = await application(owner, "Fieldwork")
+	assert.equal((await rows(owner, created))[0]?.values.viewId, shared.id)
+	await editor.close()
+	const reader = await invited(created.id)
+	await reader.getByText("Shared view unavailable.").waitFor()
+	assert.equal(await reader.locator("iframe").count(), 1)
+	assert.equal(await reader.getByText("New shared app", { exact: true }).count(), 0)
+	await reader.close()
+	console.log("Workspace guest created a template app, embedded an authorized view and kept the child private")
 } finally {
 	await browser.close()
 	await Promise.all([owner.dispose(), desktop.dispose()])

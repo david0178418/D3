@@ -1,11 +1,9 @@
-import { createContext, useContext, useState, type ReactNode } from "react"
+import { useState } from "react"
 import { createPortal } from "react-dom"
-import { ArrowRight, LockKeyhole, Plus } from "lucide-react"
-import { isDashboardProgram } from "../dashboard/program"
+import { ArrowRight, LockKeyhole } from "lucide-react"
 import { itemType, viewName } from "./item-labels"
 import type { ViewPath } from "../applications"
-import { canEdit, currentProgram } from "../bindings"
-import { builtinProgram } from "../builtin-program"
+import { currentProgram } from "../bindings"
 import {
 	referenceTo,
 	resolveEmbedded,
@@ -18,8 +16,6 @@ import { useRemoteChoices } from "./Selective"
 import { Modal } from "./Compose"
 
 type Context = { items: Item[]; parent: Application }
-
-export const PickerExamples = createContext<ReactNode>(null)
 
 export const ResourcePicker = function ({
 	items,
@@ -35,10 +31,8 @@ export const ResourcePicker = function ({
 	choose: (ref: ViewRef | null) => void
 }) {
 	const [search, setSearch] = useState("")
-	const examples = useContext(PickerExamples)
 	const remote = useRemoteChoices(items, parent.received ? undefined : index, search, reload, ancestors)
 	const seen = new Set<string>()
-	const dashboard = isDashboardProgram(parent.history.at(-1))
 	const views = new Map<string, number>()
 	const available = viewChoices(items, parent).flatMap(choice => {
 		const { ref } = choice
@@ -52,19 +46,10 @@ export const ResourcePicker = function ({
 	})
 	const choices = available.filter(({ title, viewTitle, type }) =>
 		[title, viewTitle, type].join(" ").toLowerCase().includes(search.trim().toLowerCase()))
-	if (dashboard && !parent.received && !available.length && !remote.length && !search && examples)
-		return createPortal(
-			<Modal title="Nothing to add yet" close={() => choose(null)}>
-				<p>Start with an example, then return here to add it to your dashboard.</p>
-				{examples}
-			</Modal>,
-			document.body,
-		)
 	// Keep the catalog outside generated frames, including when this request
 	// originates in a deeply embedded view. Only the chosen IDs cross the port.
 	return createPortal(
 		<Modal title="Choose what to add" close={() => choose(null)}>
-			{dashboard && <p>Choose an app and view. Removing it from the dashboard later keeps it in Apps.</p>}
 			<input
 				type="search"
 				placeholder="Search by name or type"
@@ -82,9 +67,7 @@ export const ResourcePicker = function ({
 									{(views.get(ref.resourceId) ?? 0) > 1 && " · " + viewTitle}
 								</small>
 							</span>
-							{dashboard ? (
-								<span className="add-label"><Plus /> Add</span>
-							) : <ArrowRight />}
+							<ArrowRight />
 						</button>
 					))}
 					{remote}
@@ -92,13 +75,12 @@ export const ResourcePicker = function ({
 			) : (
 				<p className="muted">{search ? "No matches. Try another name." : parent.received
 					? "Open a separate invitation for the item you want to add."
-					: "Nothing to add yet. Start a new conversation and try an example first."}</p>
+					: "Nothing to add yet. Create an app or use a template first."}</p>
 			)}
 			<small className="row picker-note">
 				<LockKeyhole />
 				<span className="grow">
-					{dashboard ? "Sharing this dashboard won’t give anyone access to the items you add." :
-						<>“{parent.title}” receives only the selected IDs. Sharing it won’t grant access to the original.</>}
+					“{parent.title}” receives only the selected IDs. Sharing it won’t grant access to the original.
 				</span>
 			</small>
 		</Modal>,
@@ -114,7 +96,7 @@ const selection = function ({ items, parent }: Context, target: string | ViewRef
 	if (parent.received) return parent.upstream?.embeds?.find((embed) => embed.name === target)?.target
 	const alias = parent.bindings.find((b) => b.access === "view" && b.name === target)
 	const selected = alias && items.find((i) => i.id === alias.id)
-	if (selected?.kind === "resource" || selected?.kind === "application") return referenceTo(selected)
+	if (selected?.kind === "application") return referenceTo(selected)
 }
 export const childFrame = function (
 	{ items, parent }: Context,
@@ -126,19 +108,17 @@ export const childFrame = function (
 	if (!ref) return
 	const view = resolveEmbedded(items, parent, ref)
 	if (!view) return
-	const app = view.kind === "application" ? view : undefined
-	const data = app && items.find((i) => i.id === app.data)
+	const data = items.find((i) => i.id === view.data)
 	const replica = data?.kind === "data" && data.replica
 	if (replica && replica.expires <= Date.now()) return
-	const owner = app?.personalFor && items.find((i) => i.id === app.personalFor)
+	const owner = view.personalFor && items.find((i) => i.id === view.personalFor)
 	const entry = viewRevision(view)
-	const childPath = legacy && app ? [...path, entry] : [entry]
-	const editable = canEdit(view)
+	const childPath = legacy ? [...path, entry] : [entry]
 	return {
-		key: JSON.stringify([childPath, app?.bindings, replica && replica.access, editable]),
+		key: JSON.stringify([childPath, view.bindings, replica && replica.access]),
 		path: childPath,
 		title: owner ? owner.title + " · " + view.title : view.title,
-		program: view.kind === "application" ? currentProgram(view) : builtinProgram(view, editable),
+		program: currentProgram(view),
 		offline: replica && !replica.online,
 	}
 }

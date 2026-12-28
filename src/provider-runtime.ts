@@ -117,8 +117,9 @@ const codexArgs = function (system: string) {
 }
 
 export const infer = async function (
-	provider: Cloud, system: string, content: string, format: object, signal: AbortSignal,
+	provider: Cloud, system: string, content: string, format: object, signal: AbortSignal, images: string[] = [],
 ): Promise<unknown> {
+	if (images.length && provider !== "ChatGPT") throw Error("Image input is unavailable for this connection.")
 	if (changing.has(provider) || !available().includes(provider)) throw Error("Sign in on the desktop first.")
 
 	const controller = new AbortController()
@@ -127,7 +128,7 @@ export const infer = async function (
 		const instructions = system + "\nDo not use tools. Return only JSON matching this schema. No Markdown.\n" +
 			JSON.stringify(format)
 		const lifetime = AbortSignal.any([signal, controller.signal])
-		if (provider === "ChatGPT") return await chatgptInfer(instructions, content, lifetime)
+		if (provider === "ChatGPT") return await chatgptInfer(instructions, content, lifetime, images)
 		if (provider === "Grok") return await grokInfer(instructions, content, lifetime)
 		const output = provider === "Claude"
 			? await claudeInfer(instructions, content, lifetime)

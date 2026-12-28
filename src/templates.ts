@@ -10,7 +10,8 @@ import { starterTemplates } from "./template-starters"
 const id = z.uuid()
 const version = z.int().positive()
 const label = z.string().trim().min(1).max(200)
-const rows = z.array(rowSchema).max(500)
+// Files stay with their source records, including during a private trial.
+const rows = z.array(rowSchema.omit({ file: true }).strict()).max(500)
 const collection = collectionSchema.omit({ id: true }).strict()
 export const templateDesignSchema = z.strictObject({
 	title: label,
@@ -97,8 +98,8 @@ export const validateTemplateDraft = function (state: Pick<State, "items" | "tem
 	} else if (!original) throw new Denied("Choose an available template or app.")
 	if (original) {
 		const app = state.items.find((item) => item.id === original.id)
-		if (!author || source || (app?.kind !== "application" && app?.kind !== "resource") ||
-			(app.kind === "application" && (app.received || app.personalFor)) || app.updated !== original.updated)
+		if (!author || source || app?.kind !== "application" ||
+			app.received || app.personalFor || app.updated !== original.updated)
 			throw new Denied("The original app changed or is unavailable. Reopen it to create a template.")
 	}
 }
@@ -127,7 +128,7 @@ export const editTrial = function (draft: TemplateDraft, group: "examples" | "en
 		const changed = new Set(draft.exampleChanges)
 		const added = next.at(-1)
 		if (edit.op === "insert" && added) changed.add(added.id)
-		if (edit.op === "update" && Object.values(edit.values).some((v) => typeof v !== "boolean")) changed.add(edit.id)
+		if (edit.op === "update") changed.add(edit.id)
 		if (edit.op === "remove") changed.delete(edit.id)
 		output.exampleChanges = [...changed]
 	}

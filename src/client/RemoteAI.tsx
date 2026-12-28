@@ -101,7 +101,7 @@ export const useAI = function (
 		id: w.desktopId,
 		name: w.desktop ? "This desktop" : "Connected desktop",
 		catalog: {
-			desktopId: w.desktopId, models: w.models, providerSession: w.providerSession,
+			desktopId: w.desktopId, models: w.models, visionModels: w.visionModels, providerSession: w.providerSession,
 			sandbox: w.sandbox, chatgpt: w.chatgpt, claudeBilling: w.claudeBilling, providerModels: w.providerModels,
 		},
 	}, ...peers] : []

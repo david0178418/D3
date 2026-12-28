@@ -1,6 +1,9 @@
-import { useEffect, useState, type ReactNode } from "react"
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { createPortal } from "react-dom"
 import type { Mutation } from "../applications"
 import type { GuestEdit, GuestEntry } from "../guest-protocol"
+import type { ViewRef } from "../resource-views"
+import { Modal } from "./Compose"
 import { invitationLink } from "./GuestInvitations"
 import { GuestViewEditor, NewResource } from "./GuestEditors"
 import {
@@ -17,6 +20,45 @@ import { GuestTemplate } from "./TemplateTrial"
 
 const failure = function (e: unknown) {
 	return e instanceof Error && e.message ? e.message : "Desktop unavailable. Retrying…"
+}
+
+const GuestPicker = function ({ copy, ancestors, choose }: {
+	copy: GuestCache; ancestors: string[]; choose: (ref: ViewRef | null) => void
+}) {
+	const [error, setError] = useState("")
+	const [loading, setLoading] = useState(false)
+	const cancelled = useRef(false)
+	const cancel = function () {
+		cancelled.current = true
+		choose(null)
+	}
+	const choices = copy.catalog.filter(entry => entry.kind === "view" && entry.readUntil > Date.now() &&
+		ancestors.length < 6 && !ancestors.includes(entry.id))
+	const pick = async function (entry: GuestEntry) {
+		setLoading(true)
+		try {
+			const invite = copy.lastInvite ?? copy.access[0]
+			const cached = copy.contents.some(item => item.key === entry.key)
+			const current = !cached && invite ? await syncGuest(copy.id, invite, undefined, entry.key) : copy
+			if (cancelled.current) return
+			const selected = current.catalog.find(item => item.key === entry.key && item.readUntil > Date.now())
+			if (!selected || !current.contents.some(item => item.key === entry.key))
+				throw Error("This shared view is unavailable.")
+			choose({ resourceId: selected.resource, viewId: selected.id })
+		} catch (e) {
+			setError(failure(e))
+			setLoading(false)
+		}
+	}
+	return createPortal(<Modal title="Choose what to add" close={cancel}>
+		<small>The app receives only the selected IDs. Other people need their own access to that view.</small>
+		{choices.length ? <div className="rows view-choices">
+			{choices.map(entry => <button key={entry.key} disabled={loading} onClick={() => pick(entry)}>
+				{entry.title}
+			</button>)}
+		</div> : <p>No other shared views are available here.</p>}
+		{error && <p className="danger">{error}</p>}
+	</Modal>, document.body)
 }
 
 const Frame = function ({ copy, entry, chain = [], embedded, allowed, changed }: {
@@ -37,10 +79,9 @@ const Frame = function ({ copy, entry, chain = [], embedded, allowed, changed }:
 			throw error
 		}
 	}
-	if (content.messages) return content.messages.map(({ role, text, images }, i) =>
+	if (content.messages) return content.messages.map(({ role, text }, i) =>
 		<div key={i} className="message">
 			<small>{role === "you" ? "Owner" : role}</small>{text}
-			{images?.map((src, index) => <img key={index} src={src} style={{ maxWidth: "100%" }} />)}
 		</div>)
 	// A legacy stacked view cannot gain an input that its parent lacks.
 	// Standalone embeds resolve independently against the recipient catalog.
@@ -56,6 +97,7 @@ const Frame = function ({ copy, entry, chain = [], embedded, allowed, changed }:
 		inputs={inputs.map(({ name, writable, rows }) => ({ name, writable, rows }))}
 		mutate={mutate}
 		embedded={embedded}
+		picker={choose => <GuestPicker copy={copy} ancestors={[...chain, entry.id]} choose={choose} />}
 		legacy={entry.aliases?.map((alias) => alias.name)}
 		renderEmbed={(target, legacy) => {
 			const ref = typeof target === "string" ? entry.aliases?.find((a) => a.name === target)?.target : target
@@ -71,7 +113,7 @@ const Frame = function ({ copy, entry, chain = [], embedded, allowed, changed }:
 		{isolated}
 		{rows && inputs.map((input) => <div key={input.name}>
 			{inputs.length > 1 && <h3>{input.name === "self" ? entry.title : input.name}</h3>}
-			<Records fields={input.fields} input={input} inputs={inputs} builtin={input.builtin} mutate={mutate} />
+			<Records fields={input.fields} input={input} inputs={inputs} mutate={mutate} />
 		</div>)}
 		{error && <p className="danger">{error}</p>}
 	</>
@@ -138,7 +180,7 @@ export const GuestWorkspace = function ({ workspace, invite }: { workspace: stri
 		const refresh = async function () {
 			const request = ++sequence
 			const value = await readGuest(workspace)
-			if (alive && sequence === request) setCache(value ? projectGuest(value) : undefined)
+			if (alive && sequence === request) setCache(value)
 		}
 		const load = function () { void refresh().catch((e) => setError(failure(e))) }
 		let running = false
@@ -165,10 +207,11 @@ export const GuestWorkspace = function ({ workspace, invite }: { workspace: stri
 			window.removeEventListener("online", retry)
 		}
 	}, [workspace, invite])
-	const copy = cache && (!cache.account || cache.account === managedAccount()) ? cache : undefined
+	const confirmed = cache && (!cache.account || cache.account === managedAccount()) ? cache : undefined
+	const copy = useMemo(() => confirmed?.pending.length ? projectGuest(confirmed) : confirmed, [confirmed])
 	const selected = copy?.catalog.find((item) => item.key === copy.last)
 	const content = copy?.contents.find((item) => item.key === selected?.key)
-	const needed = new Set(copy && neededGuest(copy))
+	const needed = new Set(confirmed && neededGuest(confirmed, copy))
 	const editor = copy && copy.workspace.editUntil > Date.now()
 	const pending = copy ? [...copy.pending, ...copy.edits] : []
 	const send = async function (edit: GuestEdit) {
@@ -226,7 +269,7 @@ export const GuestWorkspace = function ({ workspace, invite }: { workspace: stri
 						{copy.pins.includes(selected.key) ? "Unpin" : "Keep offline"}
 					</button>
 				</div>
-				{neededGuest(copy).some((key) => !copy.contents.some((c) => c.key === key)) &&
+				{[...needed].some((key) => !copy.contents.some((c) => c.key === key)) &&
 					<small>Some content is still waiting to be saved offline.</small>}
 				{content?.template
 					? <GuestTemplate key={content.tag} template={content.template} edit={selected.editUntil > Date.now()}
@@ -238,7 +281,7 @@ export const GuestWorkspace = function ({ workspace, invite }: { workspace: stri
 					<button onClick={() => savePersonal(workspace, selected.key, copy.previousPersonal?.[selected.key])}>
 						Restore previous personal view
 					</button>}
-				{editor && (selected.kind === "records" || (content?.program && selected.generated)) &&
+				{editor && (selected.kind === "records" || content?.program) &&
 					<GuestViewEditor key={selected.version} entry={selected} original={content?.program}
 						workspace={workspace} send={send} />}
 			</section>}

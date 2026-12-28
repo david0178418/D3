@@ -2,10 +2,10 @@ import type { Reference } from "./applications"
 import {
 	canEdit,
 	currentProgram,
-	ownContext, publicFields,
+	ownContext,
+	publicFields,
 	Denied,
 	modelContext,
-	sourceFields,
 	viewSource,
 } from "./bindings"
 import type { Application, Item } from "./shared"
@@ -28,6 +28,6 @@ export const personalContext = function (
 	if (!view) return { sources }
 	return {
 		sources,
-		previous: { program: currentProgram(view), fields: source ? publicFields(sourceFields(source)) : [] },
+		previous: { program: currentProgram(view), fields: source ? publicFields(source.fields) : [] },
 	}
 }

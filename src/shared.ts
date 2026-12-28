@@ -1,3 +1,4 @@
+import { fileLimit, fileSchema, selection } from "./files"
 import {
 	accessSchema,
 	connection,
@@ -22,28 +23,7 @@ import { designShape, requestContext, requestStep } from "./request-schema"
 import type { Life, Policy } from "./lifecycle"
 import { savedTemplateSchema, templateDraftSchema } from "./templates"
 
-export const imageSchema = z
-	.string()
-	.max(4_500_000)
-	.regex(/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/)
-export const imagesSchema = z.tuple([imageSchema, imageSchema])
 const label = z.string().trim().min(1).max(200)
-export const viewSchema = z.discriminatedUnion("kind", [
-	z.object({ kind: z.literal("compare"), images: imagesSchema }),
-	z.object({
-		kind: z.literal("list"),
-		rows: z.array(z.object({ label, group: z.string().max(200), done: z.boolean() })).max(500),
-	}),
-	z.object({ kind: z.literal("chart"), bars: z.array(z.object({ label, value: z.number() })).max(500) }),
-	z.object({ kind: z.literal("document"), text: z.string().max(100_000) }),
-])
-export const choiceSchema = z.object({
-	index: z.union([z.literal(0), z.literal(1)]),
-	note: z.string().max(1000),
-})
-export type View = z.infer<typeof viewSchema>
-export type Choice = z.infer<typeof choiceSchema>
-
 const id = z.uuid()
 const lifeSchema = z.object({
 	pinned: z.boolean(),
@@ -61,19 +41,18 @@ const icon = z.string().trim().min(1).max(32)
 const common = { id, title: z.string(), icon: icon.optional(), life: lifeSchema, updated: z.number() }
 const version = z.int().positive()
 const prompt = z.string().trim().min(1).max(8000)
-const message = z.object({
+const message = z.strictObject({
 	role: z.enum(["you", "assistant", "guest"]),
 	text: z.string(),
 	contexts: z.array(id).max(6).optional(),
-	images: imagesSchema.optional(),
+	attachments: z.array(id).max(fileLimit).optional(),
 	resource: id.optional(),
 	build: z.literal(true).optional(),
 	recover: id.optional(),
 	appSuggestion: z.object({ requestIndex: z.int().nonnegative(), revise: id.optional() }).optional(),
 })
-// Parent messages and resource versions are append-only. A side chat can
-// refer to a fixed point in both histories without copying their contents.
-const sideContext = z.strictObject({ through: version, resourceVersion: version.optional() })
+// A side chat refers to a fixed point in the append-only parent history.
+const sideContext = z.strictObject({ through: version })
 const sideResult = z.union([z.strictObject({ reply: z.string() }), z.strictObject({ error: z.string() })])
 const sideChat = z.object({
 	id,
@@ -87,7 +66,7 @@ export const runningTurn = function (chat: SideChat) {
 	return turn?.result ? undefined : turn
 }
 const references = z.array(referenceSchema).max(12)
-const taskSchema = z.object({
+const taskSchema = z.strictObject({
 	previousDraft: templateDraftSchema.optional(),
 	templateDraft: templateDraftSchema.optional(),
 	...common,
@@ -134,21 +113,6 @@ const receipt = z.object({
 // Never silently drop an older conversation-only flag and thereby publish
 // private work through a whole-workspace invitation on startup or restore.
 const appFormat = { error: "Incompatible app format. Keep this workspace or backup for the earlier D3 version and start with a fresh D3_HOME." }
-const resourceSchema = z.strictObject({
-	...common,
-	kind: z.literal("resource"),
-	defaultView: id.optional(),
-	preferredView: id.optional(),
-	history: z.array(viewSchema).min(1),
-	task: id.optional(),
-	fixed: z.boolean(),
-	choice: choiceSchema.optional(),
-	choiceVersion: version.optional(),
-	decisionShare: id.optional(),
-	rowHistory: z.array(z.array(z.object({ id, version }))).optional(),
-	receipts: z.array(receipt).optional(),
-}, appFormat)
-const aliasSchema = z.object({ ...common, kind: z.literal("live"), source: id })
 export const applicationSchema = z
 	.strictObject({
 		...common,
@@ -173,19 +137,18 @@ export const applicationSchema = z
 			: app.history.length > 0,
 	)
 export const dataSchema = z
-	.object({
+	.strictObject({
 		...common,
 		kind: z.literal("data"),
 		replica: replicaSchema.optional(),
 		fields: fieldsSchema,
 		collections: collectionsSchema.optional(),
 		definitions: z.array(definitionSchema).min(1).optional(),
-		convertedFrom: id.optional(),
 		history: z.array(z.object({
 			rows: z.array(rowSchema).max(500), removed: id.optional(), reset: z.literal(true).optional(),
 		})).min(1),
 		receipts: z.array(receipt),
-	})
+	}, appFormat)
 	.refine((data) => {
 		const versions = data.definitions ?? []
 		const current = versions.at(-1)
@@ -212,33 +175,13 @@ export const dataSchema = z
 	})
 const itemSchema = z.discriminatedUnion("kind", [
 	taskSchema,
-	resourceSchema,
-	aliasSchema,
 	applicationSchema,
 	dataSchema,
 ])
 export type Application = z.infer<typeof applicationSchema>
 export type DataResource = z.infer<typeof dataSchema>
 export type Task = z.infer<typeof taskSchema>
-export type Resource = z.infer<typeof resourceSchema>
 export type Item = z.infer<typeof itemSchema>
-export const latest = function (resource: Resource): View {
-	const view = resource.history.at(-1)
-	if (!view) throw Error("Missing version")
-	return view
-}
-
-export const resourceText = function (view: Exclude<View, { kind: "compare" }>) {
-	switch (view.kind) {
-		case "list":
-			return view.rows.map((r) => (r.done ? "✓ " : "○ ") + r.label + " · " + r.group).join("\n")
-		case "chart":
-			return view.bars.map((bar) => bar.label + " · " + bar.value).join("\n")
-		case "document":
-			return view.text
-	}
-}
-
 const permission = z.strictObject({ id, access: z.enum(["read", "edit", "view"]) })
 export type Permission = z.infer<typeof permission>
 const applicationAccess = {
@@ -255,7 +198,7 @@ const guestFrame = z.object({
 	editable: z.array(z.string()),
 })
 export type GuestFrame = z.infer<typeof guestFrame>
-const shareKind = z.enum(["resource", "application", "decision", "read", "edit", "template", "conversation"])
+const shareKind = z.enum(["resource", "application", "conversation"])
 export type ShareKind = z.infer<typeof shareKind>
 const shareSchema = z.object({
 	access: accessSchema.optional(),
@@ -319,8 +262,6 @@ export type State = z.infer<typeof stateSchema>
 
 const historyThrough = z.int().nonnegative().optional()
 const request = z.discriminatedUnion("via", [
-	z.object({ via: z.literal("sample"), example: z.enum(["compare", "list", "chart"]) }),
-	z.object({ via: z.literal("reuse") }),
 	z.object({
 		via: z.literal("ollama"),
 		historyThrough,
@@ -401,7 +342,8 @@ export const actionSchema = z.discriminatedUnion("op", [
 	}),
 	expected.extend({ op: z.literal("restore"), from: version, snapshot: z.boolean().optional(), revision: z.string().optional() }),
 	expected.extend({ op: z.literal("unbind"), name: z.string(), target: id }),
-	z.object({
+	z.strictObject({ op: z.literal("saveFiles"), files: z.array(fileSchema).min(1).max(fileLimit), revision: z.string() }),
+	z.strictObject({
 		op: z.literal("run"),
 		contexts: z.array(requestContext).max(6).optional(),
 		templateDraft: templateDraftSchema.optional(),
@@ -411,7 +353,7 @@ export const actionSchema = z.discriminatedUnion("op", [
 		source: id.optional(),
 		version: version.optional(),
 		prompt,
-		images: imagesSchema.optional(),
+		attachments: selection.optional(),
 		request,
 	}),
 	z.strictObject({ op: z.literal("decideStep"), task: id, step: id, apply: z.boolean(), revision: z.string() }),
@@ -430,10 +372,7 @@ export const actionSchema = z.discriminatedUnion("op", [
 		presets: z.array(preset).max(8).optional(),
 	}),
 	z.object({ op: z.literal("policy"), policy: policySchema, existing: z.boolean(), revision: z.string() }),
-	expected.extend({ op: z.literal("edit"), view: viewSchema }),
-	expected.extend({ op: z.literal("undo") }),
-	expected.extend({ op: z.literal("choose"), choice: choiceSchema }),
-	expected.extend({ op: z.literal("copy"), live: z.boolean(), title: label }),
+	expected.extend({ op: z.literal("copy"), live: z.literal(false), title: label }),
 	expected.extend({
 		op: z.literal("share"),
 		reviewedView: id.optional(),
@@ -451,28 +390,20 @@ export const actionSchema = z.discriminatedUnion("op", [
 export type Action = z.infer<typeof actionSchema>
 export const modelAction = function (action: Action) {
 	return action.op === "askSide" || action.op === "build" ||
-		(action.op === "run" && (action.request.via === "cloud" || action.request.via === "ollama"))
+		action.op === "run"
 }
 export const submissionSchema = z.strictObject({ workspaceId: id, deviceId: id, id })
 export const submissionStatusSchema = z.object({
 	status: z.enum(["working", "finished", "failed", "interrupted", "not received"]),
 	task: id.nullable(),
 })
-export const guestActionSchema = z.discriminatedUnion("op", [
-	z.object({ op: z.literal("edit"), version, view: viewSchema }),
-	z.object({ op: z.literal("choose"), version, choice: choiceSchema }),
-])
-export type GuestAction = z.infer<typeof guestActionSchema>
 export const guestSchema = z.object({
 	frames: z.array(guestFrame).optional(),
 	mode: shareKind,
 	version,
 	expires: z.number(),
 	title: z.string(),
-	view: viewSchema.optional(),
 	snapshot: shareSchema.shape.snapshot,
-	choice: choiceSchema.optional(),
-	stale: z.boolean(),
 })
 export type Guest = z.infer<typeof guestSchema>
 export const workspaceSchema = stateSchema
@@ -488,10 +419,9 @@ export const workspaceSchema = stateSchema
 		desktopId: id.optional(),
 		index: z.array(z.object({
 			design: z.strictObject({ version, shape: designShape }).optional(),
-			...common, kind: z.enum(["resource", "data", "live", "application", "task"]),
+			...common, kind: z.enum(["data", "application", "task"]),
 			apps: z.array(id).optional(),
 			unread: z.boolean().optional(),
-			contentKind: z.enum(["compare", "list", "chart", "document"]).optional(),
 			retention: z.object({
 				pending: z.boolean(), shared: z.boolean(), running: z.boolean(), requires: z.array(id),
 			}).optional(),
@@ -510,6 +440,7 @@ export const workspaceSchema = stateSchema
 		desktop: z.boolean(),
 		background: z.boolean().optional(),
 		models: z.array(z.string()),
+		visionModels: z.array(z.string()).optional(),
 		providerModels: providerModels.optional(),
 		chatgpt: modelMenu.extend({
 			account: z.string().optional(),
@@ -532,32 +463,14 @@ export const resultSchema = z.object({
 })
 export type Result = z.infer<typeof resultSchema>
 
-export const resolveResource = function (items: Item[], item?: Item) {
-	const target = item?.kind === "live" ? items.find((other) => other.id === item.source) : item
-	return target?.kind === "resource" ? target : undefined
-}
 export const awaitingReview = function (task: Task) {
 	return !!task.proposal || !!task.steps?.some((s) => s.status === "pending" || s.status === "review")
 }
-export const pending = function (items: Item[], item: Item): boolean {
-	if (item.kind === "task")
-		return (
-			awaitingReview(item) || items.some((i) => i.kind === "resource" && i.task === item.id && pending(items, i))
-		)
-	const resource = resolveResource(items, item)
-	return !!resource && !resource.fixed && latest(resource).kind === "compare" && !resource.choice
+export const pending = function (item: Item) {
+	return item.kind === "task" && awaitingReview(item)
 }
-export const covers = function (
-	items: Item[],
-	share: Pick<Share, "item" | "mode" | "permissions">,
-	id: string,
-) {
-	return (
-		share.item === id ||
-		!!share.permissions?.some((p) => p.id === id) ||
-		(share.mode === "decision" &&
-			items.some((i) => i.id === share.item && i.kind === "resource" && i.task === id))
-	)
+export const covers = function (share: Pick<Share, "item" | "permissions">, id: string) {
+	return share.item === id || !!share.permissions?.some((p) => p.id === id)
 }
 export const subjects = function (state: Pick<Workspace, "items" | "shares" | "sharedIds"> & Pick<State, "invitations">, now: number) {
 	return state.items.map((item) => ({
@@ -565,76 +478,23 @@ export const subjects = function (state: Pick<Workspace, "items" | "shares" | "s
 		life: item.life,
 		permanent: item.kind !== "task",
 		pending:
-			pending(state.items, item) ||
+			pending(item) ||
 			(item.kind === "application" &&
 				!!item.received &&
 				state.items.some((i) => i.kind === "data" && i.id === item.data && !!i.replica?.pending.length)),
-		shared: state.shares.some((s) => covers(state.items, s, item.id) && s.expires > now) ||
+		shared: state.shares.some((s) => covers(s, item.id) && s.expires > now) ||
 			!!state.sharedIds?.includes(item.id) ||
 			!!state.invitations?.some((grant) => !grant.revoked && (!grant.expires || grant.expires > now) &&
 				(grant.target === item.id || (grant.scope === "workspace" && (item.kind !== "task" || (!item.templateDraft && grant.conversations))))),
 		requires:
-			item.kind === "live"
-				? [item.source]
-				: item.kind === "task"
-					? item.buildingWith ?? []
-					: item.kind === "application"
-						? [
-								...(item.data ? [item.data] : []),
-								...item.bindings.filter((b) => b.access !== "view").map((b) => b.id),
-							]
-						: [],
+			item.kind === "task"
+				? item.buildingWith ?? []
+				: item.kind === "application"
+					? [
+							...(item.data ? [item.data] : []),
+							...item.bindings.filter((b) => b.access !== "view").map((b) => b.id),
+						]
+					: [],
 		running: item.kind === "task" && (item.status === "working" || !!item.sideChats?.some(runningTurn)),
 	}))
-}
-export const samplePrompts = {
-	compare: "Compare these two versions with a sliding divider and let me pick a favorite.",
-	list: "Group my shopping list by aisle. Milk and butter are in Dairy, pears are in Produce. Add coffee too.",
-	chart: "Chart my monthly budget of $950 for rent, $320 for food, $120 for transit and $200 for savings.",
-}
-export const sampleView = function (example: keyof typeof samplePrompts, images?: [string, string]): View {
-	if (example === "compare") {
-		if (!images) throw Error("Add two images.")
-		return { kind: "compare", images }
-	}
-	if (example === "list")
-		return {
-			kind: "list",
-			rows: [
-				{ label: "Milk", group: "Dairy", done: false },
-				{ label: "Butter", group: "Dairy", done: false },
-				{ label: "Pears", group: "Produce", done: false },
-				{ label: "Coffee", group: "", done: false },
-			],
-		}
-	return {
-		kind: "chart",
-		bars: [
-			{ label: "Rent", value: 950 },
-			{ label: "Food", value: 320 },
-			{ label: "Transit", value: 120 },
-			{ label: "Savings", value: 200 },
-		],
-	}
-}
-export const template = function (view: View): View {
-	switch (view.kind) {
-		case "compare":
-			return { kind: "compare", images: [placeholder("#195849"), placeholder("#fec576")] }
-		case "list":
-			return { kind: "list", rows: [] }
-		case "chart":
-			return sampleView("chart")
-		case "document":
-			return { kind: "document", text: "Write your own notes here." }
-	}
-}
-// A tiny, public example pair. The originals are never used in a shared template.
-const placeholder = function (color: string) {
-	return (
-		"data:image/png;base64," +
-		(color === "#195849"
-			? "iVBORw0KGgoAAAANSUhEUgAAAAUAAAADCAIAAADUVFKvAAAAFElEQVQI12OUjPBkQAJMDKgAnQ8AIfwAwM2ziuQAAAAASUVORK5CYII="
-			: "iVBORw0KGgoAAAANSUhEUgAAAAUAAAADCAIAAADUVFKvAAAAFElEQVQI12P8d7SMAQkwMaACdD4AZ4YCP90EV5oAAAAASUVORK5CYII=")
-	)
 }

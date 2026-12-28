@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { fileSchema, stringifyRecovery } from "./files"
 
 const fieldName = z
 	.string()
@@ -120,8 +121,14 @@ export type AppOutput = z.infer<typeof appOutputSchema>
 
 const id = z.uuid()
 const version = z.int().positive()
-export const rowSchema = z.strictObject({ id, version, values, collection: collectionName.optional() })
+export const rowSchema = z.strictObject({ id, version, values, collection: collectionName.optional(), file: fileSchema.optional() })
 export type AppRow = z.infer<typeof rowSchema>
+
+// A change to metadata or a schema reset can repeat the same immutable asset
+// over many row versions. Count its contents once, as in desktop storage.
+export const fitsHistory = function (source: object, projected?: AppRow[]) {
+	return stringifyRecovery([source, projected]).length <= 16_000_000
+}
 export type AppInput = { name: string; writable: boolean; rows: AppRow[]; error?: string }
 export const referenceSchema = z.strictObject({
 	id,
@@ -130,6 +137,7 @@ export const referenceSchema = z.strictObject({
 })
 export type Reference = z.infer<typeof referenceSchema>
 export type AppContext = {
+	hasFiles?: boolean
 	name: string
 	title: string
 	kind: string

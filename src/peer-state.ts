@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { Denied, sourceRows } from "./bindings"
+import { Denied, records } from "./bindings"
 import { rowSchema, type AppRow } from "./applications"
 import { layoutStamp } from "./layout-data"
 import { clockSchema, combinedReceipts, dominates, mergeRecords, recordClocks, resolveRecords, trackRecords, union } from "./peer-records"
@@ -201,8 +201,20 @@ const retained = function (value: Value, choices: Value[]) {
 }
 const recordsOf = function (value: Value, clock: Clock, a?: Stamp, b?: Stamp) {
 	if (value?.kind === "app") return trackRecords(value.source, clock, a?.rows, b?.rows)
-	if (value?.kind === "item" && (value.value.kind === "data" || value.value.kind === "resource"))
+	if (value?.kind === "item" && value.value.kind === "data")
 		return trackRecords(value.value, clock, a?.rows, b?.rows)
+}
+
+// Delivery timestamps can differ for the same retry on two desktops. Keep
+// them for display, but compare the actual app when reconciling revisions.
+const viewContent = function ({ updated, ...view }: Application) {
+	return view
+}
+const sameProgram = function (a: AppEntity, b: AppEntity) {
+	const identity = function ({ value, layouts, source }: AppEntity) {
+		return checksum([viewContent(value), layouts.map(viewContent), source.definitions, source.fields, source.collections])
+	}
+	return identity(a) === identity(b)
 }
 
 // Separate the last code/layout edit from the last record edit. Two
@@ -227,10 +239,10 @@ const choiceKey = function (value: Value): string {
 	})
 	if (value?.kind !== "item" || !isOwned(value)) return checksum(value)
 	const item = value.value
-	if (item.kind !== "data" && (item.kind !== "resource" || !item.rowHistory)) return checksum(value)
+	if (item.kind === "application") return checksum(viewContent(item))
+	if (item.kind !== "data") return checksum(value)
 	const { updated, history, receipts, ...metadata } = item
-	if ("rowHistory" in metadata) delete metadata.rowHistory
-	return checksum({ metadata, rows: sourceRows(item).map(({ id, collection, values }) => ({ id, collection, values })) })
+	return checksum({ metadata, rows: records(item).map(({ id, collection, values, file }) => ({ id, collection, values, file })) })
 }
 const unique = function (values: Value[], current: Value) {
 	if (!values.length) return []
@@ -262,8 +274,7 @@ const previousApp = function (app: AppEntity, root: Stamp, previous: Ledger): St
 		}
 		for (const other of prior.alternatives) {
 			if (!other) alternatives.push(null)
-			else if (other.kind === "app" || (other.kind === "item" && other.value.kind === "resource"))
-				alternatives.push(other)
+			else if (other.kind === "app") alternatives.push(other)
 			else if (other.kind === "item" && other.value.kind === "data")
 				alternatives.push({ ...app, source: other.value })
 			else if (other.kind === "item" && other.value.kind === "application") {
@@ -338,22 +349,16 @@ export const decodeSnapshot = function (input: z.infer<typeof wireSchema>, base?
 	return { data, ledger }
 }
 
-const mergeApp = function (app: AppEntity, other: Entity, left: Stamp, right: Stamp) {
-	if (!left.rows || !right.rows) return
-	if (other.kind === "app") {
-		if (!left.program || !right.program || app.source.id !== other.source.id) return
-		if (left.program.hash !== right.program.hash &&
-			(!dominates(left.program.clock, right.program.clock) ||
-				dominates(right.program.clock, left.program.clock))) return
-	} else if (other.kind !== "item" || other.value.kind !== "resource" ||
-		other.value.id !== app.source.convertedFrom) return
-	const source = other.kind === "app" ? other.source : other.value
-	if (source.kind !== "resource" && source.kind !== "data") return
-	const merged = mergeRecords(app.source, source, left.rows, right.rows)
-	if (merged?.primary.kind !== "data") return
+const mergeApp = function (app: AppEntity, other: AppEntity, left: Stamp, right: Stamp) {
+	if (!left.rows || !right.rows || !left.program || !right.program || app.source.id !== other.source.id) return
+	if (left.program.hash !== right.program.hash && !sameProgram(app, other) &&
+		(!dominates(left.program.clock, right.program.clock) ||
+			dominates(right.program.clock, left.program.clock))) return
+	const merged = mergeRecords(app.source, other.source, left.rows, right.rows)
+	if (!merged) return
 	const current: AppEntity = { ...app, source: merged.primary }
-	const alternatives: AppEntity[] = merged.alternative?.kind === "data" ? [{ ...app, source: merged.alternative }] : []
-	return { current, alternatives, baseRows: alternatives.length ? sourceRows(current.source) : undefined }
+	const alternatives: AppEntity[] = merged.alternative ? [{ ...app, source: merged.alternative }] : []
+	return { current, alternatives, baseRows: alternatives.length ? records(current.source) : undefined }
 }
 
 // A disconnected alias is permanent. Even selecting an older branch must
@@ -395,9 +400,8 @@ const concurrent = function (x: Value, y: Value, left: Stamp, right: Stamp): { c
 	if (x.kind === "share" && y.kind === "share" && x.value.mode === "resource" &&
 		y.value.mode === "resource" && x.value.access !== y.value.access)
 		return { current: x.value.access === "read" ? x : y, alternatives: [] }
-	if (x.kind === "app" || y.kind === "app") {
-		const merged = (x.kind === "app" && mergeApp(x, y, left, right)) ||
-			(y.kind === "app" && mergeApp(y, x, right, left))
+	if (x.kind === "app" && y.kind === "app") {
+		const merged = mergeApp(x, y, left, right) ?? mergeApp(y, x, right, left)
 		if (merged) return merged
 	}
 	if (x.kind === "item" && y.kind === "item") {
@@ -406,12 +410,11 @@ const concurrent = function (x: Value, y: Value, left: Stamp, right: Stamp): { c
 		if (a.kind === "data" && b.kind === "data" && a.replica && b.replica &&
 			a.replica.access !== b.replica.access)
 			return { current: a.replica.access === "read" ? x : y, alternatives: [] }
-		if (left.rows && right.rows && (a.kind === "data" || a.kind === "resource") &&
-			(b.kind === "data" || b.kind === "resource")) {
+		if (left.rows && right.rows && a.kind === "data" && b.kind === "data") {
 			const merged = mergeRecords(a, b, left.rows, right.rows)
 			if (merged) return {
 				current: { kind: "item", value: merged.primary },
-				baseRows: merged.alternative ? sourceRows(merged.primary) : undefined,
+				baseRows: merged.alternative ? records(merged.primary) : undefined,
 				alternatives: merged.alternative ? [{ kind: "item", value: merged.alternative }] : [],
 			}
 		}
@@ -470,7 +473,7 @@ const describe = function (value: Value) {
 	if (value.kind === "share") return value.value.mode + " · " + (value.value.access ?? "View")
 	if (value.kind === "app") {
 		const { value: app, source } = value
-		const rows = sourceRows(source)
+		const rows = records(source)
 		const fields = source.fields.map((field) => fieldName(field.name)).join(", ")
 		const collections = (source.collections ?? []).map((collection) => fieldName(collection.name))
 		const examples = rows.slice(0, 5).map((row) => Object.entries(row.values).map(([name, value]) =>
@@ -482,7 +485,7 @@ const describe = function (value: Value) {
 	if (value.kind !== "item") return value.kind
 	const item = value.value
 	const details = item.kind === "task" ? item.messages.at(-1)?.text :
-		item.kind === "live" ? item.source : item.kind === "data" ? JSON.stringify(sourceRows(item).map((row) => row.values)) :
+		item.kind === "data" ? JSON.stringify(records(item).map((row) => row.values)) :
 			JSON.stringify(item.history.at(-1))
 	return item.title + " · " + new Date(item.updated).toLocaleString() + " · " + (details ?? "").slice(0, 2000)
 }
@@ -549,14 +552,13 @@ export const resolvePeer = function (snapshot: Snapshot, desktop: string, key: s
 		if (choice && stamp.baseRows && current?.kind === "app" &&
 			selected.source.definitions?.at(-1)?.id === current.source.definitions?.at(-1)?.id) {
 			const source = resolveRecords(stamp.baseRows, selected.source, current.source)
-			if (source?.kind !== "data") throw new Denied("Review this app again. Its records changed.")
+			if (!source) throw new Denied("Review this app again. Its records changed.")
 			selected = { ...current, source }
 		}
 		selected = chooseApp(selected, [current ?? null, ...stamp.alternatives])
 	}
 	if (choice && stamp.baseRows && selected?.kind === "item" && current?.kind === "item" &&
-		(selected.value.kind === "data" || selected.value.kind === "resource") &&
-		(current.value.kind === "data" || current.value.kind === "resource")) {
+		selected.value.kind === "data" && current.value.kind === "data") {
 		const value = resolveRecords(stamp.baseRows, selected.value, current.value)
 		if (!value) throw new Denied("Review this record again. Its structure changed.")
 		selected = { kind: "item", value }

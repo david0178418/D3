@@ -1,71 +1,32 @@
 import { Denied } from "./bindings"
 import { recentMessages, type MessageText } from "./conversation"
-import { currentContext } from "./request-context"
-import {
-	latest,
-	resolveResource,
-	runningTurn,
-	type Action,
-	type Item,
-	type SideChat,
-	type SideResult,
-	type State,
-	type Task,
-	resourceText,
-} from "./shared"
+import { runningTurn, type Action, type SideChat, type SideResult, type State, type Task } from "./shared"
 
 type Ask = Extract<Action, { op: "askSide" }>
 type Context = SideChat["context"]
 const changed = "This conversation changed. Review the side chat again."
 
-const parentResource = function (items: Item[], task: Task, through: number) {
-	const id = currentContext({ messages: task.messages.slice(0, through), source: task.source })
-	return resolveResource(
-		items,
-		items.find((item) => item.id === id),
-	)
+// A side chat is bound to the reviewed text at a fixed point in its parent.
+// It never silently inherits access to apps, records or file attachments.
+export const sideContext = function (task: Task): Context {
+	return { through: task.messages.length }
 }
 
-export const sideContext = function (items: Item[], task: Task): Context {
-	const through = task.messages.length
-	const resource = parentResource(items, task, through)
-	return {
-		through,
-		resourceVersion: resource && latest(resource).kind !== "compare" ? resource.history.length : undefined,
-	}
-}
-
-// Bound each part independently so a long document cannot displace the conversation.
 const limit = 10000
 
-export const sideInput = function (items: Item[], task: Task, target: Ask["target"], question: string) {
+export const sideInput = function (task: Task, target: Ask["target"], question: string) {
 	const chat = "chat" in target ? task.sideChats?.find((c) => c.id === target.chat) : undefined
 	if ("chat" in target && (!chat || chat.turns.length !== target.version || runningTurn(chat)))
 		throw new Denied(changed)
 	const context = "context" in target ? target.context : chat?.context
 	if (!context || context.through > task.messages.length) throw new Denied(changed)
-	const { through, resourceVersion } = context
-	let resource
-	if (resourceVersion) {
-		const source = parentResource(items, task, through)
-		const view = source?.history[resourceVersion - 1]
-		if (!source || !view || view.kind === "compare") throw new Denied(changed)
-		const text = resourceText(view)
-		resource = {
-			title: source.title,
-			version: resourceVersion,
-			text: text.slice(0, limit),
-			truncated: text.length > limit,
-		}
-	}
 	const history: MessageText[] = []
 	for (const turn of chat?.turns ?? []) {
 		if (turn.result && "reply" in turn.result)
 			history.push({ role: "you", text: turn.prompt }, { role: "assistant", text: turn.result.reply })
 	}
 	return {
-		parent: recentMessages(task.messages.slice(0, through), limit),
-		resource,
+		parent: recentMessages(task.messages.slice(0, context.through), limit),
 		history: recentMessages(history, limit),
 		question: question.trim(),
 	}
@@ -79,10 +40,10 @@ export type SideJob = {
 	input: ReturnType<typeof sideInput>
 }
 
-export const askSide = function (items: Item[], task: Task, action: Ask) {
+export const askSide = function (task: Task, action: Ask) {
 	if (task.life.settledAt !== undefined) throw new Denied("Reopen this conversation to ask a question.")
 	const { model, prompt, target } = action
-	const input = sideInput(items, task, target, prompt)
+	const input = sideInput(task, target, prompt)
 	const chats = (task.sideChats ??= [])
 	const chat: SideChat | undefined =
 		"context" in target

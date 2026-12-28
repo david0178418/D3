@@ -53,7 +53,6 @@ export const addReplica = function (
 			receipts: [],
 			replica: {
 				online: true,
-				builtin: view.builtin,
 				definition: view.definition,
 				layout: view.layout,
 				seen: view.seen,
@@ -79,8 +78,8 @@ export const findReplica = function (state: State, id: string) {
 export const refreshReplica = function (state: State, id: string, snapshot: Snapshot, now: number) {
 	const { app, data, replica } = findReplica(state, id)
 	const changedDefinition = snapshot.definition !== replica.definition
-	if (!changedDefinition && (JSON.stringify([data.fields, data.collections]) !==
-		JSON.stringify([snapshot.fields, snapshot.collections]) || snapshot.builtin !== replica.builtin))
+	if (!changedDefinition && JSON.stringify([data.fields, data.collections]) !==
+		JSON.stringify([snapshot.fields, snapshot.collections]))
 		throw new Denied("The owner’s fields could not be verified. Update both copies of D3 to resume.")
 	const origin = state.connections?.find((c) => c.data === id)?.origin
 	if (
@@ -118,6 +117,7 @@ export const refreshReplica = function (state: State, id: string, snapshot: Snap
 		// value. Invalidate stale local drafts even in that case.
 		const changed =
 			known.get(row.id)?.version !== row.version ||
+			prior.collection !== row.collection || prior.file?.name !== row.file?.name || prior.file?.url !== row.file?.url ||
 			JSON.stringify(prior.values) !== JSON.stringify(row.values)
 		return { ...row, version: Math.max(row.version, prior.version + Number(changed)) }
 	})
@@ -151,7 +151,6 @@ export const refreshReplica = function (state: State, id: string, snapshot: Snap
 		data.fields = next.fields
 		data.collections = next.collections
 		replica.definition = next.id
-		replica.builtin = snapshot.builtin
 	} else {
 		const remaining = new Set(rows.map((row) => row.id))
 		for (const key of current.keys()) {
@@ -282,7 +281,7 @@ export const acknowledge = function (
 
 export const resolveSync = function (state: State, action: Extract<Action, { op: "resolveSync" }>) {
 	const data = resourceSource(state.items, action.id)
-	const replica = data.kind === "data" && data.replica
+	const replica = data.replica
 	if (!replica || replica.access !== "edit") throw new Denied("Edit access is required.")
 	const conflict = replica.conflict
 	const first = replica.pending[0]
@@ -354,13 +353,13 @@ export const forgetViews = function (state: State & Pick<Workspace, "index">, re
 	const roots = new Set<string>()
 	const retired = new Set<string>()
 	for (const item of state.items) {
-		if (item.kind !== "application" && item.kind !== "resource") continue
+		if (item.kind !== "application") continue
 		roots.add(item.id)
 		if (item.defaultView) retired.add(item.id)
 	}
 	// An on-demand app can be absent from the browser's working copy.
 	for (const row of state.index ?? [])
-		if ((row.kind === "resource" || row.kind === "application") && !removed.has(row.id)) roots.add(row.id)
+		if (row.kind === "application" && !removed.has(row.id)) roots.add(row.id)
 	for (const item of state.items) {
 		if (item.kind === "application" && item.personalFor && !roots.has(item.personalFor)) {
 			removed.add(item.personalFor)
@@ -376,7 +375,7 @@ export const forgetViews = function (state: State & Pick<Workspace, "index">, re
 	if (removed.size) state.items = state.items.filter((item) => !removed.has(item.id))
 	const missing = function (id: string) { return removed.has(id) || !roots.has(id) }
 	for (const item of state.items) {
-		if (item.kind === "application" || item.kind === "resource") {
+		if (item.kind === "application") {
 			if (item.preferredView && removed.has(item.preferredView)) delete item.preferredView
 			if (item.task && removed.has(item.task)) delete item.task
 		}

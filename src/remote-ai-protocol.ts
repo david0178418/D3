@@ -13,6 +13,7 @@ export type AITarget = z.infer<typeof aiTarget>
 export const aiCatalog = z.object({
 	desktopId: z.uuid(),
 	models: z.array(aiTarget.shape.model),
+	visionModels: z.array(aiTarget.shape.model).optional(),
 	providerSession: z.uuid(),
 	sandbox: z.string(),
 	providerModels: providerModels.optional(),

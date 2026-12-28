@@ -1,21 +1,20 @@
 import { completeStep } from "./request-steps"
 import { currentContext } from "./request-context"
 import { freshStart, approvedDesigns, type Design } from "./designs"
-import { stage, stageLayout, seedCollections, pin } from "./app-evolution"
+import { stage, stageLayout } from "./app-evolution"
 import { recoverSnapshot, restoreLayout } from "./app-history"
-import { definitionAt } from "./layout-data"
+import { createApplication } from "./create-application"
 import { impact, inputStamp, recordStamp } from "./revision-review"
-import {
-	applicationDefinitionSchema, appOutputSchema, fieldsFor, validRows, withDefaults, type AppOutput, type Reference,
-} from "./applications"
-import { Denied, modelContext, publicFields, sourceFields, viewSource } from "./bindings"
+import { appOutputSchema, type AppOutput, type Reference } from "./applications"
+import { Denied, modelContext, publicFields, viewSource } from "./bindings"
 import { destination } from "./providers"
 import { reopen } from "./lifecycle"
 import { personalContext } from "./personal-views"
 import { isDefault } from "./resource-views"
 import { reviewedHistory, type History } from "./conversation"
-import { indexView } from "./records"
-import { latest, type Action, type Application, type DataResource, type Item, type Resource, type State, type Task } from "./shared"
+import type { Action, Application, Item, State, Task } from "./shared"
+
+export { createApplication }
 
 type Build = Extract<Action, { op: "build" }>
 export type BuildJob = {
@@ -62,23 +61,13 @@ const extendsBindings = function (app: Application, next: Reference[]) {
 	)
 }
 
-const editable = function (state: State, id: string, version?: number) {
-	const item = state.items.find((i) => i.id === id)
-	if (item?.kind !== "resource") return application(state, id, version)
-	if (latest(item).kind !== "list" || item.fixed || item.defaultView ||
-		(version !== undefined && item.history.length !== version)) throw new Denied("Choose an editable checklist.")
-	return item
-}
-
 export const beginBuild = function (state: State, action: Build, now: number) {
 	const { model, prompt, references, personalFor } = action
-	const app = action.app ? editable(state, action.app) : undefined
-	if (app?.kind === "resource" && personalFor) throw new Denied("Choose the checklist itself to customize it.")
-	if (app?.kind === "resource" && !app.rowHistory) indexView(app)
-	if (app?.kind === "application" && (!extendsBindings(app, references) || app.personalFor !== personalFor))
+	const app = action.app ? application(state, action.app) : undefined
+	if (app && (!extendsBindings(app, references) || app.personalFor !== personalFor))
 		throw new Denied("Review the current app permissions before revising.")
 	const context = personalFor
-		? personalContext(state.items, personalFor, app?.kind === "application" ? app : undefined, references)
+		? personalContext(state.items, personalFor, app, references)
 		: modelContext(state.items, references, app)
 	const task: Item | undefined = action.task
 		? state.items.find((item) => item.id === action.task)
@@ -133,10 +122,9 @@ export const beginBuild = function (state: State, action: Build, now: number) {
 	task.status = "working"
 	task.updated = now
 	const target = app
-		? { id: app.id, version: app.history.length, bindingCount: app.kind === "application" ? app.bindings.length : 0, stamp: recordStamp(state, app) }
+		? { id: app.id, version: app.history.length, bindingCount: app.bindings.length, stamp: recordStamp(state, app) }
 		: undefined
-	const sourceId = personalFor ? viewSource(state.items, personalFor)?.id :
-		app?.kind === "resource" ? app.id : app?.data
+	const sourceId = personalFor ? viewSource(state.items, personalFor)?.id : app?.data
 	const job: BuildJob = {
 		step: step?.id,
 		designs,
@@ -155,71 +143,6 @@ export const beginBuild = function (state: State, action: Build, now: number) {
 	return { open: task.id, job }
 }
 
-// Generated resources and the supplied starter follow the same creation path.
-// Extra views reuse the owner's data, including the absence of a dataset.
-export const createApplication = function (
-	state: Pick<State, "items">,
-	definition: Pick<AppOutput, "title" | "fields" | "program" | "records" | "collections">,
-	now: number,
-	references: Reference[] = [],
-	personalFor?: string,
-): Application {
-	const { title, program, fields, records, collections } = applicationDefinitionSchema.parse(definition)
-	if (collections?.length && (personalFor || !fields.length))
-		throw new Denied("Only an app that owns its records can add collections.")
-	// Revalidate after generation in case a selected resource disappeared.
-	modelContext(state.items, references)
-	let dataId: string | undefined
-	if (personalFor) {
-		const source = viewSource(state.items, personalFor)
-		if (records.length || JSON.stringify(fields) !== JSON.stringify(source ? publicFields(sourceFields(source)) : []))
-			throw new Denied("A personal view cannot replace records or change their fields.")
-		dataId = source?.id
-	} else if (fields.length) {
-		const seeds = seedCollections(collections)
-		const data: DataResource = {
-			...base(title + " · data", now),
-			kind: "data",
-			fields,
-			receipts: [],
-			collections: seeds.collections,
-			history: [{ rows: [
-				...records.map((values) => ({ id: crypto.randomUUID(), version: 1, values: withDefaults(fields, values) })),
-				...seeds.rows,
-			] }],
-		}
-		const initial = data.history[0]?.rows ?? []
-		for (const row of initial) {
-			for (const field of fieldsFor(data, row.collection) ?? []) {
-				const value = row.values[field.name]
-				if (!field.references || typeof value !== "string" || !/^@\d+$/.test(value)) continue
-				const linked = initial.filter(r => (r.collection ?? "self") === field.references)[Number(value.slice(1)) - 1]
-				if (linked) row.values[field.name] = linked.id
-			}
-		}
-		if (!validRows(data, initial)) throw new Denied("Check the initial entries and their links.")
-		state.items.push(data)
-		dataId = data.id
-	}
-	const app: Application = {
-		...base(title, now),
-		kind: "application",
-		data: dataId,
-		personalFor,
-		history: [program],
-		disconnected: [],
-		bindings: references.filter((ref) => ref.access !== "model"),
-	}
-	for (const { id, name } of [{ id: dataId, name: "self" }, ...app.bindings]) {
-		const source = state.items.find((item) => item.id === id)
-		if (source?.kind === "resource" && !source.rowHistory) indexView(source)
-		if (source?.kind === "data" && source.definitions)
-			pin(app, name, 1, definitionAt(source).id, source.history.length)
-	}
-	state.items.push(app)
-	return app
-}
-
 export const finishBuild = function (
 	state: State,
 	task: Task,
@@ -232,17 +155,17 @@ export const finishBuild = function (
 	if (job.step && step?.status !== "pending") throw new Denied("This request is no longer pending.")
 	if (!question && job.intent && (job.intent === "import") !== (change?.mode === "copy"))
 		throw new Denied("The proposed destination differs from the one you reviewed. No changes were made.")
-	let app: Application | Resource
+	let app: Application
 	const target = job.target && state.items.find((i) => i.id === job.target?.id)
 	const sourceId = job.personalFor ? viewSource(state.items, job.personalFor)?.id :
-		target?.kind === "resource" ? target.id : target?.kind === "application" ? target.data : undefined
+		target?.kind === "application" ? target.data : undefined
 	if (job.inputs !== inputStamp(state, job.references, sourceId))
 		throw new Denied("An input changed while preparing this app. Review its fields again.")
 	if (job.target) {
-		app = editable(state, job.target.id, job.target.version)
-		const bindings = app.kind === "application" ? app.bindings : []
+		app = application(state, job.target.id, job.target.version)
+		const { bindings } = app
 		if (bindings.length !== job.target.bindingCount ||
-			(app.kind === "application" && !extendsBindings(app, job.references)) ||
+			!extendsBindings(app, job.references) ||
 			(job.personalFor && change) || records.length || (!change && (collections?.length ||
 				JSON.stringify(fields) !== JSON.stringify(job.previous?.fields))))
 			throw new Denied("Incompatible revision. The code, sources or schema changed. Your data is unchanged.")
@@ -261,15 +184,14 @@ export const finishBuild = function (
 		const additions = job.references.slice(bindings.length).filter((ref) => ref.access !== "model")
 		modelContext(state.items, additions)
 		const data = viewSource(state.items, job.personalFor ?? app.id)
-		const plan = change ?? (app.kind === "resource" ? { mode: "revise" as const } : undefined)
-		if (plan && recordStamp(state, app) !== job.target.stamp)
+		if (change && recordStamp(state, app) !== job.target.stamp)
 			throw new Denied("Entries changed while preparing this revision. Review the latest records and ask again.")
 		const proposal: NonNullable<Task["proposal"]> = {
 			id: crypto.randomUUID(), app: app.id, version: job.target.version, bindingCount: bindings.length,
 			additions: additions.length ? additions : undefined, program, fields,
-			plan: plan && { title, change: plan, collections, stamp: job.target.stamp, at: data?.history.length ?? 1 },
+			plan: change && { title, change, collections, stamp: job.target.stamp, at: data?.history.length ?? 1 },
 		}
-		const draft = plan || app.kind === "resource" ? stage(state.items, proposal, now)
+		const draft = change ? stage(state.items, proposal, now)
 			: stageLayout(state.items, app, proposal, now)
 		const { messages, stamp } = impact(state, app, proposal, now, draft)
 		if (step) step.status = "review"
@@ -295,20 +217,20 @@ export const finishApp = function (task: Task, id: string, title: string, reply:
 }
 
 const publish = function (state: State, task: Task, proposal: NonNullable<Task["proposal"]>, now: number) {
-	const app = editable(state, proposal.app, proposal.version)
-	const bindings = app.kind === "application" ? app.bindings : []
+	const app = application(state, proposal.app, proposal.version)
+	const { bindings } = app
 	const next = [...bindings, ...proposal.additions ?? []]
 	if (!proposal.accessStamp && next.length)
 		throw new Denied("Review these connections again. Choose Revise request to check the current fields and sharing.")
 	if (bindings.length !== proposal.bindingCount || next.some((b) => b.access === "model") ||
-		(app.kind === "application" && !extendsBindings(app, next)))
+		!extendsBindings(app, next))
 		throw new Denied("This revision is incompatible with the current app permissions.")
-	if (app.kind === "application" && app.personalFor)
+	if (app.personalFor)
 		personalContext(state.items, app.personalFor, app, next)
 	else modelContext(state.items, next, app)
 	if (proposal.plan && recordStamp(state, app) !== proposal.plan.stamp)
 		throw new Denied("Entries changed during review. Choose Revise request to use the latest entries.")
-	const draft = proposal.plan || app.kind === "resource" ? stage(state.items, proposal, now)
+	const draft = proposal.plan ? stage(state.items, proposal, now)
 		: stageLayout(state.items, app, proposal, now)
 	if (proposal.accessStamp && proposal.accessStamp !== impact(state, app, proposal, now, draft).stamp)
 		throw new Denied("This revision is incompatible with the current sharing or connected views. Review a new proposal.")
@@ -318,13 +240,10 @@ const publish = function (state: State, task: Task, proposal: NonNullable<Task["
 			task.messages.push({ role: "assistant", text: "Saved an independent app.", resource: draft.app.id })
 			return draft.app.id
 		}
-		if (app.kind === "resource") state.shares = state.shares.filter((s) =>
-			s.item !== app.id || s.mode === "resource")
 		return app.id
 	}
-	if (app.kind !== "application") throw new Denied("Open the latest version of this list.")
 	const source = viewSource(state.items, app.personalFor ?? app.id)
-	if (app.data !== source?.id || JSON.stringify(source ? publicFields(sourceFields(source)) : []) !== JSON.stringify(proposal.fields))
+	if (app.data !== source?.id || JSON.stringify(source ? publicFields(source.fields) : []) !== JSON.stringify(proposal.fields))
 		throw new Denied("This revision is incompatible with the current data.")
 	Object.assign(app, draft.app)
 }
@@ -337,7 +256,7 @@ export const manageApp = function (state: State, action: Management, now: number
 	}
 	if (action.op === "preferView") {
 		const root = state.items.find((i) => i.id === action.id)
-		if (root?.kind !== "application" && root?.kind !== "resource")
+		if (root?.kind !== "application")
 			throw new Denied("Open an app first.")
 		const source = viewSource(state.items, root.id)
 		const view = action.view && application(state, action.view)

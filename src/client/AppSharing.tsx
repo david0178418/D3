@@ -33,8 +33,8 @@ const Permissions = function ({ items, app, permissions, change }: ReviewProps) 
 			</p>
 			<h3>Live data and views</h3>
 			<p className="muted">
-				Each choice applies across this invitation. Sharing a view includes its code only. Editing allows
-				additions, changes and deletions in the original data.
+				Each choice applies across this invitation. Sharing a view includes its code only. Record access
+				includes attached files. Editing allows additions, changes and deletions in the original data.
 			</p>
 			{sources.map(({ id, name, access }) => {
 				const source = items.find((item) => item.id === id)
@@ -117,7 +117,7 @@ export const AppReview = function (props: ReviewProps & { frames: ReturnType<typ
 										{input.name} · {input.rows.length} records ·{" "}
 										{input.writable ? "View and edit" : "View only"}
 									</summary>
-									<pre className="app-payload">{JSON.stringify(input.rows, null, 2)}</pre>
+									<pre className="app-payload">{JSON.stringify(input.rows.map(({ file, ...row }) => ({ ...row, file: file?.name })), null, 2)}</pre>
 								</details>
 							),
 						)}

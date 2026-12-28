@@ -73,5 +73,5 @@ export const useAskContext = function (w: Workspace, prompt: string, current: st
 		<summary>{input.title} · {input.view} · {show && "records" in input ? input.records.length + " entries" : "no entries"}</summary>
 		<pre className="app-payload">{JSON.stringify(input, null, 2)}</pre>
 	</details>)
-	return { controls, appPicker, preview, contexts, blocked: !!missing.length }
+	return { controls, appPicker, preview, contexts, apps: inputs, blocked: !!missing.length }
 }

@@ -10,6 +10,7 @@ export const modelSlug = z.string().min(1).max(200)
 export const modelOption = z.object({
 	slug: modelSlug,
 	name: z.string().min(1),
+	vision: z.boolean().optional(),
 	efforts: z.array(effortSchema).optional(),
 })
 export type ModelOption = z.infer<typeof modelOption>
@@ -45,7 +46,7 @@ export const visibleMenu = function (menu: ModelMenu, desktop: boolean): ModelMe
 	return {
 		selected: model?.slug,
 		effort: model && menu.effort,
-		models: model ? [{ slug: model.slug, name: model.name }] : [],
+		models: model ? [{ slug: model.slug, name: model.name, ...(model.vision && { vision: true }) }] : [],
 	}
 }
 

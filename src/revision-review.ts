@@ -2,22 +2,20 @@ import type { Reference } from "./applications"
 import { activeInvitations, guestCatalog } from "./guest-access"
 import { checksum } from "./peer-state"
 import { resolveEmbedded, storedViews } from "./resource-views"
-import type { Application, Resource, State, Task } from "./shared"
-import { records, sourceFields } from "./bindings"
+import type { Application, State, Task } from "./shared"
+import { records } from "./bindings"
 
 // Field names alone cannot distinguish a removed input from its replacement.
 export const inputStamp = function (state: State, references: Reference[], self?: string) {
 	return checksum([self, ...references.filter((b) => b.access !== "model").map((b) => b.id)].map((id) => {
 		const source = state.items.find((i) => i.id === id)
 		if (source?.kind === "data") return [id, source.definitions?.at(-1)?.id, source.fields, source.collections]
-		if (source?.kind === "resource") return [id, sourceFields(source)]
 		return [id, source?.kind === "application" && source.history.length]
 	}))
 }
 
-export const recordStamp = function (state: Pick<State, "items">, target: Application | Resource) {
-	const data = target.kind === "resource" ? target : state.items.find((item) => item.id === target.data)
-	if (data?.kind === "resource") return checksum([data.id, data.history, data.rowHistory])
+export const recordStamp = function (state: Pick<State, "items">, target: Application) {
+	const data = state.items.find((item) => item.id === target.data)
 	if (data?.kind === "data") return checksum([data.id, data.fields, data.collections, data.definitions,
 		data.history.length, records(data)])
 	return ""
@@ -26,12 +24,12 @@ export const recordStamp = function (state: Pick<State, "items">, target: Applic
 // Evaluate actual grants, including a view reachable through a combination
 // of invitations. Never put claim codes or private account IDs in the preview.
 export const impact = function (
-	state: State, app: Application | Resource, proposal: NonNullable<Task["proposal"]>, now: number,
+	state: State, app: Application, proposal: NonNullable<Task["proposal"]>, now: number,
 	draft: { items: State["items"]; app: Application },
 ) {
 	const copy = proposal.plan?.change.mode === "copy"
-	const root = app.kind === "application" ? app.personalFor ?? app.id : app.id
-	const source = app.kind === "application" ? app.data : app.id
+	const root = app.personalFor ?? app.id
+	const source = app.data
 	const messages: string[] = []
 	const guests = activeInvitations(state, now)
 	const groups = new Map<string, typeof guests>()
@@ -68,8 +66,6 @@ export const impact = function (
 			messages.push("The reusable link for " + (share.recipient ?? "this version") + " will stop working.")
 		if (share.mode === "resource")
 			messages.push((share.recipient ?? "Direct link recipients") + " can see the default view and all records, including new fields.")
-		if (app.kind === "resource" && share.mode !== "resource" && share.mode !== "application")
-			messages.push("The old checklist link will stop working. Share the new app to replace it.")
 	}
 	const byId = new Map(state.items.map((item) => [item.id, item]))
 	const consumers = copy ? [] : state.items.flatMap((item) => {
@@ -88,7 +84,7 @@ export const impact = function (
 	const grantInfo = guests.map(({ id, scope, target, name, access, expires, claimedBy, account }) =>
 		[id, scope, target, name, access, expires, claimedBy, account])
 	const stamp = checksum([app.kind, app.id, app.defaultView, source,
-		app.kind === "application" && [app.personalFor, app.bindings, app.disconnected],
-		grantInfo, shares, consumers, messages, inputStamp(state, [...app.kind === "application" ? app.bindings : [], ...proposal.additions ?? []], source)])
+		[app.personalFor, app.bindings, app.disconnected],
+		grantInfo, shares, consumers, messages, inputStamp(state, [...app.bindings, ...proposal.additions ?? []], source)])
 	return { stamp, messages }
 }

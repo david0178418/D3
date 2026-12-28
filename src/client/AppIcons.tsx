@@ -3,7 +3,7 @@ import {
 	Dumbbell, FileText, Heart, House, Images, LayoutDashboard, ListChecks, MapPin, Music,
 	ShoppingCart, Users, Wallet, Wrench,
 } from "lucide-react"
-import { latest, type Workspace } from "../shared"
+import type { Workspace } from "../shared"
 import type { Entry } from "./item-labels"
 
 const icons = new Map(Object.entries({
@@ -14,9 +14,7 @@ const icons = new Map(Object.entries({
 const names = [...icons.keys()]
 
 export const iconName = function (item: Entry) {
-	if (item.icon) return item.icon
-	const kind = "contentKind" in item ? item.contentKind : item.kind === "resource" && "history" in item ? latest(item).kind : undefined
-	return kind ? { compare: "Images", list: "ListChecks", chart: "ChartColumn", document: "FileText" }[kind] : "AppWindow"
+	return item.icon ?? "AppWindow"
 }
 
 export const AppIcon = function ({ icon }: { icon?: string }) {
@@ -38,9 +36,9 @@ export const ChooseIcon = function ({ icon, choose }: { icon?: string; choose: (
 
 export const Audience = function ({ w }: { w: Workspace }) {
 	if (!w.audience?.length) return w.workspaceGuests
-		? <small>Workspace guests can see new apps and their records.</small> : null
+		? <small>Workspace guests can see new apps, records and attached files.</small> : null
 	return <small className="app-audience">
-		<Users /> Workspace apps and records are shared with {w.audience.map(guest =>
+		<Users /> Workspace apps, records and attached files are shared with {w.audience.map(guest =>
 			guest.name + (guest.access === "edit" ? " (edit)" : " (read only)")).join(", ")}.
 		{" "}{w.audience.some(guest => guest.conversations)
 			? "Conversations are shared with " + w.audience.filter(guest => guest.conversations).map(guest => guest.name).join(", ") + "."

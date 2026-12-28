@@ -4,15 +4,15 @@ import { currentField } from "./layout-data"
 import { RecordConflict, writeFingerprint, writeSource } from "./records"
 import type { Values } from "./applications"
 import type { Delivery } from "./resource-protocol"
-import type { DataResource, Resource } from "./shared"
+import type { DataResource } from "./shared"
 
 // Credentials, grants and the target binding have already been rechecked.
 // Check the original intent before translating so an acknowledged insert
-// never asks for a new destination if another list has since been added.
+// never asks for a new destination if another parent record has since been added.
 export const deliverRecord = function (
-	source: DataResource | Resource, intent: Delivery, now: number, scope: string,
+	source: DataResource, intent: Delivery, now: number, scope: string,
 ) {
-	const previous = source.receipts?.find((r) => r.operation === intent.operation)
+	const previous = source.receipts.find((r) => r.operation === intent.operation)
 	if (previous) {
 		const { mutation, bases, definition, destination } = intent
 		if (previous.digest !== writeFingerprint(scope, mutation, bases, definition, destination))
@@ -23,8 +23,7 @@ export const deliverRecord = function (
 	try {
 		return writeSource(source, intent.operation, mutation, now, scope, bases, "resource", intent)
 	} catch (error) {
-		if (!(error instanceof RecordConflict) || !error.latest || source.kind !== "data" ||
-			intent.mutation.op !== "update" || !structureChanged(source, intent.definition)) throw error
+		if (!(error instanceof RecordConflict) || !error.latest || intent.mutation.op !== "update" || !structureChanged(source, intent.definition)) throw error
 		// A replica still displays the original layout until its queue drains.
 		// Return conflict keys in that vocabulary so a reviewed choice advances
 		// only the contested bases in the original intent.

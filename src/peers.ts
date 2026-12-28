@@ -9,7 +9,7 @@ import {
 } from "./peer-state"
 import { isRoot } from "./resource-views"
 import { restoreOwner } from "./recovery"
-import { latest, stateSchema, type State } from "./shared"
+import { stateSchema, type State } from "./shared"
 import { canImport, initializeHome } from "./starter"
 import type { storage } from "./storage"
 
@@ -68,9 +68,6 @@ const countRows = function (state: State) {
 	let rows = 0
 	for (const item of state.items) {
 		if (item.kind === "data") rows += records(item).length
-		if (item.kind !== "resource") continue
-		const view = latest(item)
-		rows += view.kind === "list" ? view.rows.length : view.kind === "chart" ? view.bars.length : 1
 	}
 	return rows
 }

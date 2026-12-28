@@ -1,15 +1,17 @@
 import { randomBytes } from "node:crypto"
-import { currentProgram, Denied, viewSource } from "./bindings"
-import { ChooseDestination, inputFields, originalDefinition, sameSource, structureChanged } from "./delivery"
+import { currentProgram, Denied, publicFields, viewSource } from "./bindings"
+import { ChooseDestination, inputFields, originalDefinition, structureChanged } from "./delivery"
 import { deliverRecord } from "./deliver-record"
 import { projectRows } from "./layout-data"
-import { builtinProgram } from "./builtin-program"
+import { createApplication, creationIds } from "./create-application"
+import { validateProgram } from "./program-validation"
+import { starterTemplates } from "./template-starters"
 import { activeInvitations, guestCatalog, sharable } from "./guest-access"
 import { invitationRequest, visitRequest, type GuestContent, type GuestEdit, type GuestEntry,
 	type InvitationList, type Visit } from "./guest-protocol"
 import { guestInputs } from "./grants"
 import { isRoot, referenceTo, resolveView, viewChoices } from "./resource-views"
-import { latest, type Invitation, type State } from "./shared"
+import type { Invitation, State } from "./shared"
 import { digest, type storage } from "./storage"
 import { MissingHistory } from "./owner-host"
 import { adoptDesign, saveDesign } from "./template-domain"
@@ -69,7 +71,7 @@ export const serveInvitations = function (state: State, body: unknown, commit: C
 		if (scope === "template" && !draft.templates?.some((template) => template.id === target))
 			throw new Denied("Choose an available template.")
 		if (scope === "resource" && !sharable(item)) throw new Denied("Choose an app.")
-		if (scope === "view" && ((item?.kind !== "application" && item?.kind !== "resource") ||
+		if (scope === "view" && (item?.kind !== "application" ||
 			!resolveView(draft.items, referenceTo(item)) ||
 			!sharable(draft.items.find((i) => i.id === referenceTo(item).resourceId))))
 			throw new Denied("Choose an available view.")
@@ -95,20 +97,14 @@ const readContent = function (state: State, entry: GuestEntry): GuestContent {
 	}
 	const item = state.items.find((i) => i.id === entry.id)
 	if (!item) throw new Denied("This item is unavailable.")
-	const inputs = inputsFor(state, entry).map(({ name, source, writable, definition }) => {
-		const kind = source.kind === "resource" ? latest(source).kind : undefined
-		return {
-			name, source: source.id, writable, fields: inputFields(source, name, definition),
-			rows: projectRows(source, name, definition),
-			definition: definition?.id ?? (source.kind === "data" ? source.definitions?.at(-1)?.id : undefined),
-			builtin: kind === "compare" ? undefined : kind,
-		}
-	})
+	const inputs = inputsFor(state, entry).map(({ name, source, writable, definition }) => ({
+		name, source: source.id, writable, fields: inputFields(source, name, definition),
+		rows: projectRows(source, name, definition),
+		definition: definition?.id ?? source.definitions?.at(-1)?.id,
+	}))
 	const messages = entry.kind === "chat" && item.kind === "task"
-		? item.messages.map(({ role, text, images }) => ({ role, text, ...(images && { images }) })) : undefined
-	const program = entry.kind !== "view" ? undefined :
-		item.kind === "application" ? currentProgram(item) :
-		item.kind === "resource" ? builtinProgram(item, !!inputs[0]?.writable) : undefined
+		? item.messages.map(({ role, text }) => ({ role, text })) : undefined
+	const program = entry.kind === "view" && item.kind === "application" ? currentProgram(item) : undefined
 	const content = { key: entry.key, inputs, program, messages }
 	return { ...content, tag: digest(JSON.stringify(content)) }
 }
@@ -116,23 +112,24 @@ const readContent = function (state: State, entry: GuestEntry): GuestContent {
 const editWorkspace = function (state: State, edit: GuestEdit, now: number, operation: string) {
 	if (state.items.some((item) => item.id === operation))
 		throw new Denied("This operation ID has already been used.")
-	const common = { id: operation, updated: now, life: { pinned: false } }
 	if (edit.op === "editTemplate") {
 		saveDesign(state, edit.design, edit.examples, edit.id, edit.version, edit.stamp)
 		return
 	}
 	if (edit.op === "useTemplate") {
-		const template = state.templates?.find((t) => t.id === edit.id && t.version === edit.version && t.stamp === edit.stamp)
+		const template = [...state.templates ?? [], ...starterTemplates].find((t) =>
+			t.id === edit.id && t.version === edit.version && t.stamp === edit.stamp)
 		if (!template) throw new Denied("Reopen the latest template before creating an app.")
-		adoptDesign(state, template.design, [], now, operation)
+		adoptDesign(state, { ...template.design, title: edit.title ?? template.design.title }, [], now, operation)
 		return
 	}
 	if (edit.op === "create") {
-		state.items.push({ ...common, title: edit.title, kind: "resource", fixed: false, history: [edit.view] })
+		validateProgram(edit.definition.program)
+		createApplication(state, edit.definition, now, [], undefined, creationIds(operation)).id = operation
 		return
 	}
 	const item = state.items.find((i) => i.id === edit.id)
-	if ((item?.kind !== "application" && item?.kind !== "resource") ||
+	if (item?.kind !== "application" ||
 		!sharable(state.items.find((i) => i.id === referenceTo(item).resourceId)))
 		throw new Denied("Choose an available shared item.")
 	switch (edit.op) {
@@ -141,17 +138,20 @@ const editWorkspace = function (state: State, edit: GuestEdit, now: number, oper
 			item.updated = now
 			return
 		case "changeView":
-			if (item.kind !== "application" || item.defaultView || item.history.length !== edit.version)
+			if (item.defaultView || item.history.length !== edit.version)
 				throw new Denied("The view changed. Reopen it first.")
+			validateProgram(edit.program)
 			item.history.push(edit.program)
 			item.updated = now
 			return
-		case "newView":
+		case "newView": {
 			if (!isRoot(item)) throw new Denied("Choose an app for the new view.")
-			state.items.push({
-				...common, kind: "application", title: edit.title, personalFor: item.id,
-				data: viewSource(state.items, item.id)?.id, bindings: [], disconnected: [], history: [edit.program],
-			})
+			validateProgram(edit.program)
+			const source = viewSource(state.items, item.id)
+			createApplication(state, {
+				title: edit.title, program: edit.program, records: [], fields: source ? publicFields(source.fields) : [],
+			}, now, [], item.id).id = operation
+		}
 	}
 }
 
@@ -243,7 +243,7 @@ export const visit = function (
 			const entry = catalog.find((e) => e.key === write.key)
 			if (!entry || entry.version < write.version) throw new Denied("Reopen this view before editing.")
 			const input = inputsFor(draft, entry).find((i) => i.name === write.mutation.name)
-			if (!input?.writable || !sameSource(input.source, write.source))
+			if (!input?.writable || input.source.id !== write.source)
 				throw new Denied("The binding changed or access is now read-only.")
 			if ((entry.version !== write.version && !structureChanged(input.source, write.definition)) ||
 				(input.definition && input.definition.id !== originalDefinition(input.source, write.definition)?.id))
@@ -252,7 +252,7 @@ export const visit = function (
 			// update base. It cannot describe a row newer than the definition
 			// that the guest used. Keep a prior receipt valid for exact retries.
 			const { mutation } = write
-			if (!write.bases && mutation.op !== "insert" && input.source.kind === "data" &&
+			if (!write.bases && mutation.op !== "insert" &&
 				!input.source.receipts.some((r) => r.operation === write.operation) &&
 				structureChanged(input.source, write.definition) && !input.definition) {
 				const previous = originalDefinition(input.source, write.definition)

@@ -20,7 +20,7 @@ const grocery = function () {
 
 test("design guidance separates a chosen view from its private program, defaults, records and dependencies", () => {
 	const state = workspace()
-	const program = { html: "PRIVATE_SOURCE", css: "", js: "/* swipe to complete */ d3.read('self')" }
+	const program = { html: "PRIVATE_SOURCE", css: "", js: "document.onpointermove = () => d3.read('self')" }
 	const fields = [{ name: "privateTitle", type: "string" as const, default: "PRIVATE_DEFAULT" }]
 	const app = createApplication(state, {
 		title: "PRIVATE_TITLE", program, fields, records: [{ privateTitle: "PRIVATE_ROW" }],
@@ -38,7 +38,7 @@ test("design guidance separates a chosen view from its private program, defaults
 	const selected = approvedDesigns(state, [view.id, template.id], prompt)
 	expect(selected).toHaveLength(2)
 	expect(JSON.stringify(selected)).not.toMatch(/private|Night shift|Milk|Apples/i)
-	expect(selected?.[0]?.shape.interactions).toContain("swipe to complete")
+	expect(selected?.[0]?.shape.interactions).toContain("pointer gestures")
 	verifyDesigns(stateSchema.parse(state), selected)
 	app.bindings.push({ name: "source1", access: "read", id: crypto.randomUUID() })
 	expect(approvedDesigns(state, [view.id], prompt)).toEqual([])

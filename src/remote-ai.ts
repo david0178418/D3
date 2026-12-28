@@ -8,7 +8,7 @@ import {
 	actionSchema, runningTurn, submissionSchema, type Action, type State, type Workspace,
 } from "./shared"
 
-type Local = Pick<Workspace, "models" | "providerModels" | "providerSession" | "sandbox" | "chatgpt" | "claudeBilling" | "revision"> & {
+type Local = Pick<Workspace, "models" | "visionModels" | "providerModels" | "providerSession" | "sandbox" | "chatgpt" | "claudeBilling" | "revision"> & {
 	state: State
 }
 type Options = {

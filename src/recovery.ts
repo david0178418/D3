@@ -1,8 +1,7 @@
-import { viewRefSchema } from "./resource-protocol"
-import { isRoot, resolveView } from "./resource-views"
+import { isRoot, resolveView, visitStoredViews } from "./resource-views"
 import { z } from "zod"
-import { Denied, legacyValues } from "./bindings"
-import { stateSchema, type State } from "./shared"
+import { Denied } from "./bindings"
+import { stateSchema, type DataResource, type State } from "./shared"
 import { starterTemplates } from "./template-starters"
 
 // Only data explicitly selected here crosses the recovery boundary. In
@@ -33,6 +32,14 @@ export const remapImplicitDefinitions = function (items: State["items"], remap: 
 			if (source === stamp.definition && implicit.has(source)) stamp.definition = remap(source)
 		}
 	}
+}
+
+// Use the same saved picker references during recovery and workspace joins.
+export const remapStoredViews = function (item: DataResource, remap: (id: string) => string) {
+	visitStoredViews(item, (ref, values) => {
+		values.resourceId = remap(ref.resourceId)
+		values.viewId = remap(ref.viewId)
+	})
 }
 
 export const restoreOwner = function (state: State, request: Restore) {
@@ -92,6 +99,7 @@ export const restoreOwner = function (state: State, request: Restore) {
 				}
 				for (const message of item.messages) {
 					if (message.contexts) message.contexts = message.contexts.map(remap)
+					if (message.attachments) message.attachments = message.attachments.map(remap)
 					if (message.resource) message.resource = remap(message.resource)
 					if (message.recover) message.recover = remap(message.recover)
 					if (message.appSuggestion?.revise) message.appSuggestion.revise = remap(message.appSuggestion.revise)
@@ -112,28 +120,6 @@ export const restoreOwner = function (state: State, request: Restore) {
 				}
 				break
 			}
-			case "live":
-				item.source = required(item.source)
-				break
-			case "resource":
-				delete item.decisionShare
-				delete item.receipts
-				item.task = optional(item.task)
-				if (item.defaultView) item.defaultView = required(item.defaultView)
-				item.preferredView = optional(item.preferredView)
-				if (item.rowHistory?.length === 0 || item.history.some((v) => v.kind !== item.history[0]?.kind))
-					throw new Denied("Invalid item history.")
-				for (const [offset, rows] of (item.rowHistory ?? []).toReversed().entries()) {
-					const view = item.history.at(-offset - 1)
-					if (
-						!view ||
-						rows.some((row) => row.version > item.history.length - offset) ||
-						legacyValues(view).length !== rows.length ||
-						new Set(rows.map((r) => r.id)).size !== rows.length
-					)
-						throw new Denied("Invalid row history in recovery file.")
-				}
-				break
 			case "application":
 				if (item.received) throw new Denied("Received applications cannot be restored.")
 				delete item.upstream
@@ -147,15 +133,7 @@ export const restoreOwner = function (state: State, request: Restore) {
 			case "data":
 				if (item.replica) throw new Denied("Received records cannot be restored.")
 				item.receipts = []
-				item.convertedFrom = optional(item.convertedFrom)
-				for (const { rows } of item.history)
-					for (const { values } of rows) {
-						const ref = viewRefSchema.safeParse({ resourceId: values.resourceId, viewId: values.viewId })
-						if (ref.success) {
-							values.resourceId = remap(ref.data.resourceId)
-							values.viewId = remap(ref.data.viewId)
-						}
-					}
+				remapStoredViews(item, remap)
 		}
 	}
 	for (const item of items) {
@@ -172,6 +150,8 @@ export const restoreOwner = function (state: State, request: Restore) {
 		)
 			throw new Denied("Missing default view in recovery file.")
 	}
+	if (!stateSchema.shape.items.safeParse(items).success)
+		throw new Denied("The recovered items do not match their saved definitions. The workspace is unchanged.")
 	if (request.settings) {
 		state.detailed = request.detailed
 		state.presets = request.presets

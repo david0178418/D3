@@ -1,7 +1,7 @@
 import { Denied } from "./bindings"
 import { archive, reopen, settle, type Policy, type Subject } from "./lifecycle"
 import { currentContext } from "./request-context"
-import { awaitingReview, latest, type Item, type Resource, type Task } from "./shared"
+import { awaitingReview, type Item, type Task } from "./shared"
 
 export type MessageText = Pick<Task["messages"][number], "role" | "text">
 export type History = { messages: MessageText[]; omitted: number }
@@ -30,10 +30,6 @@ export const reviewedHistory = function (task: Task, through: number | undefined
 	return recentMessages(task.messages, 20_000)
 }
 
-export const editableList = function (item: Resource) {
-	return !item.fixed && !item.choice && !item.defaultView && latest(item).kind === "list"
-}
-
 // Discovery only. This never authorizes an app, attaches its records or
 // chooses a different context when a referenced view becomes unavailable.
 export const conversationApps = function (items: readonly Item[], task: Task): string[] {
@@ -42,7 +38,6 @@ export const conversationApps = function (items: readonly Item[], task: Task): s
 	const add = function (id?: string) {
 		if (!id) return
 		const item = items.find((i) => i.id === id)
-		if (item?.kind === "resource") ids.add(id)
 		if (item?.kind === "application") ids.add(item.personalFor ?? id)
 	}
 	add(task.source)
@@ -72,11 +67,9 @@ export const organizeConversation = function (
 	if (item.kind === "task") delete item.fulfilledThrough
 }
 
-// A conversational answer can follow an app or checklist without replacing
-// its revision target. Never turn an immutable snapshot into an editable app.
+// A conversational answer can follow an app without replacing its revision target.
 export const conversationApp = function (items: readonly Item[], task: Task) {
 	const id = currentContext(task)
 	const item = items.find((item) => item.id === id)
-	if ((item?.kind === "application" && !item.received && !item.defaultView) ||
-		(item?.kind === "resource" && editableList(item))) return item
+	if (item?.kind === "application" && !item.received && !item.defaultView) return item
 }

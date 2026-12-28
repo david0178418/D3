@@ -10,7 +10,7 @@ import type { Reference } from "../applications"
 import { canBind, canEdit, catalog, modelContext } from "../bindings"
 import { personalContext } from "../personal-views"
 import { isRoot, viewChoices } from "../resource-views"
-import type { Action, Application, Item, Resource, Workspace } from "../shared"
+import type { Action, Application, Item, Workspace } from "../shared"
 import type { History } from "../conversation"
 import { HistoryPreview } from "./HistoryPreview"
 import { useRemoteChoices } from "./Selective"
@@ -24,12 +24,10 @@ const accessLabel = {
 } satisfies Record<Reference["access"], string>
 
 const description = function (item: Item) {
-	const snapshot = item.kind === "resource" && item.fixed ? " snapshot" : ""
 	return (
 		item.title +
 		" · " +
 		itemNoun(item) +
-		snapshot +
 		("history" in item && item.history.length ? " v" + item.history.length : "")
 	)
 }
@@ -69,16 +67,16 @@ type Inputs = {
 	request: Build
 	w: Workspace
 	inputs: Reference[]
-	app?: Application | Resource
+	app?: Application
 	change: (next: Reference[]) => void
 	setOwner?: (id?: string) => void
 }
 
 // List each resource once. Its records and its views can be selected
-// independently, including the built-in view that shares the record ID.
+// independently, including data from apps with multiple views.
 const availableSources = function (items: Item[], { references, personalFor, app }: Build) {
 	const roots = items.filter(isRoot)
-	const attached = new Set(roots.flatMap((r) => (r.kind === "application" && r.data ? [r.data] : [])))
+	const attached = new Set(roots.flatMap((r) => (r.data ? [r.data] : [])))
 	const views = viewChoices(items).filter(
 		(v) => v.ref.viewId !== app && !references.some((r) => r.access === "view" && r.id === v.ref.viewId),
 	)
@@ -260,7 +258,7 @@ const Suggestions = function ({
 	)
 }
 
-const nextAlias = function (references: Reference[], app?: Application) {
+export const nextAlias = function (references: Reference[], app?: Application) {
 	const used = new Set([...(app?.disconnected ?? []), ...references.map((r) => r.name)])
 	for (let i = 1; i <= 99; i++) if (!used.has("source" + i)) return "source" + i
 }
@@ -278,7 +276,7 @@ export const AppInputs = function ({ w, provider, inputs, change, request, app, 
 			.toLowerCase()
 			.includes(search.trim().toLowerCase()),
 	)
-	const name = nextAlias(request.references, app?.kind === "application" ? app : undefined)
+	const name = nextAlias(request.references, app)
 	const add: Add = function (id, access) {
 		if (!name) return
 		change([...inputs, { id, name, access }])
@@ -286,12 +284,12 @@ export const AppInputs = function ({ w, provider, inputs, change, request, app, 
 	}
 	const chooseOwner = function (id: string) {
 		const root = roots.find((i) => i.id === id)
-		const self = root?.kind === "application" ? root.data : root?.id
+		const self = root?.data
 		if (self) change(inputs.filter((r) => r.id !== self || r.access === "view"))
 		setOwner?.(root?.id)
 	}
 	const owner = roots.find((root) => root.id === (request.personalFor ?? app?.id))
-	const self = owner?.kind === "application" ? items.find((i) => i.id === owner.data) : owner
+	const self = items.find((i) => i.id === owner?.data)
 	const writable = (self && canEdit(self)) || request.references.some((r) => r.access === "edit")
 	const chooseDestination = setOwner && !app && roots.length > 0
 	const canAdd = request.references.length < 12 && name && hasSources
@@ -384,7 +382,7 @@ type Review = {
 	w: Workspace
 	request: Build
 	history?: History
-	app?: Application | Resource
+	app?: Application
 	approve: (selectSkills: boolean, designs: string[]) => void
 	busy: boolean
 }
@@ -395,11 +393,10 @@ export const AppReview = function ({ w, provider, request, history, app, approve
 	const task = w.items.find(i => i.kind === "task" && i.id === request.task)
 	const options = findDesigns(w, request.prompt, task?.kind === "task" ? currentContext(task) : undefined)
 	const ids = options.filter(d => !excluded.includes(d.id)).map(d => d.id)
-	const view = app?.kind === "application" ? app : undefined
 	let context: ReturnType<typeof modelContext>
 	try {
 		context = request.personalFor
-			? personalContext(w.items, request.personalFor, view, request.references)
+			? personalContext(w.items, request.personalFor, app, request.references)
 			: modelContext(w.items, request.references, app)
 	} catch (e) {
 		return <p className="danger">{e instanceof Error ? e.message : "Check your inputs before continuing."}</p>
@@ -409,7 +406,7 @@ export const AppReview = function ({ w, provider, request, history, app, approve
 	const sharedRecords =
 		(owner?.kind === "application" && owner.received) ||
 		request.references.some((ref) => w.items.some((i) => i.kind === "data" && i.id === ref.id && i.replica))
-	const additions = request.references.slice(view?.bindings.length ?? 0).filter((r) => r.access !== "model")
+	const additions = request.references.slice(app?.bindings.length ?? 0).filter((r) => r.access !== "model")
 	return (
 		<>
 			<p>
@@ -469,10 +466,9 @@ export const AppReview = function ({ w, provider, request, history, app, approve
 					those sources.
 				</p>
 			)}
-			{sources.some((s) => s.kind === "compare" && s.access === "read") && (
+			{sources.some((s) => s.hasFiles) && (
 				<p>
-					The app can read the selected images. The model receives the input details above without image
-					pixels.
+					Live inputs give the app access to their attached files. The model sees only the entries shown above.
 				</p>
 			)}
 			<p>
@@ -482,7 +478,7 @@ export const AppReview = function ({ w, provider, request, history, app, approve
 						? "Both views stay together in your workspace. The original view stays in place."
 						: "This app stays in Apps if you delete this conversation."}
 			</p>
-			<small>Image attachments and side chats stay out. This approval covers one build.</small>
+			<small>File contents and side chats stay out of this model request. This approval covers one build.</small>
 			{selectSkills && (
 				<small>
 					D3 may send your request, built-in guides and the design descriptions below to this model

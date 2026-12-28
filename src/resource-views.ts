@@ -1,36 +1,57 @@
+import type { z } from "zod"
 import { Denied, records } from "./bindings"
-import type { Application, DataResource, Item, Resource, State } from "./shared"
+import { fieldsFor, type Field, type Values } from "./applications"
+import { definitionAt } from "./layout-data"
+import type { Application, DataResource, Item, State } from "./shared"
+import { viewRefSchema } from "./resource-protocol"
 
-export type ViewRef = { resourceId: string; viewId: string }
+export type ViewRef = z.infer<typeof viewRefSchema>
 
-export const storedViews = function (data: DataResource): ViewRef[] {
-	const groups = [data, ...data.collections ?? []]
-	if (!groups.some((group) => group.fields.some((field) => field.name === "resourceId"))) return []
-	return records(data).flatMap(({ values: { resourceId, viewId } }) =>
-		typeof resourceId === "string" && typeof viewId === "string" ? [{ resourceId, viewId }] : [])
+// The picker contract uses two plain string fields. A declared record
+// relationship belongs to its collection, even if its name matches a key.
+const selectedView = viewRefSchema.strip()
+const selectionFields = Object.keys(selectedView.shape)
+export const storedView = function (value: Values, fields: Field[] | undefined): ViewRef | undefined {
+	if (!fields || !selectionFields.every(key => Object.hasOwn(value, key) &&
+		fields.some(f => f.name === key && f.type === "string" && !f.references))) return
+	return selectedView.safeParse(value).data
 }
 
-type Root = (Application & { personalFor?: undefined }) | Resource
+export const storedViews = function (data: DataResource): ViewRef[] {
+	return records(data).flatMap(({ collection, values }) => storedView(values, fieldsFor(data, collection)) ?? [])
+}
+
+export const visitStoredViews = function (data: DataResource, visit: (ref: ViewRef, values: Values) => void) {
+	for (const [index, change] of data.history.entries()) {
+		const definition = definitionAt(data, index + 1)
+		for (const { collection, values } of change.rows) {
+			const ref = storedView(values, fieldsFor(definition, collection))
+			if (ref) visit(ref, values)
+		}
+	}
+}
+
+type Root = Application & { personalFor?: undefined }
 type Choice = { ref: ViewRef; title: string; viewTitle: string }
 
 export const isRoot = function (item?: Item): item is Root {
-	return item?.kind === "resource" || (item?.kind === "application" && !item.personalFor)
+	return item?.kind === "application" && !item.personalFor
 }
 
-export const referenceTo = function (view: Application | Resource): ViewRef {
+export const referenceTo = function (view: Application): ViewRef {
 	return {
-		resourceId: view.kind === "application" ? (view.personalFor ?? view.id) : view.id,
+		resourceId: view.personalFor ?? view.id,
 		viewId: view.id,
 	}
 }
 
 // A saved selection survives re-invitation. An open frame, including its
 // subscriptions and writes, must stay bound to the copy it actually opened.
-export const viewRevision = function (view: Application | Resource) {
+export const viewRevision = function (view: Application) {
 	return {
 		id: view.id,
-		version: view.kind === "application" ? view.history.length : 1,
-		...(view.kind === "application" && view.received && { copy: view.data }),
+		version: view.history.length,
+		...(view.received && { copy: view.data }),
 	}
 }
 
@@ -41,11 +62,10 @@ export const resolveView = function (items: Item[], { resourceId, viewId }: View
 	if (!isRoot(root)) return
 	if (viewId === root.id) return root.defaultView ? undefined : root
 	const view = items.find((i) => i.id === viewId)
-	const data = root.kind === "application" ? root.data : root.id
-	if (view?.kind === "application" && view.personalFor === root.id && view.data === data) return view
+	if (view?.kind === "application" && view.personalFor === root.id && view.data === root.data) return view
 }
 
-export const defaultView = function (items: Item[], root: Application | Resource) {
+export const defaultView = function (items: Item[], root: Application) {
 	const view = resolveView(items, { resourceId: root.id, viewId: root.defaultView ?? root.id })
 	if (!view) throw new Denied("This view is no longer available.")
 	return view
@@ -92,7 +112,6 @@ export const viewChoices = function (items: Item[], parent?: Application): Choic
 		if (!isRoot(root)) continue
 		if (parent?.received) {
 			if (
-				root.kind !== "application" ||
 				!root.received ||
 				!root.upstream ||
 				root.upstream.origin !== parent.upstream?.origin

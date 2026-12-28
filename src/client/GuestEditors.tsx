@@ -1,26 +1,47 @@
 import { useState } from "react"
-import { programSchema, type Program } from "../applications"
+import { applicationDefinitionSchema, programSchema, type Program } from "../applications"
 import type { GuestEdit, GuestEntry } from "../guest-protocol"
+import { starterTemplates } from "../template-starters"
 import { savePersonal } from "./GuestCache"
 
 type Send = (edit: GuestEdit) => Promise<void>
 
 export const NewResource = function ({ send }: { send: Send }) {
+	const [selected, setSelected] = useState(starterTemplates[0]?.id ?? "")
+	const template = starterTemplates.find((t) => t.id === selected)
 	const [title, setTitle] = useState("")
-	const [list, setList] = useState(true)
-	const [note, setNote] = useState("")
+	const [custom, setCustom] = useState("")
+	const [error, setError] = useState("")
+	const create = function () {
+		setError("")
+		if (template) return send({
+			op: "useTemplate", id: template.id, version: template.version, stamp: template.stamp,
+			title: title.trim() || template.design.title,
+		})
+		try {
+			const definition = applicationDefinitionSchema.parse(JSON.parse(custom))
+			return send({ op: "create", definition })
+		} catch {
+			setError("Check the title, program, fields and records in this app definition.")
+		}
+	}
 	return <details className="card">
-		<summary>New shared list or document</summary>
+		<summary>New shared app</summary>
 		<div className="stack">
-			<label>Name<input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} /></label>
-			<select value={list ? "list" : "document"} onChange={(e) => setList(e.target.value === "list")}>
-				<option value="list">List</option>
-				<option value="document">Document</option>
-			</select>
-			{!list && <textarea value={note} onChange={(e) => setNote(e.target.value)} />}
-			<button disabled={!title.trim()} onClick={() => send({
-				op: "create", title, view: list ? { kind: "list", rows: [] } : { kind: "document", text: note },
-			})}>Create {list ? "list" : "document"}</button>
+			<label>Start from<select value={selected} onChange={(e) => { setSelected(e.target.value); setError("") }}>
+				{starterTemplates.map((t) => <option key={t.id} value={t.id}>{t.design.title}</option>)}
+				<option value="">Custom app definition</option>
+			</select></label>
+			{template ? <>
+				<small>{template.design.description}</small>
+				<label>Name<input value={title} placeholder={template.design.title}
+					onChange={(e) => setTitle(e.target.value)} maxLength={200} /></label>
+			</> : <>
+				<small>Only use code you trust. The new app is shared with this workspace.</small>
+				<label>App definition (JSON)<textarea rows={8} value={custom} onChange={(e) => setCustom(e.target.value)} /></label>
+			</>}
+			{error && <p className="danger">{error}</p>}
+			<button disabled={!template && !custom.trim()} onClick={create}>Create shared app</button>
 		</div>
 	</details>
 }

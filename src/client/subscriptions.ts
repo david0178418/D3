@@ -9,10 +9,7 @@ export const inputsSchema = z.array(
 		name: z.string(),
 		writable: z.boolean(),
 		error: z.string().optional(),
-		// Read-only image records may exceed the editable string limit.
-		rows: z.array(
-			rowSchema.extend({ values: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])) }),
-		),
+		rows: z.array(rowSchema).max(500),
 	}),
 )
 const results = z.array(

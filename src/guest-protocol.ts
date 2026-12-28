@@ -1,7 +1,7 @@
 import { z } from "zod"
-import { fieldsSchema, mutationSchema, programSchema, rowSchema } from "./applications"
+import { applicationDefinitionSchema, fieldsSchema, mutationSchema, programSchema, rowSchema } from "./applications"
 import { destinations, embeddedRefs, fieldBases } from "./resource-protocol"
-import { imageSchema, imagesSchema, invitationSchema, viewSchema } from "./shared"
+import { invitationSchema } from "./shared"
 import { savedTemplateSchema } from "./templates"
 
 const id = z.uuid()
@@ -36,8 +36,8 @@ export type GuestWrite = z.infer<typeof guestWrite>
 // provider request is accepted through this protocol.
 const guestEdit = z.discriminatedUnion("op", [
 	savedTemplateSchema.safeExtend({ op: z.literal("editTemplate") }),
-	z.strictObject({ op: z.literal("useTemplate"), id, version, stamp: savedTemplateSchema.shape.stamp }),
-	z.strictObject({ op: z.literal("create"), title, view: viewSchema }),
+	z.strictObject({ op: z.literal("useTemplate"), id, version, title: title.optional(), stamp: savedTemplateSchema.shape.stamp }),
+	z.strictObject({ op: z.literal("create"), definition: applicationDefinitionSchema }),
 	z.strictObject({ op: z.literal("rename"), id, title }),
 	z.strictObject({ op: z.literal("newView"), id, title, program: programSchema }),
 	z.strictObject({ op: z.literal("changeView"), id, version, program: programSchema }),
@@ -64,22 +64,20 @@ const entry = access.extend({
 	title: z.string(),
 	resource: id,
 	version,
-	generated: z.boolean().optional(),
 	bindings: z.string().optional(),
 	aliases: embeddedRefs.optional(),
 })
 export type GuestEntry = z.infer<typeof entry>
-const input = z.object({
+const input = z.strictObject({
 	name: z.string(), source: id, writable: z.boolean(), fields: fieldsSchema,
 	definition: id.optional(),
-	builtin: z.enum(["document", "chart", "list"]).optional(),
-	rows: z.array(z.union([rowSchema, rowSchema.extend({ values: z.strictObject({ image: imageSchema }) })])).max(500),
+	rows: z.array(rowSchema).max(500),
 })
 const content = z.object({
 	template: savedTemplateSchema.optional(),
 	key, tag: z.string(), inputs: z.array(input),
 	program: programSchema.optional(),
-	messages: z.array(z.object({ role: z.string(), text: z.string(), images: imagesSchema.optional() })).optional(),
+	messages: z.array(z.strictObject({ role: z.string(), text: z.string() })).optional(),
 })
 export type GuestContent = z.infer<typeof content>
 export const visitResult = z.object({

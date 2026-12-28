@@ -129,7 +129,21 @@ assert.equal(await prompt.inputValue(), "Unsent draft")
 // The next keystrokes after a shortcut must not go to the main task, which
 // could have a remembered model grant. No model is required for this check.
 progress("Checking side chat focus")
-await page.getByRole("button", { name: /Chart a budget/ }).click()
+// Start a conversation with a deliberately absent local model. Discovery
+// rejects the name before inference, even on a machine with Ollama running.
+const opened: unknown = await page.evaluate(async () => {
+	const response = await fetch("/action", {
+		method: "POST",
+		headers: { Authorization: "Bearer " + localStorage.getItem("desktop"), "Content-Type": "application/json" },
+		body: JSON.stringify({
+			op: "run", prompt: "Focus check",
+			request: { via: "ollama", model: crypto.randomUUID(), permission: "once" },
+		}),
+	})
+	return response.json()
+})
+await page.evaluate(id => sessionStorage.setItem("item", id), z.object({ open: z.uuid() }).parse(opened).open)
+await page.reload()
 const mainDraft = page.getByPlaceholder("Continue this conversation…")
 await mainDraft.fill("/side")
 await mainDraft.press("Control+Enter")

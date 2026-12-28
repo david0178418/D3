@@ -30,8 +30,7 @@ export const Apps = function (props: Props & { now: number }) {
 	const entries = catalog(w, now)
 	const local = new Set(w.items.map(item => item.id))
 	const matches = viewMatches(entries, query)
-	const apps = entries.filter(item => item.kind === "resource" || item.kind === "live" ||
-		(item.kind === "application" && !item.personalFor))
+	const apps = entries.filter(item => item.kind === "application" && !item.personalFor)
 		.sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: "base", numeric: true }) || a.id.localeCompare(b.id))
 	const counts = new Map<string, number>()
 	for (const { title } of apps) counts.set(title, (counts.get(title) ?? 0) + 1)
@@ -47,7 +46,7 @@ export const Apps = function (props: Props & { now: number }) {
 		const match = matches.get(item.id)
 		const cached = local.has(match?.id ?? item.id) && local.has(item.id)
 		const snoozed = section(item.life, now) === "snoozed"
-		const info = [match ? "View · " + match.title : item.kind === "live" ? "Linked copy" : itemType(item)]
+		const info = [match ? "View · " + match.title : itemType(item)]
 		if (!cached) info.push(offline ? "Reconnect to open" : "On desktop")
 		if (snoozed) info.push("Snoozed until " + date(item.life.snoozeUntil))
 		if (w.sharedIds?.includes(item.id) || ("received" in item && item.received)) info.push("Shared")
@@ -57,7 +56,7 @@ export const Apps = function (props: Props & { now: number }) {
 				<span className="grow"><b>{name(item)}</b><small>{info.join(" · ")}</small></span>
 				<ChevronRight />
 			</button>
-			{item.kind !== "live" && <Favorite {...props} id={item.id} compact />}
+			<Favorite {...props} id={item.id} compact />
 		</div>
 	}
 	return <div className="stack page apps-page">

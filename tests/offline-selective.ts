@@ -3,7 +3,8 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { z } from "zod"
 import { browserHost, launchChromium, phoneMenu, phoneDestination } from "./browser-host"
-import { records } from "../src/bindings"
+import { saveFiles } from "../src/attachments"
+import { records, resourceSource } from "../src/bindings"
 import { workspaceSchema } from "../src/shared"
 
 const groceries = crypto.randomUUID()
@@ -13,6 +14,7 @@ const image =
 	readFileSync(new URL("../public/icon-192.png", import.meta.url)).toString("base64")
 const host = browserHost(Number(process.env.D3_SELECTIVE_PORT ?? 52121), (state) => {
 	const base = { updated: Date.now(), life: { pinned: false } }
+	saveFiles(state, [{ name: "Photo.png", url: image }], base.updated)
 	state.items.push(
 		{
 			...base,
@@ -43,14 +45,6 @@ const host = browserHost(Number(process.env.D3_SELECTIVE_PORT ?? 52121), (state)
 		{
 			...base,
 			id: crypto.randomUUID(),
-			title: "Photos",
-			kind: "resource",
-			fixed: true,
-			history: [{ kind: "compare", images: [image, image] }],
-		},
-		{
-			...base,
-			id: crypto.randomUUID(),
 			title: "Unused",
 			kind: "application",
 			disconnected: [],
@@ -63,11 +57,11 @@ const host = browserHost(Number(process.env.D3_SELECTIVE_PORT ?? 52121), (state)
 			...base,
 			id: crypto.randomUUID(),
 			title: "Document " + i,
-			kind: "resource",
-			fixed: true,
+			kind: "application",
+			bindings: [], disconnected: [],
 			history: Array.from({ length: 10 }, (_, n) => ({
-				kind: "document",
-				text: "remote body " + i + "/" + n + "x".repeat(8000),
+				css: "", js: "void 0",
+				html: "remote body " + i + "/" + n + "x".repeat(8000),
 			})),
 		})
 })
@@ -184,6 +178,20 @@ try {
 	await page.reload()
 	await open("Groceries")
 	await frame.getByText("Milk Jam").waitFor()
+	// A template used without a desktop must preserve its app and dataset
+	// identities through a cold start so the queued insert reaches that app.
+	await phoneDestination(page, "Apps")
+	await page.getByRole("button", { name: "New app", exact: true }).click()
+	await page.getByRole("button", { name: /^Browse templates/ }).click()
+	await page.getByRole("button", { name: /^To-do List/ }).click()
+	await page.getByRole("button", { name: "Use this app" }).click()
+	await page.getByRole("heading", { name: "To-do List", exact: true, level: 1 }).waitFor()
+	await frame.getByPlaceholder("New task").fill("Collect parcel")
+	await frame.getByText("Add", { exact: true }).click()
+	await page.getByText(/3 pending on this device/).waitFor()
+	await page.reload()
+	await open("To-do List")
+	await frame.getByText("Collect parcel", { exact: true }).waitFor()
 	await context.setOffline(false)
 	await page.evaluate(() => window.dispatchEvent(new Event("online")))
 	await page.getByText("Retry connection").waitFor({ state: "hidden" })
@@ -193,8 +201,14 @@ try {
 		records(saved).map((row) => row.values.name),
 		["Milk", "Jam"],
 	)
+	const { items } = await host.workspace()
+	const created = items.filter((item) => item.kind === "application" && item.title === "To-do List")
+	assert.equal(created.length, 1)
+	const [list] = created
+	assert(list)
+	assert.deepEqual(records(resourceSource(items, list.id)).map((row) => row.values.task), ["Collect parcel"])
 	console.log(
-		"Selective download, Home changes, pin, LRU eviction, pending protection, restart and reconnect passed.",
+		"Selective downloads, Home, pins, eviction, offline template creation, edits, restart and reconnect passed.",
 	)
 	await context.close()
 } finally {

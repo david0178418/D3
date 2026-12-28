@@ -40,9 +40,7 @@ const conflict = z.strictObject({
 	destinations: destinations.optional(),
 	mutation: mutationSchema,
 })
-const builtin = z.enum(["document", "list", "chart"]).optional()
-export const replicaSchema = z.object({
-	builtin,
+export const replicaSchema = z.strictObject({
 	definition: id.optional(),
 	layout: definitionSchema.optional(),
 	clock: z.int().nonnegative(),
@@ -74,7 +72,6 @@ const snapshot = z
 		resourceId: id.optional(),
 		viewId: id.optional(),
 		embeds: embeddedRefs.optional(),
-		builtin,
 		access: accessSchema,
 		expires: z.number(),
 		title: z.string().max(200),

@@ -1,7 +1,7 @@
-import { type AppRequest, type AppRow, type ViewPath, fieldsFor, withDefaults, validRows, matches, type Mutation } from "./applications"
+import { type AppRequest, type AppRow, type ViewPath, fieldsFor, fitsHistory, withDefaults, validRows, type Mutation } from "./applications"
 import type { Delivery } from "./resource-protocol"
-import { canEdit, Denied, legacyValues, sourceFields, sourceRows } from "./bindings"
-import { latest, type DataResource, type Share, type Item, type Resource, viewSchema } from "./shared"
+import { canEdit, Denied, records } from "./bindings"
+import type { DataResource, Share, Item } from "./shared"
 import { definitionAt, collectionOf, projectMutation } from "./layout-data"
 import { resolvePath } from "./grants"
 import { digest } from "./storage"
@@ -17,46 +17,30 @@ export class RecordConflict extends Denied {
 	}
 }
 
-export { indexView } from "./view-edits"
-
 // Accept an older patch only when its exact base exists and none of its
 // fields changed since then. A delete or an undo across deletion must conflict.
-const independentPatch = function (source: DataResource | Resource, row: AppRow, mutation: Mutation) {
+const independentPatch = function (source: DataResource, row: AppRow, mutation: Mutation) {
 	if (mutation.op !== "update" || mutation.version >= row.version) return false
 	const keys = Object.keys(mutation.values)
-	if (source.kind === "data") {
-		for (let i = source.history.length - 1; i >= 0; i--) {
-			const change = source.history[i]
-			if (change?.removed === row.id) return false
-			const prior = change?.rows.find((r) => r.id === row.id)
-			if (!prior && change?.reset) return false
-			if (!prior) continue
-			const fields = fieldsFor(definitionAt(source, i + 1), row.collection)
-			if (keys.some((key) => {
-				const field = fieldsFor(source, row.collection)?.find((f) => f.name === key)
-				const original = fields?.find((f) => field?.id ? f.id === field.id : f.name === key)
-				return !original || original.type !== field?.type || prior.values[original.name] !== row.values[key]
-			})) return false
-			if (prior.version === mutation.version) return true
-		}
-	} else {
-		// Legacy view indexing can start after the first saved version.
-		const history = source.rowHistory ?? []
-		for (let i = 1; i <= history.length; i++) {
-			const rows = history.at(-i)
-			const view = source.history.at(-i)
-			if (!rows || !view) return false
-			const index = rows.findIndex((r) => r.id === row.id)
-			const values = legacyValues(view)[index]
-			if (!values || keys.some((key) => values[key] !== row.values[key])) return false
-			if (rows[index]?.version === mutation.version) return true
-		}
+	for (let i = source.history.length - 1; i >= 0; i--) {
+		const change = source.history[i]
+		if (change?.removed === row.id) return false
+		const prior = change?.rows.find((r) => r.id === row.id)
+		if (!prior && change?.reset) return false
+		if (!prior) continue
+		const fields = fieldsFor(definitionAt(source, i + 1), row.collection)
+		if (keys.some((key) => {
+			const field = fieldsFor(source, row.collection)?.find((f) => f.name === key)
+			const original = fields?.find((f) => field?.id ? f.id === field.id : f.name === key)
+			return !original || original.type !== field?.type || prior.values[original.name] !== row.values[key]
+		})) return false
+		if (prior.version === mutation.version) return true
 	}
 	return false
 }
 
 const changedRows = function (
-	source: DataResource | Resource,
+	source: DataResource,
 	rows: AppRow[],
 	mutation: Mutation,
 	bases: Delivery["bases"],
@@ -68,7 +52,7 @@ const changedRows = function (
 		// Derive the row identity from the operation so both receipts agree.
 		if (rows.some(r => r.id === operation)) throw new Denied("This record already exists.")
 		const collection = collectionOf(mutation.name)
-		const fields = source.kind === "data" ? fieldsFor(source, mutation.name) : sourceFields(source)
+		const fields = fieldsFor(source, mutation.name)
 		if (!fields) throw new Denied("Choose an available collection.")
 		return [...rows, { id: operation, version: 1, values: withDefaults(fields, mutation.values),
 			...(collection && { collection }) }]
@@ -104,26 +88,6 @@ const changedRows = function (
 	)
 }
 
-const validatedView = function (kind: string, rows: AppRow[]) {
-	const values = rows.map((r) => r.values)
-	const next = viewSchema.safeParse(
-		kind === "list"
-			? { kind, rows: values }
-			: kind === "chart"
-				? { kind, bars: values }
-				: kind === "document" && values.length === 1
-					? { kind, ...values[0] }
-					: undefined,
-	)
-	if (!next.success) throw new Denied("This change doesn’t fit the original item.")
-	return next.data
-}
-
-const replaceView = function (resource: Resource, rows: AppRow[]) {
-	resource.history.push(validatedView(latest(resource).kind, rows))
-	resource.rowHistory?.push(rows.map(({ id, version }) => ({ id, version })))
-}
-
 // Resolve all permissions before consulting a receipt, including after a
 // reconnect. Commit the receipt and change together in the workspace transaction.
 export const writeRecord = function (items: Item[], request: AppRequest, now: number, share?: Share) {
@@ -132,7 +96,7 @@ export const writeRecord = function (items: Item[], request: AppRequest, now: nu
 	const { operation, mutation } = write
 	const target = resolvePath(items, path, share, now).find((b) => b.name === mutation.name)
 	if (!target?.writable || !target.source) throw new Denied("Edit access denied for this item.")
-	const mapped = target.source.kind === "data" ? projectMutation(target.source, mutation, target.definition) : mutation
+	const mapped = projectMutation(target.source, mutation, target.definition)
 	writeSource(target.source, operation, mapped, now, path, [], "resource", { mutation })
 }
 
@@ -144,7 +108,7 @@ export const writeFingerprint = function (
 }
 
 export const writeSource = function (
-	source: DataResource | Resource,
+	source: DataResource,
 	operation: string,
 	mutation: Mutation,
 	now: number,
@@ -157,39 +121,32 @@ export const writeSource = function (
 	// Keep the original view-path receipt format for existing applications.
 	const fingerprint = writeFingerprint(scope, intent?.mutation ?? mutation, intent ? intent.bases : bases,
 		intent?.definition, intent?.destination)
-	const prior = source.receipts?.find((r) => r.operation === operation)
+	const prior = source.receipts.find((r) => r.operation === operation)
 	if (prior) {
 		if (prior.digest !== fingerprint) throw new Denied("Conflict. This operation ID was already used.")
 		return prior.row
 	}
-	const before = sourceRows(source)
+	const before = records(source)
 	const next = changedRows(source, before, mutation, bases, operation)
-	if (source.kind === "data" && source.replica?.builtin) validatedView(source.replica.builtin, next)
-	const fields = sourceFields(source)
-	if (source.kind === "data" && !validRows(source, next))
+	if (!validRows(source, next))
 		throw new Denied("Invalid record. Check the fields and linked entries. Move related entries before removing their parent.")
-	if (source.kind === "resource" && !next.every((r) => !r.collection && matches(fields, r.values)))
-		throw new Denied("Invalid record. Check the field names and value types.")
 	// Keep the small-workspace host responsive even if a program writes in a loop.
-	if (JSON.stringify(source).length + JSON.stringify(next).length > 16_000_000)
+	if (!fitsHistory(source, next))
 		throw new Denied("This item has reached its local history limit. Export your work in Settings.")
-	if (next !== before && source.kind === "data") {
+	if (next !== before) {
 		source.history.push(
 			mutation.op === "remove"
 				? { rows: [], removed: mutation.id }
 				: { rows: next.filter((r, i) => r !== before[i]) },
 		)
-	} else if (next !== before && source.kind === "resource") replaceView(source, next)
+	}
 	source.updated = now
 	const changed = mutation.op === "insert" ? next.at(-1) : next.find((r) => r.id === mutation.id)
 	const row = changed && { id: changed.id, version: changed.version, changed: next !== before }
 	// Same-owner changes have an atomic SQLite receipt. Duplicating it in
 	// every resource snapshot would consume the history budget even for no-ops.
-	if (receipt === "resource") {
-		source.receipts ??= []
-		source.receipts.push({ operation, digest: fingerprint, row })
-	}
-	if (source.kind === "data" && source.replica && next !== before) {
+	if (receipt === "resource") source.receipts.push({ operation, digest: fingerprint, row })
+	if (source.replica && next !== before) {
 		// Enqueue only after validating the local version. The receipt, optimistic
 		// change and intent go into the same SQLite workspace transaction.
 		const replica = source.replica

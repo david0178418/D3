@@ -1,15 +1,13 @@
 import { expect, test } from "bun:test"
-import { createApplication } from "../src/app-domain"
-import { records, sourceFields, sourceRows } from "../src/bindings"
-import { createDashboard } from "../src/dashboard"
+import { beginBuild, createApplication, finishBuild } from "../src/app-domain"
+import { records, resourceSource } from "../src/bindings"
 import { change, Denied, guestGrant, maintain, requireItem } from "../src/domain"
 import { directFrame, readInputs } from "../src/grants"
 import { ownerActionBase, projectOwnerAction } from "../src/owner-protocol"
 import { serveResource } from "../src/resource-host"
 import { defaultView, referenceTo, resolveView } from "../src/resource-views"
-import { sampleView, stateSchema, type Action, type State } from "../src/shared"
+import { stateSchema, type Action, type State } from "../src/shared"
 import { initializeHome } from "../src/starter"
-import { begin, resource } from "../src/task-run"
 
 const now = 100
 const day = 86_400_000
@@ -32,15 +30,20 @@ const act = function (state: State, action: Action) {
 const definition = function (title: string) {
 	return { title, fields: [], records: [], program: { html: title, css: "", js: "void 0" } }
 }
-const sample = function (state: State, task?: string) {
-	const { open } = begin(
-		state,
-		{ op: "run", request: { via: "sample", example: "list" }, prompt: "List", task },
-		now,
-	)
-	const result = state.items.at(-1)
-	if (result?.kind !== "resource") throw Error("Expected a checklist")
-	return { result, task: open }
+const sample = function (state: State, prior?: string) {
+	const { job } = beginBuild(state, {
+		op: "build", task: prior, prompt: "New app", revision, model: "fixture", references: [],
+	}, now)
+	const task = state.items.find(i => i.id === job.id)
+	if (task?.kind !== "task") throw Error("Missing conversation")
+	finishBuild(state, task, job, {
+		...definition("Accounts"), fields: [{ name: "amount", type: "number" }],
+		records: [{ amount: 19 }], reply: "Ready",
+	}, now)
+	maintain(state, now)
+	const result = requireItem(state, task.messages.at(-1)?.resource ?? "")
+	if (result.kind !== "application") throw Error("Expected an app")
+	return { result, task: task.id, data: resourceSource(state.items, result.id) }
 }
 
 test("replacing the default retires its ID and invitations without moving records or sharing the replacement", () => {
@@ -111,17 +114,20 @@ test("replacing the default retires its ID and invitations without moving record
 
 test("deleting a conversation leaves its apps, alternate views and connected reports independent", () => {
 	const state = workspace()
-	const { task, result: income } = sample(state)
+	const { task, result: income, data } = sample(state)
 	const { result: expenses } = sample(state, task)
 	const child = createApplication(
-		state, { ...definition("Compact"), fields: sourceFields(income) }, now, [], income.id,
+		state, { ...definition("Compact"), fields: data.fields }, now, [], income.id,
 	)
 	const report = createApplication(state, definition("Overview"), now, [
-		{ name: "source1", id: income.id, access: "read" },
+		{ name: "source1", id: data.id, access: "read" },
 		{ name: "source2", id: expenses.id, access: "view" },
 	])
 	report.task = task
-	const dashboard = createDashboard(state, now, [referenceTo(report)])
+	const dashboard = createApplication(state, {
+		...definition("Overview"), fields: [{ name: "resourceId", type: "string" }, { name: "viewId", type: "string" }],
+		records: [referenceTo(report)],
+	}, now)
 	dashboard.task = task
 	act(state, { op: "setHome", id: income.id, view: child.id })
 	act(state, { op: "life", action: "delete", id: task, revision })
@@ -140,41 +146,28 @@ test("deleting a conversation leaves its apps, alternate views and connected rep
 
 test("startup migrates pins once, clears old resource deadlines and keeps the selected view through retention", () => {
 	const state = workspace()
-	const tasks = resource("Tasks", sampleView("list"), now)
+	const { result: tasks, data, task } = sample(state)
 	tasks.life = { pinned: true, settledAt: 1, archiveAt: 1, deleteAt: 2, deleteDays: 1 }
-	state.items.push(tasks)
-	const compact = createApplication(
-		state,
-		{ ...definition("Compact"), fields: sourceFields(tasks) },
-		now,
-		[],
-		tasks.id,
-	)
+	const compact = createApplication(state, { ...definition("Compact"), fields: data.fields }, now, [], tasks.id)
 	tasks.preferredView = compact.id
 	initializeHome(state, now)
-	const original = state.home
-	const dashboard = original && resolveView(state.items, original)
-	if (dashboard?.kind !== "application" || !dashboard.data) throw Error("Missing starter")
-	const config = requireItem(state, dashboard.data)
-	if (config.kind !== "data") throw Error("Missing configuration")
-	const { task, result } = sample(state)
+	expect(state.home).toEqual(referenceTo(compact))
+	expect(state.appPreferences?.[tasks.id]?.favorite).toBeTrue()
 	act(state, { op: "preferView", id: tasks.id })
 	act(state, { op: "life", action: "settle", id: task })
 	maintain(state, now + 3 * day)
 	initializeHome(state, now + 3 * day)
-	expect(state.home).toEqual(original)
-	expect(state.items).toHaveLength(5)
+	expect(state.home).toEqual(referenceTo(compact))
+	expect(state.items).toHaveLength(3)
 	expect(state.items.some((i) => i.id === task)).toBeFalse()
-	expect(requireItem(state, result.id)).toBe(result)
 	expect(tasks.life.deleteAt).toBeUndefined()
 	expect(tasks.life.archiveAt).toBeUndefined()
-	expect(records(config)[0]?.values).toMatchObject(referenceTo(compact))
-	expect(sourceRows(tasks)).toHaveLength(4)
+	expect(records(data)[0]?.values).toEqual({ amount: 19 })
 	act(state, { op: "life", action: "delete", id: compact.id, revision })
 	expect(resolveView(state.items, referenceTo(compact))).toBeUndefined()
-	expect(records(config)[0]?.values).toMatchObject(referenceTo(compact))
+	expect(state.home).toEqual(referenceTo(compact))
 	act(state, { op: "life", action: "delete", id: tasks.id, revision })
-	expect(records(config)).toHaveLength(1)
+	expect(state.items).toHaveLength(0)
 })
 
 test("a pinned dataset left by an older deleted application keeps its live rows and gains a selectable view", () => {
@@ -192,13 +185,9 @@ test("a pinned dataset left by an older deleted application keeps its live rows 
 	state.items.push(data)
 	initializeHome(state, now)
 	initializeHome(state, now + day)
-	const dashboard = state.home && resolveView(state.items, state.home)
-	const config = state.items.find((i) => dashboard?.kind === "application" && i.id === dashboard.data)
-	if (config?.kind !== "data") throw Error("Missing dashboard configuration")
-	const [row] = records(config)
-	const recovered = state.items.find((i) => i.id === row?.values.viewId)
+	const recovered = state.home && resolveView(state.items, state.home)
 	if (recovered?.kind !== "application") throw Error("Missing recovered view")
 	expect(recovered.data).toBe(data.id)
 	expect(readInputs(state.items, [{ id: recovered.id, version: 1 }])[0]?.rows).toEqual(records(data))
-	expect(state.items).toHaveLength(4)
+	expect(state.items).toHaveLength(2)
 })

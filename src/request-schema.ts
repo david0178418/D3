@@ -20,6 +20,7 @@ export const suggestedStep = z.strictObject({
 })
 export const requestStep = z.strictObject({
 	id: z.uuid(), kind, target: z.uuid().optional(),
+	requestIndex: z.int().nonnegative().optional(),
 	request: suggestedStep.shape.request,
 	status: z.enum(["pending", "review", "done", "declined", "failed"]),
 	error: z.string().optional(),

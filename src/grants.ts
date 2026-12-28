@@ -1,21 +1,15 @@
 import { defaultView, isDefault, referenceTo } from "./resource-views"
-import { builtinProgram } from "./builtin-program"
 import { collectionOf, layoutDefinition, projectRows } from "./layout-data"
 import type { AppInput, Definition, ViewPath } from "./applications"
 import { canEdit, currentProgram, Denied, resourceSource, viewSource } from "./bindings"
-import type { Application, DataResource, GuestFrame, Item, Permission, Resource, Share } from "./shared"
+import type { Application, DataResource, GuestFrame, Item, Permission, Share } from "./shared"
 
 type Scope = Pick<Share, "mode" | "item" | "permissions" | "views" | "access">
 
 export const currentGrant = function (items: Item[], scope: Scope) {
 	if (scope.mode === "resource") {
 		const item = items.find((i) => i.id === scope.item)
-		return (
-			!!scope.access &&
-			(item?.kind === "application"
-				? !item.received && !item.personalFor
-				: item?.kind === "resource")
-		)
+		return !!scope.access && item?.kind === "application" && !item.received && !item.personalFor
 	}
 	return (
 		scope.mode === "application" &&
@@ -55,7 +49,7 @@ export const reviewGrant = function (items: Item[], app: Application, permission
 		if (
 			!item ||
 			(level !== "read" && level !== "edit") ||
-			(item?.kind === "data" ? item.replica : item?.kind !== "resource") ||
+			item.kind !== "data" || item.replica ||
 			(access !== "read" && !(access === "edit" && level === "edit" && canEdit(item)))
 		)
 			throw new Denied("This permission is outside the app’s access.")
@@ -66,14 +60,14 @@ export const reviewGrant = function (items: Item[], app: Application, permission
 type Input = {
 	name: string
 	writable: boolean
-	source?: DataResource | Resource
+	source?: DataResource
 	definition?: Definition
 	collection?: string
 }
 
 const inputs = function (input: Input, app?: Application): Input[] {
 	const { source, name } = input
-	if (source?.kind !== "data") return [input]
+	if (!source) return [input]
 	const definition = app && layoutDefinition(app, source, name)
 	const collections = (definition ?? source).collections ?? []
 	return [
@@ -94,11 +88,6 @@ export const resolvePath = function (items: Item[], path: ViewPath, scope?: Scop
 		const app = items.find((item) => item.id === path[0]?.id)
 		return inputs({ name: "self", writable: frame.editable.length > 0, source: resourceSource(items, scope.item) },
 			app?.kind === "application" ? app : undefined)
-	}
-	if (!scope && path.length === 1 && path[0]?.version === 1) {
-		const root = items.find((item) => item.id === path[0]?.id)
-		if (root?.kind === "resource" && !root.defaultView)
-			return [{ name: "self", writable: canEdit(root), source: root }]
 	}
 	const ancestors: Application[] = []
 	for (const { id, version, copy } of path) {
@@ -125,7 +114,7 @@ export const resolvePath = function (items: Item[], path: ViewPath, scope?: Scop
 		.flatMap((b) => {
 			const item = items.find((i) => i.id === b.id)
 			const source =
-				item?.kind === "resource" || (item?.kind === "data" && (!item.replica || item.replica.expires > now))
+				item?.kind === "data" && (!item.replica || item.replica.expires > now)
 					? item
 					: undefined
 			const grants = ancestors.map(
@@ -156,7 +145,7 @@ const embeds = function (items: Item[], app: Application) {
 		if (access !== "view") return []
 		const child = items.find((i) => i.id === id)
 		const target =
-			child?.kind === "application" || child?.kind === "resource"
+			child?.kind === "application"
 				? referenceTo(child)
 				: { resourceId: id, viewId: id }
 		return [{ name, target }]
@@ -214,7 +203,7 @@ export const directFrame = function (items: Item[], share: Scope): GuestFrame {
 	if (
 		share.mode !== "resource" ||
 		!currentGrant(items, share) ||
-		(root?.kind !== "application" && root?.kind !== "resource")
+		root?.kind !== "application"
 	)
 		throw new Denied("This item is unavailable.")
 	const writable = share.access === "edit" && canEdit(resourceSource(items, root.id))
@@ -222,12 +211,12 @@ export const directFrame = function (items: Item[], share: Scope): GuestFrame {
 	return {
 		title: root.title,
 		resourceId: root.id,
-		embeds: view.kind === "application" ? embeds(items, view) : undefined,
-		path: [{ id: view.id, version: view.kind === "application" ? view.history.length : 1 }],
-		program: view.kind === "application" ? currentProgram(view) : builtinProgram(view, writable),
-		missing: view.kind === "application" ? [...view.disconnected, ...view.bindings.map((b) => b.name)] : [],
+		embeds: embeds(items, view),
+		path: [{ id: view.id, version: view.history.length }],
+		program: currentProgram(view),
+		missing: [...view.disconnected, ...view.bindings.map((b) => b.name)],
 		editable: writable ? inputs({ name: "self", writable, source: resourceSource(items, root.id) },
-			view.kind === "application" ? view : undefined).map((b) => b.name) : [],
+			view).map((b) => b.name) : [],
 	}
 }
 
@@ -239,7 +228,7 @@ export const guestInputs = function (items: Item[], id: string, version?: number
 	if (selected.some((input) => !input.source)) return
 	return selected.flatMap(({ name, source, writable, definition }) => {
 		// Neither workspace sharing nor a view delegates someone else's grant.
-		if (!source || (source.kind === "data" && source.replica)) return []
+		if (!source || source.replica) return []
 		return [{ name, source, definition, writable: writable && canEdit(source) }]
 	})
 }

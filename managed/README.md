@@ -16,7 +16,7 @@ wrangler deploy --config managed/wrangler.jsonc --dry-run --outdir build/compani
 wrangler dev --local --config managed/wrangler.jsonc --port 8787
 ```
 
-Open `http://localhost:8787/`, `/pair` and `/invite`. The development origin is exact. Change `COMPANION_ORIGIN` for another address. Check the root service worker controls the reloaded tab and opens the cached shell offline. Verify `/isolated.html` retains its sandbox CSP and `Connection-Allowlist`, and `/frame.html` has a sandbox without same-origin permission. Trigger the cleanup job locally at `/cdn-cgi/local/scheduled`. The checked-in configuration has zero capacity and no credentials. Use a separate HTTPS staging environment for provider tests.
+Open `http://localhost:8787/`, `/pair` and `/invite`. The development origin is exact. Change `COMPANION_ORIGIN` for another address. Check the root service worker controls the reloaded tab and opens the cached shell offline. Verify `/isolated.html` retains its sandbox CSP and `Connection-Allowlist`. Trigger the cleanup job locally at `/cdn-cgi/local/scheduled`. The checked-in configuration has zero capacity and no credentials. Use a separate HTTPS staging environment for provider tests.
 
 ## Deploy D3 through Pages
 
