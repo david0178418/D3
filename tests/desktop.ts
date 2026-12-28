@@ -114,7 +114,6 @@ assert.equal(await prompt.inputValue(), "Unsent draft")
 // The next keystrokes after a shortcut must not go to the main task, which
 // could have a remembered model grant. No model is required for this check.
 await page.getByRole("button", { name: /Chart a budget/ }).click()
-await page.getByRole("button", { name: "Continue conversation" }).click()
 const mainDraft = page.getByPlaceholder("Continue this conversation…")
 await mainDraft.fill("/side")
 await mainDraft.press("Control+Enter")
