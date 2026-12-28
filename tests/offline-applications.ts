@@ -521,9 +521,13 @@ try {
 	await editor.getByRole("button", { name: "Guest groceries", exact: true }).click()
 	await expectRows(editor, "Owner✓", 1)
 	await editor.getByText(/1 pending/).waitFor()
-	await editor.getByText(/Offline storage ·/).click()
-	await editor.getByText("Clear recent copies").click()
-	await editor.locator("button:disabled").filter({ hasText: "Clear recent copies" }).waitFor()
+	// The embedded app can still resize above the disclosure. Activate it
+	// by keyboard so a layout change cannot redirect the pointer.
+	await editor.locator("summary").filter({ hasText: "Offline storage" }).press("Enter")
+	await editor.getByRole("button", { name: "Clear recent copies" }).click()
+	await editor.getByRole("button", { name: "Clear recent copies", disabled: true }).waitFor()
+	await editor.reload()
+	await editor.getByText(/1 pending/).waitFor()
 	await expectRows(editor, "Owner✓", 1)
 	await editor.context().setOffline(false)
 	await editor.evaluate(() => window.dispatchEvent(new Event("online")))
