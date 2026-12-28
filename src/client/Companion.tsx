@@ -119,7 +119,7 @@ export const WorkspaceSettings = function ({ w, reload }: { w: Workspace; reload
 	}
 	return <section className="card stack">
 		<h2>{current?.name ?? "Workspace"}</h2>
-		<p>Home is specific to this device. Saved items and layout changes follow the workspace.</p>
+		<p>Home is specific to this device. Apps and views follow the workspace.</p>
 		<WorkspaceSwitcher w={w} busy={saving} />
 		{w.desktop && <>
 			<input value={name} maxLength={80} onChange={e => setName(e.target.value)} placeholder="Workspace name" />

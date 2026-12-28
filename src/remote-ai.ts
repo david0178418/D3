@@ -67,7 +67,8 @@ const approvedBody = function (request: z.infer<typeof model>, local: Local, rem
 			const choice = action.request
 			if ((choice.via !== "cloud" && choice.via !== "ollama") || choice.model !== target.model ||
 				(remote && choice.permission !== "once")) throw new Denied(unavailable)
-			return action
+			if (action.revision && action.revision !== request.revision) throw new Denied(changed)
+			return action.revision ? { ...action, revision: local.revision } : action
 		}
 		if ((action.op !== "askSide" && action.op !== "build") || action.model !== target.model)
 			throw new Denied(unavailable)

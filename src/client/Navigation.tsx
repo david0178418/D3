@@ -1,18 +1,19 @@
 import { useState } from "react"
 import {
-	Archive, ChevronDown, ChevronRight, CircleCheck, Clock3, Home, Layers3, Library, MessageSquare, Pin, PinOff, Settings,
+	Archive, ChevronDown, ChevronRight, CircleCheck, Clock3, Home, LayoutGrid, Library, MessageSquare, Pin, PinOff, Settings,
 } from "lucide-react"
 import { section } from "../lifecycle"
-import { runningTurn, type Item } from "../shared"
+import { awaitingReview, runningTurn, type Item } from "../shared"
+import { catalog } from "./item-labels"
 import { Snooze } from "./Snooze"
 import { type Panel, workspaceKey } from "./api"
 
 const primary = [
 	{ name: "Home", icon: Home },
+	{ name: "Apps", icon: LayoutGrid },
 	{ name: "Conversations", icon: MessageSquare },
 ]
 const library = [
-	{ name: "Resources", icon: Layers3 },
 	{ name: "Snoozed", icon: Clock3 },
 	{ name: "Settled", icon: CircleCheck },
 	{ name: "Archive", icon: Archive },
@@ -35,10 +36,11 @@ export const Navigation = function ({ w, send, busy, offline, selected, item, ta
 	// still close the section while viewing it.
 	const [closedOn, setClosedOn] = useState("")
 	const local = new Map(w.items.map(i => [i.id, i]))
-	const entries = w.index ? [...w.items, ...w.index.filter(i => !local.has(i.id))] : w.items
+	const entries = catalog(w, now)
 	const current = item ?? entries.find((row) => row.id === selected)
 	const where = current && section(current.life, now)
-	const destination = !current ? tab : where === "active" ? current.kind === "task" ? "Conversations" : "Resources" : where
+	const destination = !current ? (tab === "New app" || tab === "Templates" ? "Apps" :
+		tab === "New conversation" ? "Conversations" : tab) : where === "active" ? current.kind === "task" ? "Conversations" : "Apps" : where
 	const active = destination?.toLowerCase()
 	const inLibrary = library.some(({ name }) => name.toLowerCase() === active)
 	const location = selected || tab
@@ -56,15 +58,14 @@ export const Navigation = function ({ w, send, busy, offline, selected, item, ta
 	const change = async function (id: string, action: "pin" | "snooze" | "settle", until?: number) {
 		if (!await send({ op: "life", id, action, until })) return
 		if (action === "snooze") setSnoozing("")
-		if (action !== "pin" && selected === id) open("")
+		if (action === "snooze" && selected === id) open("")
 	}
-	const immediate = w.policy.archiveDays === 0
-	const settled = active === "settled" || w.policy.archiveDays > 0 || entries.some(i =>
-		i.kind === "task" && section(i.life, now) === "settled")
+	const unread = entries.filter(i => i.kind === "task" && i.unread).length
 	const link = function ({ name, icon: Icon }: typeof primary[number]) {
 		return (
 			<button key={name} className={active === name.toLowerCase() ? "active" : ""} onClick={() => open("", name)}>
-				<Icon />{name}
+				<Icon />{name === "Archive" ? "Archived" : name}
+				{name === "Conversations" && unread > 0 && <span className="unread">{unread} new</span>}
 			</button>
 		)
 	}
@@ -84,6 +85,7 @@ export const Navigation = function ({ w, send, busy, offline, selected, item, ta
 							return (
 								<div key={id} className={"conversation-row" + (selected === id ? " current" : "")}>
 									<button className="conversation-title" title={title} onClick={() => open(id)}>
+										{"unread" in entry && entry.unread && <i className="new-reply" title="Unread" />}
 										{life.pinned && <Pin fill="currentColor" />}
 										<span>{title}</span>
 										{working && <i className="spin" title="Working" />}
@@ -93,9 +95,9 @@ export const Navigation = function ({ w, send, busy, offline, selected, item, ta
 											{life.pinned ? <PinOff /> : <Pin />}
 										</button>
 										<button title="Snooze" disabled={disabled} onClick={() => setSnoozing(id)}><Clock3 /></button>
-										<button title={immediate ? "Archive" : "Finish conversation"} disabled={disabled || working}
+										<button title="Settle" disabled={disabled || working || (task?.kind === "task" && awaitingReview(task))}
 											onClick={() => change(id, "settle")}>
-											{immediate ? <Archive /> : <CircleCheck />}
+											<CircleCheck />
 										</button>
 									</div>
 								</div>
@@ -111,9 +113,19 @@ export const Navigation = function ({ w, send, busy, offline, selected, item, ta
 				<button className={inLibrary && !show ? "active" : ""} onClick={toggle}>
 					<Library /><span className="grow">Library</span>{show ? <ChevronDown /> : <ChevronRight />}
 				</button>
-				{show && library.filter(({ name }) => name !== "Settled" || settled).map(link)}
+				{show && library.map(link)}
 			</nav>
 			<nav className="settings-link">{link({ name: "Settings", icon: Settings })}</nav>
 		</>
 	)
+}
+
+export const QuickNav = function ({ open, active }: { open: Props["open"]; active?: string }) {
+	return <nav className="quick-nav">
+		{primary.map(({ name, icon: Icon }) => (
+			<button key={name} className={active === name ? "active" : ""} onClick={() => open("", name)}>
+				<Icon />{name}
+			</button>
+		))}
+	</nav>
 }

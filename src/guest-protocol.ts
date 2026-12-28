@@ -2,10 +2,11 @@ import { z } from "zod"
 import { fieldsSchema, mutationSchema, programSchema, rowSchema } from "./applications"
 import { destinations, embeddedRefs, fieldBases } from "./resource-protocol"
 import { imageSchema, imagesSchema, invitationSchema, viewSchema } from "./shared"
+import { savedTemplateSchema } from "./templates"
 
 const id = z.uuid()
 const title = z.string().trim().min(1).max(200)
-const key = z.string().regex(/^(view|records|chat):[0-9a-f-]{36}$/i)
+const key = z.string().regex(/^(view|records|chat|template):[0-9a-f-]{36}$/i)
 const version = z.int().positive()
 export const invitationRequest = z.discriminatedUnion("op", [
 	z.strictObject({ op: z.literal("list") }),
@@ -15,7 +16,7 @@ export const invitationRequest = z.discriminatedUnion("op", [
 ])
 export const invitationList = z.object({
 	revision: z.string().optional(),
-	targets: z.array(z.object({ scope: z.enum(["resource", "view"]), title: z.string(), id })),
+	targets: z.array(z.object({ scope: z.enum(["resource", "view", "template"]), title: z.string(), id })),
 	active: z.array(invitationSchema.omit({ codeHash: true, account: true, claimedBy: true, edits: true, revoked: true })
 		.extend({ accepted: z.boolean(), title: z.string() })),
 	issued: z.object({ id, code: z.string() }).optional(),
@@ -34,6 +35,8 @@ export type GuestWrite = z.infer<typeof guestWrite>
 // The workspace editor has a finite operation set. No owner action or
 // provider request is accepted through this protocol.
 const guestEdit = z.discriminatedUnion("op", [
+	savedTemplateSchema.safeExtend({ op: z.literal("editTemplate") }),
+	z.strictObject({ op: z.literal("useTemplate"), id, version, stamp: savedTemplateSchema.shape.stamp }),
 	z.strictObject({ op: z.literal("create"), title, view: viewSchema }),
 	z.strictObject({ op: z.literal("rename"), id, title }),
 	z.strictObject({ op: z.literal("newView"), id, title, program: programSchema }),
@@ -57,7 +60,7 @@ export type GuestAccess = z.infer<typeof access>
 const entry = access.extend({
 	key,
 	id,
-	kind: z.enum(["view", "records", "chat"]),
+	kind: z.enum(["view", "records", "chat", "template"]),
 	title: z.string(),
 	resource: id,
 	version,
@@ -73,6 +76,7 @@ const input = z.object({
 	rows: z.array(z.union([rowSchema, rowSchema.extend({ values: z.strictObject({ image: imageSchema }) })])).max(500),
 })
 const content = z.object({
+	template: savedTemplateSchema.optional(),
 	key, tag: z.string(), inputs: z.array(input),
 	program: programSchema.optional(),
 	messages: z.array(z.object({ role: z.string(), text: z.string(), images: imagesSchema.optional() })).optional(),

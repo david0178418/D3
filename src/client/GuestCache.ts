@@ -51,10 +51,13 @@ const prune = function (copy: GuestCache) {
 	copy.pins = copy.pins.filter((key) => readable.has(key))
 	copy.contents = copy.contents.filter(({ key }) => readable.has(key))
 	copy.pending = copy.pending.filter((write) => readable.has(write.key))
-	copy.edits = (copy.edits ?? []).filter(({ action }) =>
-		copy.workspace.readUntil > now && (action.op === "create" || copy.catalog.some((item) => item.id === action.id)))
-	if (copy.workspace.editUntil <= now)
-		for (const edit of copy.edits) edit.error = "Workspace editing is no longer allowed."
+	copy.edits = (copy.edits ?? []).filter(({ action }) => action.op === "editTemplate"
+		? readable.has("template:" + action.id)
+		: copy.workspace.readUntil > now && (action.op === "create" || copy.catalog.some((item) => item.id === action.id)))
+	for (const edit of copy.edits) {
+		const access = edit.action.op === "editTemplate" ? readable.get("template:" + edit.action.id) : copy.workspace
+		if (!access || access.editUntil <= now) edit.error = "Editing is no longer allowed."
+	}
 	for (const key of Object.keys(copy.personal)) if (!readable.has(key)) {
 		delete copy.personal[key]
 		delete copy.previousPersonal?.[key]
@@ -206,7 +209,9 @@ export const queueGuest = async function (frame: GuestCache, key: string, mutati
 }
 export const queueWorkspaceEdit = async function (id: string, action: GuestEdit) {
 	await update(id, (copy) => {
-		if (copy.workspace.editUntil <= Date.now()) throw Error("Workspace editing is no longer allowed.")
+		const access = action.op === "editTemplate"
+			? copy.catalog.find((entry) => entry.key === "template:" + action.id) : copy.workspace
+		if (!access || access.editUntil <= Date.now()) throw Error("Editing is no longer allowed.")
 		copy.edits ??= []
 		copy.edits.push({ operation: crypto.randomUUID(), action })
 	})

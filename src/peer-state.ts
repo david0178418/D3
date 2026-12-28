@@ -3,7 +3,7 @@ import { Denied, sourceRows } from "./bindings"
 import { rowSchema, type AppRow } from "./applications"
 import { layoutStamp } from "./layout-data"
 import { clockSchema, combinedReceipts, dominates, mergeRecords, recordClocks, resolveRecords, trackRecords, union } from "./peer-records"
-import { applicationSchema, dataSchema, invitationSchema, stateSchema, type Application, type State } from "./shared"
+import { applicationSchema, appPreferenceSchema, dataSchema, invitationSchema, stateSchema, type Application, type State } from "./shared"
 import { digest } from "./storage"
 
 const fields = stateSchema.shape
@@ -21,9 +21,11 @@ const appEntity = z.object({
 type AppEntity = z.infer<typeof appEntity>
 const entitySchema = z.discriminatedUnion("kind", [
 	appEntity,
+	z.object({ kind: z.literal("preference"), value: appPreferenceSchema.extend({ id: z.uuid() }) }),
 	z.object({ kind: z.literal("item"), value: fields.items.element }),
 	z.object({ kind: z.literal("share"), value: fields.shares.element, programs: z.string().length(64).optional() }),
 	z.object({ kind: z.literal("invitation"), value: invitationSchema }),
+	z.object({ kind: z.literal("template"), value: fields.templates.unwrap().element }),
 	z.object({ kind: z.literal("connection"), value: fields.connections.unwrap().element }),
 	z.object({ kind: z.literal("ended"), value: fields.endedShares.unwrap().element }),
 	z.object({ kind: z.literal("legacy"), value: z.object({ id: z.uuid(), target: z.uuid() }) }),
@@ -40,7 +42,7 @@ const stampSchema = z.object({
 	alternatives: z.array(entitySchema.nullable()),
 	baseRows: z.array(rowSchema).max(500).optional(),
 })
-const keySchema = z.string().regex(/^(policy|(item|share|ended|connection|legacy|invitation)\/[a-f0-9-]{36})$/i)
+const keySchema = z.string().regex(/^(policy|(item|share|ended|connection|legacy|invitation|preference|template)\/[a-f0-9-]{36})$/i)
 export const ledgerSchema = z.record(keySchema, stampSchema)
 export type Ledger = z.infer<typeof ledgerSchema>
 type Clock = z.infer<typeof clockSchema>
@@ -72,7 +74,7 @@ const sharedPrograms = function (share: State["shares"][number], items: Map<stri
 }
 
 // Only the mutable workspace is shared. A desktop's approvals, device keys,
-// network status and preferences are never inherited by another machine.
+// network status and device settings are never inherited by another machine.
 export const project = function (state: State) {
 	const data = new Map<string, Entity>()
 	const add = function (entity: Entity) {
@@ -114,7 +116,10 @@ export const project = function (state: State) {
 		} else add({ kind: "item", value: item })
 	}
 	for (const value of state.shares) add({ kind: "share", value, programs: sharedPrograms(value, byId) })
+	for (const [id, preference] of Object.entries(state.appPreferences ?? {}))
+		add({ kind: "preference", value: { id, ...preference } })
 	for (const value of state.invitations ?? []) add({ kind: "invitation", value })
+	for (const value of state.templates ?? []) add({ kind: "template", value })
 	for (const value of state.connections ?? []) add({ kind: "connection", value })
 	for (const value of state.endedShares ?? []) add({ kind: "ended", value })
 	for (const [id, target] of Object.entries(state.legacyViewIds ?? {})) add({ kind: "legacy", value: { id, target } })
@@ -125,13 +130,20 @@ export const project = function (state: State) {
 export const applyData = function (state: State, data: Map<string, Entity>) {
 	const previous = new Map(state.items.map((item) => [item.id, item]))
 	state.items = []
+	state.appPreferences = {}
 	state.shares = []
 	state.invitations = []
+	state.templates = []
 	state.connections = []
 	state.endedShares = []
 	state.legacyViewIds = {}
 	for (const entry of structuredClone(data).values()) {
 		switch (entry.kind) {
+			case "preference": {
+				const { id, ...preference } = entry.value
+				state.appPreferences[id] = preference
+				break
+			}
 			case "app":
 				state.items.push(entry.source, entry.value, ...entry.layouts)
 				break
@@ -157,6 +169,7 @@ export const applyData = function (state: State, data: Map<string, Entity>) {
 			}
 			case "share": state.shares.push(entry.value); break
 			case "invitation": state.invitations.push(entry.value); break
+			case "template": state.templates.push(entry.value); break
 			case "policy": state.policy = entry.value; break
 			case "connection": state.connections.push(entry.value); break
 			case "ended": state.endedShares.push(entry.value); break
@@ -173,7 +186,7 @@ export const applyData = function (state: State, data: Map<string, Entity>) {
 }
 
 const isOwned = function (value: Value) {
-	return value?.kind === "app" || value?.kind === "item" &&
+	return value?.kind === "app" || value?.kind === "template" || value?.kind === "item" &&
 		!(value.value.kind === "data" && value.value.replica) &&
 		!(value.value.kind === "application" && value.value.received)
 }
@@ -370,6 +383,15 @@ const concurrent = function (x: Value, y: Value, left: Stamp, right: Stamp): { c
 		if (x.value.revoked || y.value.revoked) return { current: x.value.revoked ? x : y, alternatives: [] }
 		if (x.value.access !== y.value.access) return { current: x.value.access === "view" ? x : y, alternatives: [] }
 	}
+	// Visiting on one desktop must not undo starring on another, or produce
+	// an app revision conflict with edits made in the meantime.
+	if (x.kind === "preference" && y.kind === "preference") {
+		const a = x.value
+		const b = y.value
+		const star = (a.starredAt ?? 0) >= (b.starredAt ?? 0) ? a : b
+		const recent = (a.recent ?? 0) >= (b.recent ?? 0) ? a.recent : b.recent
+		return { current: { kind: "preference", value: { ...star, recent } }, alternatives: [] }
+	}
 	if (x.kind === "share" && y.kind === "share" && x.value.mode === "resource" &&
 		y.value.mode === "resource" && x.value.access !== y.value.access)
 		return { current: x.value.access === "read" ? x : y, alternatives: [] }
@@ -444,6 +466,7 @@ const describe = function (value: Value) {
 	if (!value) return "Deleted"
 	if (value.kind === "policy") return JSON.stringify(value.value)
 	if (value.kind === "invitation") return value.value.name + " · " + value.value.access
+	if (value.kind === "template") return value.value.design.title + " · " + value.value.design.description + " · v" + value.value.version
 	if (value.kind === "share") return value.value.mode + " · " + (value.value.access ?? "View")
 	if (value.kind === "app") {
 		const { value: app, source } = value
@@ -486,7 +509,7 @@ const reviewed = function (snapshot: Snapshot, key: string, revision: string, ch
 export const recoverPeer = function (snapshot: Snapshot, key: string, revision: string, choice: number) {
 	const { selection } = reviewed(snapshot, key, revision, choice)
 	if (selection?.kind !== "app") throw new Denied("This app version is no longer available.")
-	const app = { ...selection.value, title: selection.value.title.slice(0, 180) + " (recovered)", temporary: false }
+	const app = { ...selection.value, title: selection.value.title.slice(0, 180) + " (recovered)" }
 	return [app, selection.source, ...selection.layouts]
 }
 

@@ -2,8 +2,9 @@ import { restoreLayout } from "./app-history"
 import { z } from "zod"
 import { fieldsSchema, mutationSchema, pathSchema } from "./applications"
 import { Denied, legacyValues } from "./bindings"
-import { isDefault, isRoot, resolveView, saveResult, setHome } from "./resource-views"
-import { reopen, settle } from "./lifecycle"
+import { isDefault, isRoot, resolveView, setHome } from "./resource-views"
+import { organizeConversation } from "./conversation"
+import { organizeApp, usedApp } from "./app-preferences"
 import { actionSchema, latest, sampleView, subjects, type Action, type Result, type Workspace } from "./shared"
 import { begin } from "./task-run"
 import { mutate } from "./view-edits"
@@ -45,9 +46,9 @@ export const isOwnerAction = function (action: Action) {
 		case "life":
 			return action.action !== "delete"
 		case "setHome":
+		case "favorite":
 		case "preferView":
 		case "options":
-		case "keep":
 		case "edit":
 		case "undo":
 		case "choose":
@@ -84,7 +85,7 @@ export const ownerActionSchema = envelope
 		return creation.rows.length === legacyValues(sampleView(action.request.example)).length
 	})
 export type OwnerAction = z.infer<typeof ownerActionSchema>
-type LocalState = Pick<Workspace, "items" | "home" | "policy" | "detailed" | "presets" | "shares">
+type LocalState = Pick<Workspace, "items" | "home" | "policy" | "detailed" | "presets" | "shares" | "appPreferences">
 
 // Match only the parts of the workspace affected by the action. Content edits,
 // for example, don't invalidate a pin. Never use a transient server revision.
@@ -121,6 +122,7 @@ export const ownerActionBase = function (state: LocalState, action: Action): str
 		])
 	}
 	if (item.kind !== "resource" && item.kind !== "application") return ""
+	if (action.op === "favorite") return JSON.stringify([!!state.appPreferences?.[item.id]?.favorite])
 	if (action.op === "setHome") return JSON.stringify([state.home])
 	if (action.op === "preferView") return JSON.stringify([item.preferredView])
 	// A queued private restore must never publish old code after promotion.
@@ -133,7 +135,6 @@ export const ownerActionBase = function (state: LocalState, action: Action): str
 	return JSON.stringify([
 		item.history.length,
 		item.kind === "resource" && item.choiceVersion,
-		item.kind === "resource" && !!item.temporary,
 	])
 }
 
@@ -157,20 +158,22 @@ export const projectOwnerAction = function (state: LocalState, request: OwnerAct
 	if (!("id" in action)) throw new Denied("Reconnect to perform this action.")
 	const item = state.items.find((i) => i.id === action.id)
 	if (!item) throw new Denied("This item is unavailable.")
+	if (action.op === "favorite") {
+		organizeApp(state, action, now)
+		return {}
+	}
 	if (action.op === "life") {
-		if (isRoot(item) && item.temporary) throw new Denied("Save this item first.")
 		switch (action.action) {
 			case "pin":
-				if (item.kind !== "task") throw new Denied("Open a dashboard and choose Add to dashboard.")
+				if (item.kind !== "task") throw new Denied("Use the star to favorite an app.")
 				item.life.pinned = !item.life.pinned
 				break
 			case "reopen":
-				item.life = reopen(item.life)
-				break
+			case "archive":
 			case "settle": {
 				const subject = subjects(state, now).find((s) => s.id === item.id)
-				if (!subject || subject.running) throw new Denied("Stop the running action first.")
-				item.life = settle(subject, state.policy, now)
+				if (!subject) throw new Denied("This item is unavailable.")
+				organizeConversation(item, subject, action.action, state.policy, now)
 				break
 			}
 			case "snooze":
@@ -183,10 +186,6 @@ export const projectOwnerAction = function (state: LocalState, request: OwnerAct
 		}
 		return {}
 	}
-	if (action.op === "keep") {
-		saveResult(state.items, item.id, action.version)
-		return {}
-	}
 	if (action.op === "setHome") {
 		setHome(state, item.id, action.view)
 		return {}
@@ -195,7 +194,7 @@ export const projectOwnerAction = function (state: LocalState, request: OwnerAct
 		if (
 			!resolveView(state.items, { resourceId: item.id, viewId: action.view ?? item.defaultView ?? item.id })
 		)
-			throw new Denied("Choose a layout for this item.")
+			throw new Denied("Choose a view for this app.")
 		item.preferredView = action.view
 		item.updated = now
 		return {}
@@ -215,15 +214,17 @@ export const projectOwnerAction = function (state: LocalState, request: OwnerAct
 		case "edit":
 		case "choose":
 			mutate(state, item, action, now)
+			usedApp(state, item.id, now)
 			break
 		case "undo": {
 			const view = item.history.at(-2)
 			if (!view) throw new Denied("No earlier version.")
 			mutate(state, item, { op: "edit", view, version: action.version }, now)
+			usedApp(state, item.id, now)
 			break
 		}
 		case "copy": {
-			if (item.temporary || state.items.some((i) => i.id === operation))
+			if (state.items.some((i) => i.id === operation))
 				throw new Denied("Cannot copy this item.")
 			const common = { id: operation, updated: now, title: action.title, life: { pinned: false } }
 			state.items.push(

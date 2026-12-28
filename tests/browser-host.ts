@@ -109,3 +109,12 @@ export const browserHost = function (port: number, seed?: (state: State) => void
 		},
 	}
 }
+
+export const phoneMenu = async function (page: import("playwright-core").Page) {
+	await page.locator(".d3-button, header button").first().click()
+}
+
+export const phoneDestination = async function (page: import("playwright-core").Page, name: string) {
+	if (!await page.locator(".context-panel").isVisible()) await phoneMenu(page)
+	await page.locator(".context-panel:visible, aside:visible").getByText(name, { exact: true }).click()
+}

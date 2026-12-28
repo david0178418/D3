@@ -15,7 +15,7 @@ export const inputStamp = function (state: State, references: Reference[], self?
 	}))
 }
 
-export const recordStamp = function (state: State, target: Application | Resource) {
+export const recordStamp = function (state: Pick<State, "items">, target: Application | Resource) {
 	const data = target.kind === "resource" ? target : state.items.find((item) => item.id === target.data)
 	if (data?.kind === "resource") return checksum([data.id, data.history, data.rowHistory])
 	if (data?.kind === "data") return checksum([data.id, data.fields, data.collections, data.definitions,
@@ -50,7 +50,7 @@ export const impact = function (
 		else if (full || layout) {
 			messages.push(names + (full
 				? " can see all records, including new and hidden fields."
-				: " can use this layout and see its inputs, including new and hidden fields, without separate access to the records.") +
+				: " can use this view and see its inputs, including new and hidden fields, without separate access to the records.") +
 				(layout?.editUntil || full?.editUntil ? " Edit access is included." : " View only."))
 		}
 		for (const entry of after) {
@@ -67,7 +67,7 @@ export const impact = function (
 		if (share.mode === "application" && share.views?.some((v) => v.id === app.id))
 			messages.push("The reusable link for " + (share.recipient ?? "this version") + " will stop working.")
 		if (share.mode === "resource")
-			messages.push((share.recipient ?? "Direct link recipients") + " can see the default layout and all records, including new fields.")
+			messages.push((share.recipient ?? "Direct link recipients") + " can see the default view and all records, including new fields.")
 		if (app.kind === "resource" && share.mode !== "resource" && share.mode !== "application")
 			messages.push("The old checklist link will stop working. Share the new app to replace it.")
 	}
@@ -80,14 +80,14 @@ export const impact = function (
 			resolveEmbedded(state.items, item, ref)) : []
 		const embeds = item.bindings.some((b) => b.id === app.id && b.access === "view")
 		const bound = item.bindings.some((b) => b.id === source)
-		if (placements.length || embeds) messages.push(item.title + " will keep its selected layout.")
+		if (placements.length || embeds) messages.push(item.title + " will keep its selected view.")
 		if (item.personalFor === root || bound || embeds || placements.length)
 			return [[item.id, item.history.length, item.bindings, item.data, placements]]
 		return []
 	})
 	const grantInfo = guests.map(({ id, scope, target, name, access, expires, claimedBy, account }) =>
 		[id, scope, target, name, access, expires, claimedBy, account])
-	const stamp = checksum([app.kind, app.id, app.defaultView, app.temporary, source,
+	const stamp = checksum([app.kind, app.id, app.defaultView, source,
 		app.kind === "application" && [app.personalFor, app.bindings, app.disconnected],
 		grantInfo, shares, consumers, messages, inputStamp(state, [...app.kind === "application" ? app.bindings : [], ...proposal.additions ?? []], source)])
 	return { stamp, messages }

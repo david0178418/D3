@@ -13,6 +13,7 @@ import { Isolated } from "./Isolated"
 import { ManagedSignIn } from "./Managed"
 import { useShellStatus } from "./connection"
 import { InstallHelp } from "./Companion"
+import { GuestTemplate } from "./TemplateTrial"
 
 const failure = function (e: unknown) {
 	return e instanceof Error && e.message ? e.message : "Desktop unavailable. Retrying…"
@@ -213,7 +214,7 @@ export const GuestWorkspace = function ({ workspace, invite }: { workspace: stri
 			<InstallHelp />
 			{copy.catalog.length > 1 && <select value={copy.last} onChange={(e) => choose(e.target.value)}>
 				{copy.catalog.map((entry) => <option key={entry.key} value={entry.key}>
-					{entry.title} · {entry.kind === "chat" ? "Conversation" : entry.kind === "view" ? "View" : "All records"}
+					{entry.title} · {entry.kind === "chat" ? "Conversation" : entry.kind === "template" ? "Template" : entry.kind === "view" ? "View" : "All records"}
 				</option>)}
 			</select>}
 			{!selected && <p>No shared items are available yet.</p>}
@@ -227,7 +228,10 @@ export const GuestWorkspace = function ({ workspace, invite }: { workspace: stri
 				</div>
 				{neededGuest(copy).some((key) => !copy.contents.some((c) => c.key === key)) &&
 					<small>Some content is still waiting to be saved offline.</small>}
-				<Frame copy={copy} entry={selected} changed={() => void connect()} />
+				{content?.template
+					? <GuestTemplate key={content.tag} template={content.template} edit={selected.editUntil > Date.now()}
+						create={!!editor} send={send} pending={busy || !!copy.edits.length} />
+					: <Frame copy={copy} entry={selected} changed={() => void connect()} />}
 				{selected.kind === "records" && <GuestViewEditor entry={selected} key={JSON.stringify(copy.personal[selected.key])}
 					workspace={workspace} personal original={copy.personal[selected.key]} />}
 				{selected.kind === "records" && copy.previousPersonal?.[selected.key] &&

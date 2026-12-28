@@ -39,7 +39,7 @@ const sample = function (state: State, task?: string) {
 		now,
 	)
 	const result = state.items.at(-1)
-	if (result?.kind !== "resource" || !result.temporary) throw Error("Expected a temporary example")
+	if (result?.kind !== "resource") throw Error("Expected a checklist")
 	return { result, task: open }
 }
 
@@ -109,53 +109,33 @@ test("replacing the default retires its ID and invitations without moving record
 	expect(records(data)[0]?.values.amount).toBe(19)
 })
 
-test("conversation deletion removes unsaved results and their owned views, preserving direct and transitive saves", () => {
+test("deleting a conversation leaves its apps, alternate views and connected reports independent", () => {
 	const state = workspace()
-	const { task, result: unsaved } = sample(state)
-	const { result: explicit } = sample(state, task)
-	const { result: income } = sample(state, task)
+	const { task, result: income } = sample(state)
 	const { result: expenses } = sample(state, task)
-	const { result: home } = sample(state, task)
-	const { result: later } = sample(state, task)
-	const temporary = createDashboard(state, now)
-	temporary.task = task
-	temporary.temporary = true
 	const child = createApplication(
-		state,
-		{ ...definition("Compact"), fields: sourceFields(unsaved) },
-		now,
-		[],
-		unsaved.id,
+		state, { ...definition("Compact"), fields: sourceFields(income) }, now, [], income.id,
 	)
 	const report = createApplication(state, definition("Overview"), now, [
 		{ name: "source1", id: income.id, access: "read" },
 		{ name: "source2", id: expenses.id, access: "view" },
 	])
 	report.task = task
-	report.temporary = true
-	expect(report.data).toBeUndefined()
 	const dashboard = createDashboard(state, now, [referenceTo(report)])
-	act(state, { op: "keep", id: explicit.id, version: 1 })
-	act(state, { op: "setHome", id: home.id, view: home.id })
-	expect([income, expenses, report, explicit, home].every((r) => !r.temporary)).toBeTrue()
-	expect(later.temporary).toBeTrue()
-	const added = createApplication(
-		state,
-		definition("Expanded"),
-		now,
-		[{ name: "source1", id: later.id, access: "read" }],
-		report.id,
-	)
-	maintain(state, now)
-	expect(later.temporary).toBeFalse()
-	act(state, { op: "life", action: "delete", id: dashboard.id, revision })
+	dashboard.task = task
+	act(state, { op: "setHome", id: income.id, view: child.id })
 	act(state, { op: "life", action: "delete", id: task, revision })
-	for (const id of [unsaved.id, child.id, temporary.id, temporary.data, dashboard.data, task])
-		expect(state.items.some((i) => i.id === id)).toBeFalse()
-	expect(resolveView(state.items, referenceTo(added))).toBe(added)
+	for (const kept of [income, expenses, report, dashboard]) expect(requireItem(state, kept.id)).toBe(kept)
+	expect(resolveView(state.items, referenceTo(child))).toBe(child)
+	expect(state.home).toEqual(referenceTo(child))
+	expect(() => act(state, { op: "life", action: "delete", id: income.id, revision })).toThrow(Denied)
+	act(state, { op: "life", action: "delete", id: dashboard.id, revision })
+	expect(state.items.some((i) => i.id === dashboard.data)).toBeFalse()
+	expect(requireItem(state, report.id)).toBe(report)
 	act(state, { op: "life", action: "delete", id: report.id, revision })
-	expect(resolveView(state.items, referenceTo(added))).toBeUndefined()
-	for (const kept of [income, expenses, later, explicit, home]) expect(requireItem(state, kept.id)).toBe(kept)
+	act(state, { op: "life", action: "delete", id: income.id, revision })
+	expect(resolveView(state.items, referenceTo(child))).toBeUndefined()
+	expect(requireItem(state, expenses.id)).toBe(expenses)
 })
 
 test("startup migrates pins once, clears old resource deadlines and keeps the selected view through retention", () => {
@@ -183,8 +163,9 @@ test("startup migrates pins once, clears old resource deadlines and keeps the se
 	maintain(state, now + 3 * day)
 	initializeHome(state, now + 3 * day)
 	expect(state.home).toEqual(original)
-	expect(state.items).toHaveLength(4)
-	expect(state.items.some((i) => i.id === task || i.id === result.id)).toBeFalse()
+	expect(state.items).toHaveLength(5)
+	expect(state.items.some((i) => i.id === task)).toBeFalse()
+	expect(requireItem(state, result.id)).toBe(result)
 	expect(tasks.life.deleteAt).toBeUndefined()
 	expect(tasks.life.archiveAt).toBeUndefined()
 	expect(records(config)[0]?.values).toMatchObject(referenceTo(compact))

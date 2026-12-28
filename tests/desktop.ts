@@ -15,6 +15,11 @@ const host = "http://127.0.0.1:" + (process.env.D3_PORT ?? "4783")
 const launch = function (...extra: string[]) {
 	return spawn(executable, [...args, ...extra], { stdio: "inherit" })
 }
+const started = Date.now()
+const progress = function (step: string) {
+	console.log(`Desktop +${Date.now() - started}ms · ${step}`)
+}
+progress("Starting packaged application")
 const linux = process.platform === "linux"
 	? await _electron.launch({ executablePath: executable, args, chromiumSandbox: !args.includes("--no-sandbox") })
 	: undefined
@@ -37,10 +42,15 @@ const stopOnFailure = function (child: ChildProcess) {
 }
 stopOnFailure(running)
 
-for (let attempt = 0; attempt < 90; attempt++) {
-	if (await fetch(host).then(r => r.ok, () => false)) break
+// Refused connections can take several seconds on Windows. Bound startup
+// by elapsed time so a missing host does not exhaust the whole test.
+const startup = AbortSignal.timeout(45_000)
+while (!await fetch(host, { signal: startup }).then(r => r.ok, () => false)) {
+	assert.equal(running.exitCode, null, "Desktop exited before starting the host")
+	assert(!startup.aborted, "Packaged host did not answer within 45 seconds")
 	await delay(500)
 }
+progress("Host ready, attaching to the workspace")
 const getWindow = async function () {
 	if (linux) return linux.firstWindow()
 	// The host can answer before Electron has created its window. Wait for
@@ -61,6 +71,7 @@ const getWindow = async function () {
 }
 const page = await getWindow()
 assert(page)
+progress("Workspace attached at " + await page.evaluate(() => innerWidth + "×" + innerHeight))
 const prompt = page.getByPlaceholder("Ask a question or describe a tool…")
 await prompt.fill("Unsent draft")
 const agent = await page.evaluate(() => navigator.userAgent)
@@ -70,6 +81,7 @@ const windowsTarget = `
 	ForEach-Object { Get-Process -Id $_.ProcessId } |
 	Where-Object MainWindowTitle -Like '*Workspace*'
 `
+progress("Checking desktop metadata and closing to tray")
 if (linux) {
 	await linux.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close())
 } else {
@@ -93,6 +105,7 @@ const expectVisible = async function (expected: boolean) {
 	assert.fail("Expected window visibility " + expected)
 }
 await expectVisible(false)
+progress("Checking the background host")
 const bundle = await fetch(host + "/main.js")
 assert(bundle.ok)
 if (linux) assert(Buffer.from(await bundle.arrayBuffer()).equals(readFileSync("dist/public/main.js")))
@@ -105,16 +118,18 @@ const connected = await page.evaluate(async () => {
 	return response.ok
 })
 assert(connected)
+progress("Launching a second instance")
 const second = launch()
 stopOnFailure(second)
 assert.equal((await once(second, "exit"))[0], 0)
+progress("Second instance exited, checking the restored window")
 await expectVisible(true)
 assert.equal(await prompt.inputValue(), "Unsent draft")
 
 // The next keystrokes after a shortcut must not go to the main task, which
 // could have a remembered model grant. No model is required for this check.
+progress("Checking side chat focus")
 await page.getByRole("button", { name: /Chart a budget/ }).click()
-await page.getByRole("button", { name: "Continue conversation" }).click()
 const mainDraft = page.getByPlaceholder("Continue this conversation…")
 await mainDraft.fill("/side")
 await mainDraft.press("Control+Enter")
@@ -125,26 +140,43 @@ assert.equal(await sideDraft.inputValue(), "Private question")
 assert.equal(await mainDraft.inputValue(), "")
 await page.getByTitle("Close side chat").click()
 
-await page.getByRole("button", { name: "Settings" }).click()
+const showSidebar = async function () {
+	if (await page.locator("aside").isVisible()) return
+	const menu = page.locator("header").getByRole("button", { name: "D3", exact: true })
+	await menu.scrollIntoViewIfNeeded()
+	await menu.click()
+}
+const settings = page.getByRole("button", { name: "Settings" })
+progress("Creating a second workspace")
+await showSidebar()
+await settings.click()
 assert(await page.getByRole("button", { name: "Create 5-minute invitation" }).isDisabled())
 // Navigation restrictions must allow a workspace switch in the trusted
 // shell. The new workspace must not inherit the previous conversation.
 await page.getByPlaceholder("Workspace name").fill("Second workspace")
 await page.getByRole("button", { name: "Create workspace" }).click()
-const switcher = page.locator("aside select")
-await switcher.waitFor()
-assert.equal(await switcher.locator("option:checked").innerText(), "Second workspace")
 await prompt.waitFor()
 assert.equal(await prompt.inputValue(), "")
-await switcher.selectOption({ index: 0 })
+await showSidebar()
+const switcher = page.locator("aside select")
+assert.equal(await switcher.locator("option:checked").innerText(), "Second workspace")
+progress("Switching back to the original workspace")
+// Selecting the option changes the old DOM before the new workspace loads.
+await Promise.all([
+	page.waitForEvent("framenavigated", frame => frame === page.mainFrame()),
+	switcher.selectOption({ index: 0 }),
+])
 await page.locator("aside select option:checked").filter({ hasText: "My workspace" }).waitFor({ state: "attached" })
-await page.getByRole("button", { name: "Settings" }).click()
+await showSidebar()
+await settings.click()
+progress("Cancelling quit")
 const quit = page.getByRole("button", { name: "Quit D3" })
-page.once("dialog", dialog => dialog.dismiss())
-await quit.click()
+await Promise.all([page.waitForEvent("dialog").then(dialog => dialog.dismiss()), quit.click()])
 assert((await fetch(host)).ok)
-page.once("dialog", dialog => dialog.accept())
-await quit.click()
+progress("Confirming quit")
+await Promise.all([page.waitForEvent("dialog").then(dialog => dialog.accept()), quit.click()])
+progress("Waiting for the launcher and host to exit")
 assert.equal((await exited)[0], 0)
 await assert.rejects(fetch(host))
 clearTimeout(timeout)
+progress("Shutdown verified")

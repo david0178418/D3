@@ -55,8 +55,8 @@ export const SharingConnection = function ({ w, kind }: {
 	</div>
 }
 
-type Subject = { scope: "resource" | "view"; id: string; access: Invitation["access"] }
-const scopes = { workspace: "Entire workspace", resource: "All data and related views", view: "Just this view" }
+type Subject = { scope: "resource" | "view" | "template"; id: string; access: Invitation["access"] }
+const scopes = { workspace: "Entire workspace", resource: "All data and related views", view: "Just this view", template: "Just this template" }
 
 // Use the same input resolution as the host. A layout does not forward a
 // replica, an unsaved input, or permission to open a separate embedded view.
@@ -146,8 +146,9 @@ export const GuestInvitations = function ({ w, subject }: {
 	const changed = (scope === "workspace" || !!selected) && reviewed !== w.revision
 	const item = w.items.find((item) => item.id === target)
 	const current = item?.kind === "resource" || item?.kind === "application" ? item : undefined
-	const inputs = current && scope !== "workspace" ? inputsFor(w, current, scope) : undefined
-	const writable = scope === "workspace" || (scope === "view"
+	const template = scope === "template" && w.templates?.find((t) => t.id === target)
+	const inputs = current && scope !== "workspace" && scope !== "template" ? inputsFor(w, current, scope) : undefined
+	const writable = scope === "workspace" || scope === "template" || (scope === "view"
 		? current && inputs && editableView(w, current, inputs)
 		: inputs?.some((input) => input.writable))
 	const editing = !!writable && edit
@@ -177,30 +178,36 @@ export const GuestInvitations = function ({ w, subject }: {
 			<button onClick={() => { setReviewed(w.revision); setIssued(undefined) }}>Create another invitation</button>
 		</div> : <>
 			{!subject && <div className="row controls">
-				{(["view", "resource", "workspace"] as const).map((level) =>
+				{(["view", "resource", "template", "workspace"] as const).map((level) =>
 					<button key={level} className={scope === level ? "primary" : ""} onClick={() => chooseScope(level)}>
 						{scopes[level]}
 					</button>)}
 			</div>}
 			{scope === "workspace" ? <>
-				<p>Includes all current and future saved items and views. Editors can create and change content.</p>
-				<label><input type="checkbox" checked={conversations} onChange={(e) => setConversations(e.target.checked)} /> Also share conversation messages and attached images</label>
+				<p>Includes current and future apps, permitted views and saved templates. Editors can create and change content.</p>
+				<label><input type="checkbox" checked={conversations} onChange={(e) => setConversations(e.target.checked)} /> Also share conversations and attached images. Template drafts stay private.</label>
 			</> : <>
 				{subject ? <b>{selected ? subjectName : list ? "Unavailable" : "Loading…"}</b> :
 				<select value={target} onChange={(e) => { setReviewed(w.revision); setTarget(e.target.value); setEdit(false) }}>
-					<option value="">{scope === "view" ? "Choose a view…" : "Choose an item…"}</option>
+					<option value="">{scope === "view" ? "Choose a view…" : scope === "template" ? "Choose a template…" : "Choose an app…"}</option>
 					{options.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}
 				</select>}
-				<div>
+				{scope === "template" ? <div>
+					<p>Includes the template design, example data and future updates. Apps and private drafts stay separate.</p>
+					{editing && <p>Editors can change the template for future uses. Only the owner can delete it.</p>}
+					{template && <details><summary>Review template contents</summary>
+						<pre className="app-payload">{JSON.stringify(template, null, 2)}</pre>
+					</details>}
+				</div> : <div>
 					<p>{scope === "resource"
 						? "They get every record, including hidden entries and future changes. They can open any views they have all the data for."
 						: current?.kind === "resource"
 							? `They can see the whole ${itemNoun(current)}, including hidden entries and future changes.`
-							: "They get this layout, its code and the data it uses, including hidden entries and future changes."}</p>
+							: "They get this view, its code and the data it uses, including hidden entries and future changes."}</p>
 					{editing && <p>Editors can add, change or delete data wherever editing is allowed. Changes affect everyone.</p>}
 					{selected && current && inputs && <Review inputs={inputs} item={current} scope={scope} edit={editing} />}
-					{selected && !inputs && <small>Open this item from search or your Library to load its contents before sharing.</small>}
-				</div>
+					{selected && !inputs && <small>Open the app from Apps or search to load its contents before sharing.</small>}
+				</div>}
 			</>}
 			<div className="row share-fields">
 				<label>Recipient label<input placeholder="Private name" value={name} maxLength={200} onChange={(e) => setName(e.target.value)} /></label>
@@ -222,7 +229,7 @@ export const GuestInvitations = function ({ w, subject }: {
 				<p className="danger">The workspace changed. Check what this person will receive.</p>
 				<button onClick={() => { setReviewed(w.revision); setError("") }}>I’ve reviewed access</button>
 			</div>}
-			<button className="primary" disabled={busy || !!pause || !list || changed || !name.trim() || (scope !== "workspace" && (!selected || !inputs))}
+			<button className="primary" disabled={busy || !!pause || !list || changed || !name.trim() || (scope !== "workspace" && (!selected || (!inputs && !template)))}
 				onClick={() => change({ op: "issue", scope, access: editing ? "edit" : "view", target: target || undefined,
 					// Older desktops reject unknown request fields. Only send the
 					// revision when the desktop advertises support for it.

@@ -134,14 +134,21 @@ const isolated = async function () {
 	// instead forces it to "failed". Require that signal before asking
 	// for code or data, including behind an HTTPS proxy.
 	if (window.origin !== "null" || window === parent) return false
-	const probe = new RTCPeerConnection({ iceTransportPolicy: "relay" })
-	try {
-		probe.createDataChannel("check")
-		await probe.setLocalDescription()
-		return probe.iceConnectionState === "failed"
-	} finally {
-		probe.close()
+	// Chromium can reject the local offer with OperationError during a
+	// view switch. Retry setup with a fresh peer, never an isolation result.
+	for (let attempt = 0; attempt < 3; attempt++) {
+		const probe = new RTCPeerConnection({ iceTransportPolicy: "relay" })
+		try {
+			probe.createDataChannel("check")
+			await probe.setLocalDescription()
+			return probe.iceConnectionState === "failed"
+		} catch (error) {
+			if (!(error instanceof DOMException) || error.name !== "OperationError") throw error
+		} finally {
+			probe.close()
+		}
 	}
+	return false
 }
 
 const connect = function (safe: boolean) {

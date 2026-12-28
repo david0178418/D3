@@ -67,7 +67,6 @@ test("a second layout sees moved items, distinct identities and trip totals afte
 	}, 2)
 	maintain(state, 2)
 	const app = application(state, task.messages.at(-1)?.resource)
-	change(state, { op: "keep", id: app.id, version: 1 }, 3, true, "", "r")
 	const layout = createApplication(state, { title: "Trip totals", program, fields, records: [] }, 4, [], app.id)
 	for (const title of ["Market", "Corner shop"])
 		write(state, app, { op: "insert", name: "trips", values: { title } })
@@ -81,6 +80,7 @@ test("a second layout sees moved items, distinct identities and trip totals afte
 	if (!first || !second) throw Error("Missing items")
 	write(state, app, { op: "update", name: "self", id: first.id, version: first.version, values: { trip: shop.id } })
 
+	change(state, { op: "life", id: task.id, action: "delete", revision: "r" }, 5, true, "", "r")
 	const saved = reopen(state)
 	expect(saved.items.filter(isRoot).map((item) => item.id)).toEqual([log.id, app.id])
 	const totals = application(saved, layout.id)

@@ -64,6 +64,9 @@ export const mutate = function (
 		item.choiceVersion = a.version
 		if (origin?.kind === "task") {
 			const note = a.choice.note.trim()
+			if (guest) origin.unread = true
+			// Only this pending decision may finish its own completed request.
+			if (origin.fulfilledThrough === origin.messages.length) origin.fulfilledThrough++
 			origin.messages.push({
 				role: guest ? "guest" : "you",
 				text:

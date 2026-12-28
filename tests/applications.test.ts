@@ -48,7 +48,6 @@ const build = function (state: State, answer = output, references: Reference[] =
 	if (saved?.kind !== "application") throw Error("Missing application")
 	const data = state.items.find((i) => i.id === saved.data)
 	if (data?.kind !== "data") throw Error("Missing data")
-	if (saved.temporary) change(state, { op: "keep", id: saved.id, version: 1 }, 2, true, "", "r")
 	return { app: saved, data, task }
 }
 const pathOf = function (...apps: Application[]) {

@@ -1,5 +1,8 @@
+import { decideStep, type ApprovedApp } from "./request-steps"
 import { begin, record, resource, requireItem, current } from "./task-run"
 import { randomBytes } from "node:crypto"
+import { validateTemplateDraft } from "./templates"
+import { manageTemplate } from "./template-domain"
 import { copyAliases, independentData } from "./app-evolution"
 import { beginBuild, manageApp, type BuildJob } from "./app-domain"
 import { currentProgram, Denied, viewSource } from "./bindings"
@@ -9,18 +12,17 @@ import {
 	isDefault,
 	isRoot,
 	resolveView,
-	saveReferences,
-	saveResult,
 	setHome,
 } from "./resource-views"
-import type { History } from "./conversation"
+import { organizeConversation, type History } from "./conversation"
+import { organizeApp, usedApp } from "./app-preferences"
 import { endShare, grantResource } from "./resource-host"
 import { forgetViews, removeReplica } from "./replica"
 import { directFrame, currentGrant, guestFrames, reviewGrant } from "./grants"
 import { mutate } from "./view-edits"
 import { askSide, manageSide, type SideJob } from "./side-chat"
 import { digest } from "./storage"
-import { refresh, reopen, settle, type Policy } from "./lifecycle"
+import { reopen, refresh, section, settle, type Policy } from "./lifecycle"
 import {
 	covers,
 	latest,
@@ -61,7 +63,6 @@ export const maintain = function (state: State, now: number, policy?: Policy) {
 			removeReplica(state, item.id, "expired")
 	}
 	forgetViews(state)
-	saveReferences(state.items)
 	state.shares = state.shares.filter((s) => {
 		if (s.expires <= now) {
 			endShare(state, s, "expired")
@@ -70,7 +71,25 @@ export const maintain = function (state: State, now: number, policy?: Policy) {
 		return s.mode !== "application" || currentGrant(state.items, s)
 	})
 	state.devices = state.devices.filter((d) => d.state === "active" || d.expires > now)
-	const review = refresh(subjects(state, now), now, policy)
+	const all = subjects(state, now)
+	const items = new Map(state.items.map((item) => [item.id, item]))
+	if (state.appPreferences) {
+		for (const id of Object.keys(state.appPreferences))
+			if (!isRoot(items.get(id))) delete state.appPreferences[id]
+	}
+	for (const subject of all) {
+		const task = items.get(subject.id)
+		if (task?.kind !== "task" || !task.fulfilledThrough) continue
+		if (task.fulfilledThrough !== task.messages.length) {
+			delete task.fulfilledThrough
+			continue
+		}
+		if (task.status !== "finished" || subject.running || subject.pending ||
+			task.steps?.some((s) => s.status !== "done") || section(subject.life, now) !== "active") continue
+		subject.life = settle(subject, state.policy, now)
+		delete task.fulfilledThrough
+	}
+	const review = refresh(all, now, policy)
 	const removed = new Set<string>()
 	for (const item of state.items) {
 		const check = review[item.id]
@@ -90,8 +109,10 @@ export type Job =
 			model: string
 			prompt: string
 			history?: History
-			temporary?: boolean
 			requestIndex: number
+			apps?: ApprovedApp[]
+			createApp?: boolean
+			templateDraft?: Task["templateDraft"]
 			revisionTarget?: string
 			images?: [string, string]
 			source?: View
@@ -109,7 +130,7 @@ export const sharedView = function (state: State, share: Share): Guest {
 	const base = { mode, expires, version, stale: false }
 	if (mode === "resource") return { ...base, title: item.title, frames: [directFrame(state.items, share)] }
 	if (mode === "application") {
-		if (item.kind !== "application") throw new Denied("Application unavailable.")
+		if (item.kind !== "application") throw new Denied("App unavailable.")
 		return { ...base, title: item.title, frames: guestFrames(state.items, item, share) }
 	}
 	if (mode === "conversation") return { ...base, title: "Selected messages", snapshot }
@@ -156,11 +177,12 @@ const createShare = function (state: State, a: Extract<Action, { op: "share" }>,
 		grantResource(state, share)
 	} else if (mode === "application") {
 		if (item.kind !== "application" || version !== item.history.length || !a.recipient || !a.permissions)
-			throw new Denied("Review the current application, recipient and permissions.")
+			throw new Denied("Review the current app, recipient and permissions.")
 		share.recipient = a.recipient
 		share.permissions = a.permissions
 		share.views = reviewGrant(state.items, item, a.permissions).views
 	} else if (mode === "conversation") {
+		if (item.kind === "task" && item.templateDraft) throw new Denied("Template drafts stay private.")
 		if (item.kind !== "task" || !a.selected.length || item.messages.length !== version)
 			throw new Denied(conflict)
 		share.snapshot = item.messages
@@ -190,12 +212,37 @@ export const change = function (
 	base: string,
 	revision: string,
 ): Result & { job?: Job } {
-	if ("revision" in a && a.revision !== revision) throw new Denied(conflict)
-	if ("id" in a && ["share", "life", "copy"].includes(a.op)) {
-		const target = requireItem(state, a.id)
-		if (isRoot(target) && target.temporary) throw new Denied("Save this item first.")
-	}
+	if ("revision" in a && a.revision !== undefined && a.revision !== revision) throw new Denied(conflict)
 	switch (a.op) {
+		case "undoTemplate": {
+			const task = requireItem(state, a.task)
+			if (task.kind !== "task" || !task.previousDraft || task.status === "working" ||
+				!task.templateDraft || task.templateDraft.published || task.previousDraft.trial !== task.templateDraft.trial)
+				throw new Denied("This revision can no longer be discarded.")
+			validateTemplateDraft(state, task.previousDraft)
+			task.templateDraft = { ...task.previousDraft, version: task.templateDraft.version + 1 }
+			delete task.previousDraft
+			task.life = reopen(task.life)
+			task.messages.push({ role: "assistant", text: "Restored the previous private draft." })
+			task.updated = now
+			break
+		}
+		case "useTemplate":
+		case "saveTemplate":
+		case "updateTemplateDraft":
+		case "removeTemplate":
+			return manageTemplate(state, a, now)
+		case "favorite":
+		case "visit":
+		case "identify":
+			organizeApp(state, a, now)
+			break
+		case "read": {
+			const task = requireItem(state, a.id)
+			if (task.kind !== "task") throw new Denied("Choose a conversation.")
+			if (task.updated === a.updated) delete task.unread
+			break
+		}
 		case "askSide":
 		case "stopSide":
 		case "deleteSide": {
@@ -205,6 +252,9 @@ export const change = function (
 			manageSide(task, a)
 			break
 		}
+		case "decideStep":
+			decideStep(state, a.task, a.step, a.apply, now)
+			break
 		case "build":
 			return beginBuild(state, a, now)
 		case "preferView":
@@ -214,12 +264,12 @@ export const change = function (
 			return { open: manageApp(state, a, now) }
 		case "replaceDefault": {
 			const root = requireItem(state, a.id)
-			if (!isRoot(root) || root.temporary || (root.kind === "application" && root.received))
-				throw new Denied("Only the owner can replace the original layout of a saved item.")
+			if (!isRoot(root) || (root.kind === "application" && root.received))
+				throw new Denied("Only the owner can replace an app’s original view.")
 			const current = defaultView(state.items, root)
 			const next = resolveView(state.items, { resourceId: root.id, viewId: a.replacement })
 			if (next?.kind !== "application" || next.personalFor !== root.id || next.id === current.id)
-				throw new Denied("Choose a different layout for this item first.")
+				throw new Denied("Choose a different view for this app first.")
 			if (state.items.some((item) => item.kind === "task" && item.buildingWith?.includes(current.id)))
 				throw new Denied("Finish the active request first.")
 			// Individual view invitations end with their interface. A Phase 3
@@ -239,8 +289,6 @@ export const change = function (
 					root.bindings = []
 					root.disconnected = []
 				}
-				for (const item of state.items)
-					if (item.kind === "task" && item.proposal?.app === current.id) delete item.proposal
 			} else removeItems(state, new Set([current.id]))
 			root.defaultView = next.id
 			if (root.preferredView === next.id) delete root.preferredView
@@ -249,9 +297,6 @@ export const change = function (
 		}
 		case "setHome":
 			setHome(state, a.id, a.view)
-			break
-		case "keep":
-			saveResult(state.items, a.id, a.version)
 			break
 		case "run":
 			return begin(state, a, now)
@@ -271,12 +316,14 @@ export const change = function (
 		case "choose":
 		case "edit":
 			mutate(state, current(requireItem(state, a.id), a.version), a, now)
+			usedApp(state, a.id, now)
 			break
 		case "undo": {
 			const r = current(requireItem(state, a.id), a.version)
 			const previous = r.history.at(-2)
 			if (!previous) throw new Denied("No earlier version.")
 			mutate(state, r, { op: "edit", view: previous, version: a.version }, now)
+			usedApp(state, a.id, now)
 			break
 		}
 		case "copy": {
@@ -317,15 +364,13 @@ export const change = function (
 			switch (a.action) {
 				case "pin":
 					if (item.kind !== "task")
-						throw new Denied("Open a dashboard and choose Add to dashboard.")
+						throw new Denied("Use the star to favorite an app.")
 					item.life.pinned = !item.life.pinned
 					break
 				case "settle":
-					if (subject.running) throw new Denied("Stop the running action first.")
-					item.life = settle(subject, state.policy, now)
-					break
+				case "archive":
 				case "reopen":
-					item.life = reopen(item.life)
+					organizeConversation(item, subject, a.action, state.policy, now)
 					break
 				case "snooze":
 					if (!a.until || a.until <= now || item.life.settledAt !== undefined)
@@ -343,7 +388,7 @@ export const change = function (
 							s.requires.some((id) => removed.has(id)),
 					)
 					if (a.revision !== revision || subject.running || blocked)
-						throw new Denied("Stop work and remove dependent conversations or layouts first.")
+						throw new Denied("Stop work and remove dependent conversations or views first.")
 					removeItems(state, removed)
 					if (item.kind === "application" && item.personalFor) return { open: item.personalFor }
 					break

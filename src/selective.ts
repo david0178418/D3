@@ -1,5 +1,7 @@
+import { appDesigns } from "./designs"
 import { createHash } from "node:crypto"
 import { z } from "zod"
+import { conversationApps } from "./conversation"
 import { resolveEmbedded, storedViews } from "./resource-views"
 import { closure, homeIds, type Index } from "./selective-cache"
 import { latest, resolveResource, subjects, type Item, type Workspace } from "./shared"
@@ -11,6 +13,7 @@ const selection = z.object({
 })
 
 const catalog = function (items: Item[]): Index {
+	const designs = appDesigns(items)
 	const byId = new Map(items.map((item) => [item.id, item]))
 	const attached = new Set<string>()
 	for (const item of items)
@@ -26,16 +29,18 @@ const catalog = function (items: Item[]): Index {
 		if (item.kind === "live") add(item.source)
 		if (item.kind === "task") {
 			add(item.source)
+			for (const step of item.steps ?? []) add(step.target)
+			for (const app of item.apps ?? []) add(app)
 			add(item.proposal?.app)
 			for (const ref of item.proposal?.additions ?? []) if (ref.access !== "model") add(ref.id)
 			for (const message of item.messages) {
+				for (const context of message.contexts ?? []) add(context)
 				add(message.resource)
 				add(message.recover)
 				add(message.appSuggestion?.revise)
 			}
 		}
 		if (item.kind === "resource" || item.kind === "application") {
-			if (item.temporary) add(item.task)
 			add(item.defaultView)
 		}
 		if (item.kind === "application") {
@@ -49,13 +54,17 @@ const catalog = function (items: Item[]): Index {
 				for (const ref of storedViews(source)) add(resolveEmbedded(items, item, ref)?.id)
 		}
 		const content = resolveResource(items, item)
+		const design = designs.get(id)
 		const hidden =
 			(kind === "data" && attached.has(id)) ||
-			(item.kind === "application" && !!item.personalFor) ||
-			("temporary" in item && !!item.temporary)
+			(item.kind === "application" && !!item.personalFor)
 		return {
 			id,
 			title,
+			icon: item.icon,
+			design: design && { version: design.version, shape: design.shape },
+			apps: item.kind === "task" ? conversationApps(items, item) : undefined,
+			unread: item.kind === "task" ? item.unread : undefined,
 			kind,
 			contentKind: content && latest(content).kind,
 			life,

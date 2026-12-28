@@ -2,7 +2,7 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { z } from "zod"
-import { browserHost, launchChromium } from "./browser-host"
+import { browserHost, launchChromium, phoneMenu, phoneDestination } from "./browser-host"
 import { records } from "../src/bindings"
 import { workspaceSchema } from "../src/shared"
 
@@ -79,16 +79,9 @@ try {
 	const context = await browser.newContext({ viewport: { width: 390, height: 820 } })
 	context.setDefaultTimeout(12_000)
 	const page = await context.newPage()
-	const nav = async function (name: string) {
-		await page.locator("header button").first().click()
-		const destination = page.locator("aside").getByText(name, { exact: true })
-		if (name === "Resources" && !await destination.isVisible())
-			await page.locator("aside").getByText("Library", { exact: true }).click()
-		await destination.click()
-	}
 	const open = async function (title: string) {
-		await nav("Resources")
-		await page.locator(".library-entry").getByText(title, { exact: true }).click()
+		await phoneDestination(page, "Apps")
+		await page.locator(".app-index .library-entry").getByText(title, { exact: true }).click()
 		await page.getByRole("heading", { name: title, exact: true, level: 1 }).waitFor()
 	}
 	const local = async function () {
@@ -137,15 +130,17 @@ try {
 	})
 
 	await open("Groceries")
+	await phoneMenu(page)
 	await page.getByText("Pin for offline use", { exact: true }).click()
 	await page.getByText("Remove offline pin", { exact: true }).waitFor()
 	for (const title of ["Document 0", "Document 1"]) {
 		await open(title)
+		await phoneMenu(page)
 		await page.getByText("Set as Home", { exact: true }).click()
 		await page.getByText("Home is always saved here.").waitFor()
 	}
 	const clear = async function () {
-		await nav("Settings")
+		await phoneDestination(page, "Settings")
 		const button = page.getByRole("button", { name: "Clear recently opened items" })
 		await button.click()
 		await page
@@ -181,6 +176,7 @@ try {
 	await frame.getByText("Milk", { exact: true }).waitFor()
 	await frame.getByText("Add", { exact: true }).click()
 	await page.getByText(/1 pending on this device/).waitFor()
+	await phoneMenu(page)
 	await page.getByText("Remove offline pin", { exact: true }).click()
 	await page.getByText("Pin for offline use", { exact: true }).waitFor()
 	await clear()

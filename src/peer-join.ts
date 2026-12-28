@@ -1,6 +1,9 @@
 import { type Item, type State } from "./shared"
 import { project, applyData } from "./peer-state"
 import { remapImplicitDefinitions } from "./recovery"
+import { starterTemplates } from "./template-starters"
+
+const isStarter = (id: string) => starterTemplates.some((starter) => starter.id === id)
 
 // Independent workspaces can have colliding item IDs (e.g. after detaching).
 // Allocate all replacement IDs before rewriting links, including references to
@@ -25,8 +28,20 @@ const remapItem = function (item: Item, id: (key: string) => string, grant: (key
 	item.id = id(item.id)
 	switch (item.kind) {
 		case "task":
+			for (const draft of [item.templateDraft, item.previousDraft]) {
+				if (!draft) continue
+				if (draft.origin) draft.origin.task = id(draft.origin.task)
+				if (draft.original) draft.original.id = id(draft.original.id)
+				if (draft.source && !isStarter(draft.source.id)) draft.source.id = id(draft.source.id)
+				if (draft.published) draft.published = id(draft.published)
+				draft.trial = id(draft.trial)
+			}
 			if (item.source) item.source = id(item.source)
+			item.apps = item.apps?.map(id)
+			if (item.buildingWith) item.buildingWith = item.buildingWith.map(id)
+			for (const step of item.steps ?? []) if (step.target) step.target = id(step.target)
 			for (const message of item.messages) {
+				if (message.contexts) message.contexts = message.contexts.map(id)
 				if (message.resource) message.resource = id(message.resource)
 				if (message.recover) message.recover = id(message.recover)
 				if (message.appSuggestion?.revise) message.appSuggestion.revise = id(message.appSuggestion.revise)
@@ -71,10 +86,37 @@ const grantIds = function (state: State) {
 	return [...state.shares, ...state.invitations ?? [], ...state.endedShares ?? []].map((grant) => grant.id)
 }
 
+// Detached workspaces may have lost different apps. An unavailable result
+// on either side must not start referring to a same-ID app from the other.
+const identities = function (state: State) {
+	const ids = [...state.items, ...state.templates ?? []].map((item) => item.id)
+	for (const item of state.items) {
+		if (item.kind !== "task") continue
+		for (const draft of [item.templateDraft, item.previousDraft]) {
+			if (!draft) continue
+			ids.push(draft.trial)
+			if (draft.origin) ids.push(draft.origin.task)
+			if (draft.original) ids.push(draft.original.id)
+			if (draft.source && !isStarter(draft.source.id)) ids.push(draft.source.id)
+			if (draft.published) ids.push(draft.published)
+		}
+		if (item.source) ids.push(item.source)
+		if (item.apps) ids.push(...item.apps)
+		for (const step of item.steps ?? []) if (step.target) ids.push(step.target)
+		for (const message of item.messages) {
+			if (message.contexts) ids.push(...message.contexts)
+			if (message.resource) ids.push(message.resource)
+			if (message.recover) ids.push(message.recover)
+			if (message.appSuggestion?.revise) ids.push(message.appSuggestion.revise)
+		}
+	}
+	return ids
+}
+
 export const combineWorkspaces = function (target: State, source: State) {
 	const imported: State = { items: [], policy: source.policy, shares: [], devices: [], presets: [], detailed: false }
 	applyData(imported, project(source))
-	const id = replacements(target.items.map((i) => i.id), imported.items.map((i) => i.id))
+	const id = replacements(identities(target), identities(imported))
 	const grant = replacements(grantIds(target), grantIds(imported))
 	remapImplicitDefinitions(imported.items, id)
 	for (const item of imported.items) remapItem(item, id, grant)
@@ -94,6 +136,14 @@ export const combineWorkspaces = function (target: State, source: State) {
 	for (const [key, value] of Object.entries(imported.legacyViewIds ?? {}))
 		target.legacyViewIds[key] ??= id(value)
 	target.items.push(...imported.items)
+	for (const template of imported.templates ?? []) {
+		target.templates ??= []
+		target.templates.push({ ...template, id: id(template.id) })
+	}
+	for (const [app, preferences] of Object.entries(imported.appPreferences ?? {})) {
+		target.appPreferences ??= {}
+		target.appPreferences[id(app)] = preferences
+	}
 	target.shares.push(...imported.shares)
 	target.invitations = [...target.invitations ?? [], ...imported.invitations ?? []]
 	target.endedShares = [...target.endedShares ?? [], ...imported.endedShares ?? []]

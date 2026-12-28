@@ -18,7 +18,9 @@ import {
 	referenceSchema,
 	rowSchema,
 } from "./applications"
+import { designShape, requestContext, requestStep } from "./request-schema"
 import type { Life, Policy } from "./lifecycle"
+import { savedTemplateSchema, templateDraftSchema } from "./templates"
 
 export const imageSchema = z
 	.string()
@@ -52,15 +54,17 @@ const lifeSchema = z.object({
 	deleteDays: z.number().optional(),
 }) satisfies z.ZodType<Life>
 export const policySchema = z.object({
-	archiveDays: z.int().min(0).max(36500),
+	archiveDays: z.int().min(0).max(36500).optional(),
 	deleteDays: z.int().min(1).max(36500).optional(),
 }) satisfies z.ZodType<Policy>
-const common = { id, title: z.string(), life: lifeSchema, updated: z.number() }
+const icon = z.string().trim().min(1).max(32)
+const common = { id, title: z.string(), icon: icon.optional(), life: lifeSchema, updated: z.number() }
 const version = z.int().positive()
 const prompt = z.string().trim().min(1).max(8000)
 const message = z.object({
 	role: z.enum(["you", "assistant", "guest"]),
 	text: z.string(),
+	contexts: z.array(id).max(6).optional(),
 	images: imagesSchema.optional(),
 	resource: id.optional(),
 	build: z.literal(true).optional(),
@@ -84,8 +88,14 @@ export const runningTurn = function (chat: SideChat) {
 }
 const references = z.array(referenceSchema).max(12)
 const taskSchema = z.object({
+	previousDraft: templateDraftSchema.optional(),
+	templateDraft: templateDraftSchema.optional(),
 	...common,
 	kind: z.literal("task"),
+	steps: z.array(requestStep).optional(),
+	apps: z.array(id).optional(),
+	unread: z.boolean().optional(),
+	fulfilledThrough: z.int().positive().optional(),
 	messages: z.array(message),
 	sideChats: z.array(sideChat).optional(),
 	model: label.optional(),
@@ -103,6 +113,7 @@ const taskSchema = z.object({
 			app: id,
 			version,
 			bindingCount: z.int().nonnegative(),
+			step: id.optional(),
 			additions: references.optional(),
 			program: programSchema,
 			fields: appFieldsSchema,
@@ -120,12 +131,14 @@ const receipt = z.object({
 	digest: z.string(),
 	row: z.object({ id, version, changed: z.boolean() }).optional(),
 })
-const resourceSchema = z.object({
+// Never silently drop an older conversation-only flag and thereby publish
+// private work through a whole-workspace invitation on startup or restore.
+const appFormat = { error: "Incompatible app format. Keep this workspace or backup for the earlier D3 version and start with a fresh D3_HOME." }
+const resourceSchema = z.strictObject({
 	...common,
 	kind: z.literal("resource"),
 	defaultView: id.optional(),
 	preferredView: id.optional(),
-	temporary: z.boolean().optional(),
 	history: z.array(viewSchema).min(1),
 	task: id.optional(),
 	fixed: z.boolean(),
@@ -134,13 +147,12 @@ const resourceSchema = z.object({
 	decisionShare: id.optional(),
 	rowHistory: z.array(z.array(z.object({ id, version }))).optional(),
 	receipts: z.array(receipt).optional(),
-})
+}, appFormat)
 const aliasSchema = z.object({ ...common, kind: z.literal("live"), source: id })
 export const applicationSchema = z
-	.object({
+	.strictObject({
 		...common,
 		kind: z.literal("application"),
-		temporary: z.boolean().optional(),
 		defaultView: id.optional(),
 		preferredView: id.optional(),
 		personalFor: id.optional(),
@@ -154,7 +166,7 @@ export const applicationSchema = z
 		data: id.optional(),
 		bindings: references,
 		disconnected: z.array(z.string()),
-	})
+	}, appFormat)
 	.refine((app) =>
 		app.defaultView
 			? !app.received && !app.personalFor && app.history.length === 0 && !app.bindings.length
@@ -269,7 +281,7 @@ const deviceSchema = z.object({
 const preset = z.int().min(1).max(525600)
 export const invitationSchema = z.object({
 	id,
-	scope: z.enum(["workspace", "resource", "view"]),
+	scope: z.enum(["workspace", "resource", "view", "template"]),
 	target: id.optional(),
 	name: label,
 	access: z.enum(["view", "edit"]),
@@ -282,7 +294,14 @@ export const invitationSchema = z.object({
 	revoked: z.literal(true).optional(),
 })
 export type Invitation = z.infer<typeof invitationSchema>
+export const appPreferenceSchema = z.object({
+	favorite: z.boolean().optional(),
+	starredAt: z.number().optional(),
+	recent: z.number().optional(),
+})
 export const stateSchema = z.object({
+	templates: z.array(savedTemplateSchema).optional(),
+	appPreferences: z.record(id, appPreferenceSchema).optional(),
 	invitations: z.array(invitationSchema).optional(),
 	home: viewRefSchema.optional(),
 	connections: z.array(connection).optional(),
@@ -305,7 +324,6 @@ const request = z.discriminatedUnion("via", [
 	z.object({
 		via: z.literal("ollama"),
 		historyThrough,
-		temporary: z.boolean().optional(),
 		model: label.refine((model) => !isCloud(model)),
 		permission: z.enum(["once", "remember", "granted"]),
 	}),
@@ -313,7 +331,6 @@ const request = z.discriminatedUnion("via", [
 		via: z.literal("cloud"),
 		providerSession: z.uuid(),
 		historyThrough,
-		temporary: z.boolean().optional(),
 		model: z.enum(clouds),
 		permission: z.literal("once"),
 	}),
@@ -321,6 +338,15 @@ const request = z.discriminatedUnion("via", [
 const expected = z.object({ id, version })
 const existingChat = z.strictObject({ chat: id, version })
 export const actionSchema = z.discriminatedUnion("op", [
+	z.strictObject({ op: z.literal("undoTemplate"), task: id, revision: z.string() }),
+	z.strictObject({ op: z.literal("useTemplate"), draft: templateDraftSchema, task: id.optional(), revision: z.string() }),
+	z.strictObject({ op: z.literal("saveTemplate"), draft: templateDraftSchema, task: id.optional(), revision: z.string() }),
+	z.strictObject({ op: z.literal("updateTemplateDraft"), draft: templateDraftSchema, task: id, edit: id }),
+	z.strictObject({ op: z.literal("removeTemplate"), id, version, stamp: savedTemplateSchema.shape.stamp, revision: z.string() }),
+	z.strictObject({ op: z.literal("favorite"), id, favorite: z.boolean() }),
+	z.strictObject({ op: z.literal("visit"), id }),
+	z.strictObject({ op: z.literal("identify"), id, title: label, icon: icon.optional() }),
+	z.strictObject({ op: z.literal("read"), id, updated: z.number() }),
 	z.strictObject({ op: z.literal("setHome"), id, view: id }),
 	z.strictObject({ op: z.literal("replaceDefault"), id, replacement: id, revision: z.string() }),
 	z.strictObject({ op: z.literal("preferView"), id, view: id.optional() }),
@@ -352,6 +378,9 @@ export const actionSchema = z.discriminatedUnion("op", [
 	existingChat.extend({ op: z.literal("deleteSide"), task: id }),
 	z.strictObject({
 		op: z.literal("build"),
+		destination: z.enum(["create", "view", "revise", "import"]).optional(),
+		step: id.optional(),
+		designs: z.array(id).max(4).optional(),
 		selectSkills: z.boolean().optional(),
 		personalFor: id.optional(),
 		historyThrough,
@@ -374,6 +403,10 @@ export const actionSchema = z.discriminatedUnion("op", [
 	expected.extend({ op: z.literal("unbind"), name: z.string(), target: id }),
 	z.object({
 		op: z.literal("run"),
+		contexts: z.array(requestContext).max(6).optional(),
+		templateDraft: templateDraftSchema.optional(),
+		createApp: z.boolean().optional(),
+		revision: z.string().optional(),
 		task: id.optional(),
 		source: id.optional(),
 		version: version.optional(),
@@ -381,12 +414,13 @@ export const actionSchema = z.discriminatedUnion("op", [
 		images: imagesSchema.optional(),
 		request,
 	}),
+	z.strictObject({ op: z.literal("decideStep"), task: id, step: id, apply: z.boolean(), revision: z.string() }),
 	z.object({ op: z.literal("stop"), id }),
 	z.object({ op: z.literal("forget"), id }),
 	z.object({
 		op: z.literal("life"),
 		id,
-		action: z.enum(["pin", "settle", "reopen", "snooze", "delete"]),
+		action: z.enum(["pin", "settle", "archive", "reopen", "snooze", "delete"]),
 		until: z.number().optional(),
 		revision: z.string().optional(),
 	}),
@@ -398,7 +432,6 @@ export const actionSchema = z.discriminatedUnion("op", [
 	z.object({ op: z.literal("policy"), policy: policySchema, existing: z.boolean(), revision: z.string() }),
 	expected.extend({ op: z.literal("edit"), view: viewSchema }),
 	expected.extend({ op: z.literal("undo") }),
-	expected.extend({ op: z.literal("keep") }),
 	expected.extend({ op: z.literal("choose"), choice: choiceSchema }),
 	expected.extend({ op: z.literal("copy"), live: z.boolean(), title: label }),
 	expected.extend({
@@ -449,11 +482,15 @@ export const workspaceSchema = stateSchema
 		companionOrigin: z.string().optional(),
 		sharedIds: z.array(id).optional(),
 		workspaceGuests: z.boolean().optional(),
+		audience: z.array(invitationSchema.pick({ name: true, access: true, conversations: true })).optional(),
 		workspaceId: id.optional(),
 		workspaces: z.array(z.object({ id, name: label })).optional(),
 		desktopId: id.optional(),
 		index: z.array(z.object({
+			design: z.strictObject({ version, shape: designShape }).optional(),
 			...common, kind: z.enum(["resource", "data", "live", "application", "task"]),
+			apps: z.array(id).optional(),
+			unread: z.boolean().optional(),
 			contentKind: z.enum(["compare", "list", "chart", "document"]).optional(),
 			retention: z.object({
 				pending: z.boolean(), shared: z.boolean(), running: z.boolean(), requires: z.array(id),
@@ -499,10 +536,13 @@ export const resolveResource = function (items: Item[], item?: Item) {
 	const target = item?.kind === "live" ? items.find((other) => other.id === item.source) : item
 	return target?.kind === "resource" ? target : undefined
 }
+export const awaitingReview = function (task: Task) {
+	return !!task.proposal || !!task.steps?.some((s) => s.status === "pending" || s.status === "review")
+}
 export const pending = function (items: Item[], item: Item): boolean {
 	if (item.kind === "task")
 		return (
-			!!item.proposal || items.some((i) => i.kind === "resource" && i.task === item.id && pending(items, i))
+			awaitingReview(item) || items.some((i) => i.kind === "resource" && i.task === item.id && pending(items, i))
 		)
 	const resource = resolveResource(items, item)
 	return !!resource && !resource.fixed && latest(resource).kind === "compare" && !resource.choice
@@ -532,12 +572,12 @@ export const subjects = function (state: Pick<Workspace, "items" | "shares" | "s
 		shared: state.shares.some((s) => covers(state.items, s, item.id) && s.expires > now) ||
 			!!state.sharedIds?.includes(item.id) ||
 			!!state.invitations?.some((grant) => !grant.revoked && (!grant.expires || grant.expires > now) &&
-				(grant.target === item.id || (grant.scope === "workspace" && (item.kind !== "task" || grant.conversations)))),
+				(grant.target === item.id || (grant.scope === "workspace" && (item.kind !== "task" || (!item.templateDraft && grant.conversations))))),
 		requires:
 			item.kind === "live"
 				? [item.source]
 				: item.kind === "task"
-					? [...(item.status === "working" && item.source ? [item.source] : []), ...(item.buildingWith ?? [])]
+					? item.buildingWith ?? []
 					: item.kind === "application"
 						? [
 								...(item.data ? [item.data] : []),

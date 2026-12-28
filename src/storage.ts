@@ -28,7 +28,7 @@ const empty: State = {
 	items: [],
 	devices: [],
 	shares: [],
-	policy: { archiveDays: 0 },
+	policy: {},
 	presets: [],
 	detailed: false,
 }

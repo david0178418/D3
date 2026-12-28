@@ -4,7 +4,7 @@ import { z } from "zod"
 import type { DataResource, State } from "../src/shared"
 import { storage } from "../src/storage"
 import { records } from "../src/bindings"
-import { browserHost, launchChromium } from "./browser-host"
+import { browserHost, launchChromium, phoneMenu } from "./browser-host"
 
 const id = crypto.randomUUID()
 const data = crypto.randomUUID()
@@ -104,6 +104,7 @@ try {
 	// The desktop may still hold data hidden by later queued edits. Neither
 	// sharing path should issue a grant against the unconfirmed preview.
 	await page.getByText("Keep latest for label").waitFor()
+	await phoneMenu(page)
 	await page.getByRole("button", { name: "Share", exact: true }).click()
 	const modal = page.locator(".modal")
 	await modal.getByText("Let someone view my app").click()
@@ -116,6 +117,7 @@ try {
 	await modal.getByText(/Finish syncing edits before sharing/).waitFor()
 	assert.equal(await modal.getByRole("button", { name: "Create link and code" }).count(), 0)
 	await modal.locator("button").first().click()
+	await page.getByTitle("Close D3").click()
 	await page.getByText("Keep latest for label").click()
 	await page.getByText("Retry connection").waitFor({ state: "hidden" })
 	const merged = (await desktop.workspace()).items.find((i) => i.id === data)

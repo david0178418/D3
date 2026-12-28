@@ -152,7 +152,7 @@ const render = function () {
 				card.detach = d3.embed(view, { resourceId, viewId })
 			} catch {
 				card.detach = undefined
-				view.textContent = "Resource unavailable"
+				view.textContent = "App unavailable"
 			}
 		}
 		card.row = row

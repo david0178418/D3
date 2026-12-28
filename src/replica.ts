@@ -3,7 +3,7 @@ import type { AppRow } from "./applications"
 import { layoutStamp } from "./layout-data"
 import { pin } from "./app-evolution"
 import type { Connection, Delivery, ExchangeResult, Replica, Snapshot } from "./resource-protocol"
-import type { Action, DataResource, State } from "./shared"
+import type { Action, DataResource, State, Workspace } from "./shared"
 
 const snapshotDefinition = function (view: Snapshot, from: number) {
 	return view.definition && {
@@ -350,10 +350,17 @@ export const removeReplica = function (
 
 // Used for explicit deletion, retention and confirmed access loss. Leave
 // conversations and independent outputs intact, including unrelated bindings.
-export const forgetViews = function (state: State, removed = new Set<string>()) {
-	const roots = new Set(
-		state.items.filter((i) => i.kind === "resource" || i.kind === "application").map((i) => i.id),
-	)
+export const forgetViews = function (state: State & Pick<Workspace, "index">, removed = new Set<string>()) {
+	const roots = new Set<string>()
+	const retired = new Set<string>()
+	for (const item of state.items) {
+		if (item.kind !== "application" && item.kind !== "resource") continue
+		roots.add(item.id)
+		if (item.defaultView) retired.add(item.id)
+	}
+	// An on-demand app can be absent from the browser's working copy.
+	for (const row of state.index ?? [])
+		if ((row.kind === "resource" || row.kind === "application") && !removed.has(row.id)) roots.add(row.id)
 	for (const item of state.items) {
 		if (item.kind === "application" && item.personalFor && !roots.has(item.personalFor)) {
 			removed.add(item.personalFor)
@@ -366,21 +373,39 @@ export const forgetViews = function (state: State, removed = new Set<string>()) 
 			removed.add(c.data)
 			return false
 		})
-	if (!removed.size) return
-	state.items = state.items.filter((item) => !removed.has(item.id))
+	if (removed.size) state.items = state.items.filter((item) => !removed.has(item.id))
+	const missing = function (id: string) { return removed.has(id) || !roots.has(id) }
 	for (const item of state.items) {
 		if (item.kind === "application" || item.kind === "resource") {
 			if (item.preferredView && removed.has(item.preferredView)) delete item.preferredView
 			if (item.task && removed.has(item.task)) delete item.task
 		}
 		if (item.kind !== "task") continue
-		if (item.source && removed.has(item.source)) delete item.source
-		for (const message of item.messages)
-			if (message.resource && removed.has(message.resource)) delete message.resource
-		if (item.proposal && removed.has(item.proposal.app)) delete item.proposal
+		// Preserve the exact historical IDs. A missing result must still be
+		// shown as unavailable and must never redirect a reply to an older app.
+		// A peer can also lose the target independently of its pending review.
+		const unavailable = "This app or view is no longer available. No change was applied."
+		if (item.proposal && (missing(item.proposal.app) || retired.has(item.proposal.app))) {
+			delete item.proposal
+			delete item.fulfilledThrough
+			item.activity.push(unavailable)
+		}
+		for (const step of item.steps ?? []) {
+			if (step.status !== "pending" && step.status !== "review") continue
+			const lostReview = step.status === "review" && step.id !== item.proposal?.step
+			const needsOriginal = step.kind === "revise" || step.kind === "import"
+			const lostTarget = step.target && (missing(step.target) || (needsOriginal && retired.has(step.target)))
+			if (!lostReview && !lostTarget) continue
+			step.status = "failed"
+			step.error = unavailable
+			delete step.edits
+			delete item.fulfilledThrough
+		}
 		if (item.buildingWith?.some((id) => removed.has(id))) {
 			item.status = "interrupted"
-			item.activity.push("The shared item is no longer available.")
+			item.activity.push(unavailable)
+			delete item.buildingWith
+			delete item.fulfilledThrough
 		}
 	}
 }

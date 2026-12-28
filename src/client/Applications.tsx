@@ -2,14 +2,16 @@ import { stage, stageLayout } from "../app-evolution"
 import { historyView, recoverSnapshot } from "../app-history"
 import { definitionAt } from "../layout-data"
 import { useMemo, useState } from "react"
-import { ArrowUpRight, Database, History, Unplug, Copy, Trash2, PanelsTopLeft } from "lucide-react"
+import { ArrowUpRight, History, Unplug, Copy, Trash2, PanelsTopLeft } from "lucide-react"
 import type { Program, Reference } from "../applications"
 import { Runtime } from "./Runtime"
 import { isLocal } from "./offline"
-import { isDefault, isRoot, viewRevision } from "../resource-views"
+import { isDefault, storedViews, viewRevision } from "../resource-views"
 import { currentProgram, records } from "../bindings"
 import type { Application, DataResource, Item, Resource, Task } from "../shared"
 import type { Panel } from "./api"
+import { catalog, viewName } from "./item-labels"
+import { Audience } from "./AppIcons"
 import { Compose, Modal } from "./Compose"
 import { useSharingPause } from "./connection"
 
@@ -64,7 +66,7 @@ export const Code = function ({ program }: { program: Program }) {
 const findTitle = function (items: Item[], id: string) {
 	return items.find((item) => item.id === id)?.title ?? "Unavailable"
 }
-const levels = { read: "Read only", edit: "Read and edit", view: "Embedded layout", model: "Model only" }
+const levels = { read: "Read only", edit: "Read and edit", view: "Embedded view", model: "Model only" }
 
 type ViewChoice = Panel & {
 	reload: () => Promise<void>
@@ -80,27 +82,24 @@ export const ViewPicker = function ({ root, w, send, busy, selected, select, rel
 	const [replacement, setReplacement] = useState("")
 	const views = w.items.filter((i) => i.kind === "application" && i.personalFor === root.id)
 	const original = !selected || selected.id === root.defaultView
+	const id = selected?.id ?? root.id
+	const placements = deleting ? catalog(w, Date.now()).filter(item => {
+		if (item.kind !== "application" || item.id === root.id || item.personalFor === root.id) return false
+		if ("dependencies" in item) return item.dependencies.includes(id)
+		if (item.bindings.some(binding => binding.id === id && binding.access === "view")) return true
+		const data = w.items.find(entry => entry.id === item.data)
+		return data?.kind === "data" && storedViews(data).some(ref => ref.resourceId === root.id && ref.viewId === id)
+	}) : []
 	const otherViews = views.filter((view) => view.id !== selected?.id)
 	const canDelete = original
-		? !root.temporary && !(root.kind === "application" && root.received) && !!otherViews.length
+		? !(root.kind === "application" && root.received) && !!otherViews.length
 		: true
 	return (
 		<>
 			<div className="row controls">
 				{views.length > 0 && (
 					<>
-						<label className="row controls">
-							Layout
-							<select value={selected?.id ?? ""} onChange={(e) => select(e.target.value)}>
-								{!root.defaultView && <option value="">Default layout</option>}
-								{views.map((view) => (
-									<option key={view.id} value={view.id}>
-										{view.title}
-										{root.defaultView === view.id && " · Default"}
-									</option>
-								))}
-							</select>
-						</label>
+						<span>{viewName(selected ?? root)}</span>
 						{(root.preferredView ?? root.defaultView) === selected?.id ? (
 							<small>Opens first</small>
 						) : (
@@ -108,7 +107,7 @@ export const ViewPicker = function ({ root, w, send, busy, selected, select, rel
 								disabled={busy}
 								onClick={() => send({ op: "preferView", id: root.id, view: selected?.id })}
 							>
-								Open this layout first
+								Open this view first
 							</button>
 						)}
 					</>
@@ -120,23 +119,26 @@ export const ViewPicker = function ({ root, w, send, busy, selected, select, rel
 							setDeleting(w.revision)
 						}}
 					>
-						<Trash2 /> Delete layout
+						<Trash2 /> Delete view
 					</button>
 				)}
 				<button onClick={() => setCreating(!creating)}>
-					<PanelsTopLeft /> {creating ? "Cancel new layout" : "Create another layout"}
+					<PanelsTopLeft /> {creating ? "Cancel new view" : "Create another view"}
 				</button>
 			</div>
 			{deleting && canDelete && (
-				<Modal title="Delete this layout?" close={() => setDeleting(undefined)}>
+				<Modal title="Delete this view?" close={() => setDeleting(undefined)}>
 					<p>
-						Delete {selected?.title ?? "the default layout"} and its code history. {root.title} keeps its
-						records and other layouts. This layout will no longer work anywhere it’s used.
+						Delete {selected?.title ?? "the default view"} and its code history. {root.title} keeps its
+						records and other views.
 					</p>
+					{w.home?.viewId === id && <p className="danger">This device’s Home will be unavailable until you choose a new Home.</p>}
+					{placements.length > 0 && <p>Referenced by {placements.map(app => app.title).join(", ")}.</p>}
+					<p>Cards using this view will stop working. Invitations to this view will end.</p>
 					{original && (
 						<>
 							<label>
-								Replacement default layout
+								Replacement default view
 								<select value={replacement} onChange={(e) => setReplacement(e.target.value)}>
 									<option value="">Choose a replacement</option>
 									{otherViews.map((view) => (
@@ -147,7 +149,7 @@ export const ViewPicker = function ({ root, w, send, busy, selected, select, rel
 								</select>
 							</label>
 							<p className="danger">
-								Reusable links and invitations to this layout will end. Guests with access to {root.title} or
+								Reusable links to this app will end. Guests with access to {root.title} or
 								your workspace can open the replacement when they have access to its inputs.
 							</p>
 						</>
@@ -163,19 +165,19 @@ export const ViewPicker = function ({ root, w, send, busy, selected, select, rel
 									(await send({ op: "life", action: "delete", id: selected.id, revision: deleting }))
 							if (result) {
 								setDeleting(undefined)
-								select(original ? replacement : (root.defaultView ?? ""))
+								select(original ? replacement : (root.defaultView ?? root.id))
 							}
 						}}
 					>
-						Delete layout permanently
+						Delete view permanently
 					</button>
 				</Modal>
 			)}
 			{creating && (
 				<div className="stack">
-					<h2>New layout for {root.title}</h2>
+					<h2>New view for {root.title}</h2>
 					<small>
-						{(root.kind === "resource" || root.data) && "The new layout uses the same data as the original. "}
+						{(root.kind === "resource" || root.data) && "The new view uses the same data as the original. "}
 						It stays in your workspace. Choose any additional inputs separately.
 					</small>
 					<Compose w={w} send={send} busy={busy} personalFor={root.id} reload={reload} />
@@ -192,73 +194,37 @@ const RevisionImpact = function ({ app, w }: Pick<Panel, "w"> & { app: Applicati
 	return (
 		<>
 			<small>
-				{primary ? "Changing this layout ends reusable app links tied to this code version." :
-					"This changes one layout."} Records stay in place.
+				{primary ? "Changing this view ends reusable app links tied to this code version." :
+					"This changes one view."} Records stay in place.
 			</small>
 			{invited && (
 				<p className="danger">
-					Guests invited to this layout keep access. They can see its new code and any newly connected
+					Guests invited to this view keep access. They can see its new code and any newly connected
 					data, including hidden entries. Editors can change inputs that allow editing.
 					Check the code and inputs before applying.
 				</p>
 			)}
 			{shared && (
 				<p className="danger">
-					Everyone with a direct link to this item will receive the new default layout and its code.
-					Check the code for private information before applying. Personal layouts stay in place.
+					Everyone with a direct link to this item will receive the new default view and its code.
+					Check the code for private information before applying. Personal views stay in place.
 				</p>
 			)}
 		</>
 	)
 }
 
-export const ApplicationTools = function ({
-	app,
-	w,
-	send,
-	open,
-	inline = false,
-	historyOnly = false,
-}: Pick<Props, "w" | "send" | "open"> & { app: Application; inline?: boolean; historyOnly?: boolean }) {
-	const [history, setHistory] = useState<number>()
-	const [remove, setRemove] = useState<Reference>()
+type AppProps = Pick<Props, "w" | "send" | "open"> & { app: Application }
+
+export const ApplicationCopy = function ({ app, w, send }: AppProps) {
 	const [copy, setCopy] = useState<string>()
-	const dataId = app.data
+	if (app.received || app.personalFor || app.defaultView) return null
 	const version = app.history.length
-	const past = history && app.history[history - 1]
-	const root = w.items.find((i) => i.id === app.personalFor)
 	return (
 		<>
-			{!app.received && (
-				<div className="row controls">
-					<small>Version {version}</small>
-					{!historyOnly && isDefault(w.items, app) && !app.temporary && (
-						<>
-							{dataId && root?.kind !== "resource" && (
-								<button onClick={() => open(dataId)}>
-									<Database /> Record history
-								</button>
-							)}
-							{!app.personalFor && (
-								<button disabled={isLocal(w)} onClick={() => setCopy(app.title + " copy")}>
-									<Copy /> {isLocal(w) ? "Reconnect to make a copy" : "Make a copy"}
-								</button>
-							)}
-						</>
-					)}
-					{inline && isRoot(root) &&
-						((root.preferredView ?? root.defaultView) === app.id ? (
-							<small>Opens first</small>
-						) : (
-							<button onClick={() => send({ op: "preferView", id: root.id, view: app.id })}>
-								Open this layout first
-							</button>
-						))}
-					<button onClick={() => setHistory(version)}>
-						<History /> App history
-					</button>
-				</div>
-			)}
+			<button disabled={isLocal(w)} onClick={() => setCopy((app.title + " copy").slice(0, 200))}>
+				<Copy /> {isLocal(w) ? "Reconnect to make a copy" : "Make a copy"}
+			</button>
 			{copy !== undefined && (
 				<Modal title="Make an independent copy" close={() => setCopy(undefined)}>
 					<label>
@@ -266,9 +232,10 @@ export const ApplicationTools = function ({
 						<input value={copy} maxLength={200} onChange={(e) => setCopy(e.target.value)} />
 					</label>
 					<p>
-						Copy the current default layout and records. Connected sources stay live. Other layouts, history and
+						Copy the current default view and records. Connected sources stay live. Other views, history and
 						invitations stay with the original.
 					</p>
+					<Audience w={w} />
 					<button
 						className="primary"
 						disabled={!copy.trim()}
@@ -278,13 +245,24 @@ export const ApplicationTools = function ({
 					</button>
 				</Modal>
 			)}
-			{!historyOnly && !!app.bindings.length && (
-				<details className="app-preview">
-					<summary>Connected items · {app.bindings.length}</summary>
-					{app.bindings.map((b) => (
-						<div className="row controls app-source" key={b.name}>
-							<button className="plain grow" onClick={() => open(b.id)}>
-								{findTitle(w.items, b.id)} <ArrowUpRight />
+		</>
+	)
+}
+
+export const Connections = function ({ app, w, send, open }: AppProps) {
+	const [remove, setRemove] = useState<Reference>()
+	const version = app.history.length
+	if (app.received) return null
+	return (
+		<>
+			{app.bindings.length > 0 && (
+				<div>
+					<small>Connected to this view</small>
+					{app.bindings.map((b) => {
+						const owner = w.items.find(item => item.kind === "application" && !item.personalFor && item.data === b.id)
+						return <div className="row controls app-source" key={b.name}>
+							<button className="plain grow" onClick={() => open(owner?.id ?? b.id)}>
+								{owner?.title ?? findTitle(w.items, b.id)} <ArrowUpRight />
 							</button>
 							<small>
 								{b.name} · {levels[b.access]}
@@ -293,8 +271,8 @@ export const ApplicationTools = function ({
 								<Unplug /> Disconnect
 							</button>
 						</div>
-					))}
-				</details>
+					})}
+				</div>
 			)}
 			{remove && (
 				<Modal title="Disconnect this item?" close={() => setRemove(undefined)}>
@@ -313,6 +291,20 @@ export const ApplicationTools = function ({
 					</button>
 				</Modal>
 			)}
+		</>
+	)
+}
+
+export const AppHistory = function ({ app, w, send }: AppProps) {
+	const [history, setHistory] = useState<number>()
+	const version = app.history.length
+	const past = history && app.history[history - 1]
+	if (app.received) return null
+	return (
+		<>
+			<button onClick={() => setHistory(version)}>
+				<History /> App history · v{version}
+			</button>
 			{past && history && (
 				<Modal title="App history" close={() => setHistory(undefined)}>
 					<div className="row controls">
@@ -341,9 +333,9 @@ const EarlierVersion = function ({ app, w, send, from, close }: Pick<Panel, "w" 
 	const current = from === app.history.length
 	return (
 		<div className="stack">
-			{!works && <p>The old layout cannot use all of today’s records. {snapshot
+			{!works && <p>The old view cannot use all of today’s records. {snapshot
 				? "Keep the current app and recover an earlier copy."
-				: "No complete copy is available for this version. Choose another version or revise the current layout."}</p>}
+				: "No complete copy is available for this version. Choose another version or revise the current view."}</p>}
 			{!current && snapshot && works && (
 				<div className="row controls">
 					<button className={!copy ? "primary" : ""} onClick={() => setCopy(false)}>Use today’s records</button>
@@ -355,7 +347,7 @@ const EarlierVersion = function ({ app, w, send, from, close }: Pick<Panel, "w" 
 				<>
 					<p>Recover {records(recovered.data).length} earlier entries as a separate app. Newer edits stay in {app.title}.
 						Connections and invitations stay with the original.</p>
-					{w.workspaceGuests && <p className="danger">Workspace guests will see this copy and all its records.</p>}
+					<Audience w={w} />
 				</>
 			)}
 			{(recovered || works) && <>
@@ -424,6 +416,7 @@ export const ReviewRevision = function ({ task, w, send, revise }: Panel & { tas
 						<p key={ref.name}>Connect {findTitle(w.items, ref.id)} · {levels[ref.access]} ({ref.name})</p>
 					))}
 					{proposal.impact?.map((notice, i) => <p className="danger" key={i}>{notice}</p>)}
+					{copy && <Audience w={w} />}
 					{!!retire.length && <label className="row">
 						<input type="checkbox" checked={confirmed === proposal.id}
 							onChange={(e) => setConfirmed(e.target.checked ? proposal.id : "")} />

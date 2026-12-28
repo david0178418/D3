@@ -278,8 +278,8 @@ export const RecordPrompt = function (props: Props) {
 	const { item } = props
 	if (
 		item.kind === "resource"
-			? item.temporary || latest(item).kind === "compare"
-			: item.personalFor || item.temporary || !item.data
+			? latest(item).kind === "compare"
+			: item.personalFor || !item.data
 	)
 		return null
 	return (

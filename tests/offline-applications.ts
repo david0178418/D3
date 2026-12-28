@@ -8,7 +8,7 @@ import { invitationList, visitRequest, type GuestWrite } from "../src/guest-prot
 import { writeRecord } from "../src/records"
 import { storage } from "../src/storage"
 import type { Application, DataResource, State } from "../src/shared"
-import { browserHost, launchChromium } from "./browser-host"
+import { browserHost, launchChromium, phoneMenu } from "./browser-host"
 
 const program = function (input = "self") {
 	return {
@@ -103,10 +103,11 @@ const expectRows = async function (page: Page, text: string, index = 0) {
 	await frame(page, index).getByText(text, { exact: true }).waitFor()
 }
 const clickInView = async function (page: Page, label: string, index = 0) {
-	// On a cold mobile launch Chromium can deliver a click to the frame
-	// element while scrolling. Bring the view on screen before clicking.
-	await page.locator('iframe[title="Generated application"]').nth(index).scrollIntoViewIfNeeded()
-	await frame(page, index).getByText(label, { exact: true }).click()
+	// A cold launch can replace the frame while scrolling. Let Playwright
+	// resolve the button in the live frame and scroll before the one real click.
+	const button = frame(page, index).getByRole("button", { name: label, exact: true })
+	await button.click({ trial: true })
+	await button.click()
 }
 try {
 	await owner.start()
@@ -132,7 +133,7 @@ try {
 	const context = await browser.newContext({ viewport: { width: 390, height: 820 }, hasTouch: true })
 	context.setDefaultTimeout(12_000)
 	const errors: string[] = []
-	const openItem = async function (id: string, first = false, isolationUnavailable = false) {
+	const openItem = async function (id: string, first = false, probe?: "missing" | "interrupt" | "reject") {
 		const page = await context.newPage()
 		page.on("pageerror", (error) => errors.push(error.message))
 		await page.addInitScript(function (item) {
@@ -141,10 +142,19 @@ try {
 				sessionStorage.setItem("item", item)
 			}
 		}, id)
-		if (isolationUnavailable)
-			await page.addInitScript(function () {
-				if (window !== parent) Object.defineProperty(window, "RTCPeerConnection", { value: undefined })
-			})
+		if (probe) await page.addInitScript(function (mode) {
+			if (window === parent) return
+			if (mode === "missing") {
+				Object.defineProperty(window, "RTCPeerConnection", { value: undefined })
+				return
+			}
+			// Interrupt setup without fabricating a successful isolation signal.
+			const original = RTCPeerConnection.prototype.setLocalDescription
+			RTCPeerConnection.prototype.setLocalDescription = function () {
+				if (mode === "interrupt") RTCPeerConnection.prototype.setLocalDescription = original
+				return Promise.reject(new DOMException("Local offer failed", "OperationError"))
+			}
+		}, probe)
 		await page.goto(desktop.origin + "/" + (first ? "#desktop=" + desktop.token : ""))
 		return page
 	}
@@ -182,6 +192,7 @@ try {
 	// save it before the first offline visit and retain its edit path.
 	page = await openItem(open)
 	await expectRows(page, "Milk")
+	await phoneMenu(page)
 	await page.getByText("Pin for offline use", { exact: true }).click()
 	await page.getByText("Remove offline pin", { exact: true }).waitFor()
 	await page.close()
@@ -197,8 +208,7 @@ try {
 	await expectRows(page, "Butter✓")
 	await page.close()
 	page = await openItem(child.id)
-	await page.getByRole("button", { name: "More", exact: true }).click()
-	await page.getByRole("combobox").first().selectOption({ label: "Personal" })
+	await page.locator(".view-switcher select").selectOption({ label: "Personal" })
 	await expectRows(page, "Milk Butter✓")
 	await clickInView(page, "Remove")
 	await expectRows(page, "Milk")
@@ -208,7 +218,9 @@ try {
 		(await rows(desktop, child)).map((r) => r.values),
 		[{ label: "Milk", done: false }],
 	)
-	await page.getByText("Open this layout first").click()
+	await phoneMenu(page)
+	await page.getByRole("button", { name: "Manage app", exact: true }).click()
+	await page.getByText("Open this view first").click()
 	await page.getByText("Opens first").waitFor()
 	await page.close()
 
@@ -216,14 +228,16 @@ try {
 	// still points to the same resource and has the same schema.
 	await context.setOffline(true)
 	page = await openItem(child.id)
-	await page.getByRole("button", { name: "More", exact: true }).click()
+	await phoneMenu(page)
+	await page.getByRole("button", { name: "Manage app", exact: true }).click()
 	await page.getByText("Opens first").waitFor()
-	await page.getByRole("combobox").first().selectOption({ label: "Default layout" })
+	await page.getByTitle("Close D3").click()
+	await page.locator(".view-switcher select").selectOption({ label: "Default view" })
 	await clickInView(page, "Rename")
 	await expectRows(page, "Oat")
 	await desktop.action({ op: "restore", id: child.id, version: 1, from: 1 })
 	await online(page)
-	await page.getByText(/The layout changed. Check this input/).waitFor()
+	await page.getByText(/The view changed. Check this input/).waitFor()
 	assert.equal((await rows(desktop, child))[0]?.values.label, "Milk")
 	await page.getByText("Discard change").click()
 	await page.getByText(/pending on this device/).waitFor({ state: "hidden" })
@@ -317,18 +331,29 @@ try {
 	page = await openItem(child.id)
 	await expectRows(page, "Milk")
 	console.log("Upstream conflict, downgrade, revocation and preservation of independent work passed")
-	await page.getByRole("button", { name: "D3", exact: true }).click()
+	await phoneMenu(page)
+	await page.getByRole("button", { name: "Search all work", exact: true }).click()
 	const search = page.getByPlaceholder("Search all work")
 	await search.fill("Milk")
 	await search.press("Enter")
 	await page.getByText("Groceries", { exact: true }).first().waitFor()
 	await page.close()
 
-	// An engine without the isolation probe must not start generated code.
-	page = await openItem(child.id, false, true)
+	// Only a fresh, successful check can recover a transient setup error.
+	page = await openItem(child.id, false, "interrupt")
+	await expectRows(page, "Milk")
+	await page.close()
+	page = await openItem(child.id, false, "reject")
 	await page.getByText(/Network isolation unavailable/).waitFor()
 	assert.equal(await page.locator("iframe").count(), 0)
-	await page.getByRole("button", { name: "More", exact: true }).click()
+	await page.close()
+
+	// An engine without the isolation probe must not start generated code.
+	page = await openItem(child.id, false, "missing")
+	await page.getByText(/Network isolation unavailable/).waitFor()
+	assert.equal(await page.locator("iframe").count(), 0)
+	await phoneMenu(page)
+	await page.getByRole("button", { name: "Manage app", exact: true }).click()
 	await page.getByText("Manage records").click()
 	await page.getByText("Milk", { exact: true }).waitFor()
 	console.log("Offline search and refusal to execute without isolation passed")
@@ -337,8 +362,7 @@ try {
 	// Queue in the old app, restart without a connection and deliver against
 	// an approved rename + optional field. Lose the insert reply after commit.
 	page = await openItem(child.id)
-	await page.getByRole("button", { name: "More", exact: true }).click()
-	await page.getByRole("combobox").first().selectOption({ label: "Default layout" })
+	await page.locator(".view-switcher select").selectOption({ label: "Default view" })
 	await clickInView(page, "Check")
 	await expectRows(page, "Milk✓")
 	await clickInView(page, "Add")

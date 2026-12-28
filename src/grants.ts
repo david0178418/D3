@@ -13,8 +13,8 @@ export const currentGrant = function (items: Item[], scope: Scope) {
 		return (
 			!!scope.access &&
 			(item?.kind === "application"
-				? !item.received && !item.personalFor && !item.temporary
-				: item?.kind === "resource" && !item.temporary)
+				? !item.received && !item.personalFor
+				: item?.kind === "resource")
 		)
 	}
 	return (
@@ -31,7 +31,7 @@ export const currentGrant = function (items: Item[], scope: Scope) {
 // The owner selects a subset of the root application's capabilities. A nested
 // application cannot introduce a resource that the root did not already have.
 export const reviewGrant = function (items: Item[], app: Application, permissions: Permission[]) {
-	if (app.received || !isDefault(items, app) || app.temporary)
+	if (app.received || !isDefault(items, app))
 		throw new Denied("Only the owner’s current default view can be shared.")
 	if (new Set(permissions.map((p) => p.id)).size !== permissions.length)
 		throw new Denied("Choose one permission per item.")
@@ -47,8 +47,7 @@ export const reviewGrant = function (items: Item[], app: Application, permission
 			level === "view" &&
 			item?.kind === "application" &&
 			!item.received &&
-			isDefault(items, item) &&
-			!item.temporary
+			isDefault(items, item)
 		) {
 			views.push({ id, version: item.history.length })
 			continue
@@ -56,10 +55,10 @@ export const reviewGrant = function (items: Item[], app: Application, permission
 		if (
 			!item ||
 			(level !== "read" && level !== "edit") ||
-			(item?.kind === "data" ? item.replica : item?.kind !== "resource" || item.temporary) ||
+			(item?.kind === "data" ? item.replica : item?.kind !== "resource") ||
 			(access !== "read" && !(access === "edit" && level === "edit" && canEdit(item)))
 		)
-			throw new Denied("This permission is outside the application's access.")
+			throw new Denied("This permission is outside the app’s access.")
 	}
 	return { item: app.id, mode: "application" as const, permissions, views }
 }
@@ -87,7 +86,7 @@ const inputs = function (input: Input, app?: Application): Input[] {
 
 export const resolvePath = function (items: Item[], path: ViewPath, scope?: Scope, now = Date.now()): Input[] {
 	if (scope && (!currentGrant(items, scope) || (scope.mode !== "resource" && scope.item !== path[0]?.id)))
-		throw new Denied("This application is outside the invitation.")
+		throw new Denied("This app is outside the invitation.")
 	if (scope?.mode === "resource") {
 		const frame = directFrame(items, scope)
 		if (path.length !== 1 || path[0]?.id !== frame.path[0]?.id || path[0]?.version !== frame.path[0]?.version)
@@ -107,7 +106,7 @@ export const resolvePath = function (items: Item[], path: ViewPath, scope?: Scop
 		if (scope && !scope.views?.some((view) => view.id === id && view.version === version))
 			throw new Denied("This view is outside the invitation.")
 		if (app?.kind !== "application" || app.defaultView || app.history.length !== version)
-			throw new Denied("The application changed or is unavailable. Reopen it.")
+			throw new Denied("The app changed or is unavailable. Reopen it.")
 		if (copy && (!app.received || app.data !== copy))
 			throw new Denied("This shared copy changed. Reopen the item.")
 		if (
@@ -119,7 +118,7 @@ export const resolvePath = function (items: Item[], path: ViewPath, scope?: Scop
 		ancestors.push(app)
 	}
 	const app = ancestors.pop()
-	if (!app) throw new Denied("Open an application first.")
+	if (!app) throw new Denied("Open an app first.")
 	const bindings = app.data ? [{ name: "self", id: app.data, access: "edit" }, ...app.bindings] : app.bindings
 	return bindings
 		.filter((b) => b.access === "read" || b.access === "edit")
@@ -240,7 +239,7 @@ export const guestInputs = function (items: Item[], id: string, version?: number
 	if (selected.some((input) => !input.source)) return
 	return selected.flatMap(({ name, source, writable, definition }) => {
 		// Neither workspace sharing nor a view delegates someone else's grant.
-		if (!source || (source.kind === "data" ? source.replica : source.temporary)) return []
+		if (!source || (source.kind === "data" && source.replica)) return []
 		return [{ name, source, definition, writable: writable && canEdit(source) }]
 	})
 }

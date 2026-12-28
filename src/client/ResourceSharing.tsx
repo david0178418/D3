@@ -30,7 +30,7 @@ export const ReceiveResource = function ({ w, send }: Panel) {
 			<summary>Open shared item</summary>
 			<p>
 				Open a single-recipient invitation in your browser and enter the separate code there.
-				For a reusable D3 import link, choose Library → Resources → Open shared item on your desktop.
+				For a reusable D3 import link, choose Apps → Open shared item on your desktop.
 			</p>
 		</details>
 	)
@@ -85,7 +85,7 @@ export const ReceiveResource = function ({ w, send }: Panel) {
 							}
 						}}
 					>
-						{busy ? "Connecting…" : "Add to Library"}
+						{busy ? "Connecting…" : "Add to Apps"}
 					</button>
 				</Modal>
 			)}
@@ -397,7 +397,6 @@ type Shareable = Application | Resource
 
 export const ShareItem = function ({ w, send, busy, item, view }: Panel & { busy: boolean; item: Shareable; view?: Shareable }) {
 	const [open, setOpen] = useState(false)
-	const [saving, setSaving] = useState(false)
 	const offline = useContext(OfflineContext)
 	const root = isRoot(item) ? item : w.items.find((candidate) => candidate.id === item.personalFor)
 	if (!isRoot(root) || (root.kind === "application" && root.received)) return null
@@ -406,22 +405,11 @@ export const ShareItem = function ({ w, send, busy, item, view }: Panel & { busy
 		viewId: view?.id ?? item.defaultView ?? item.id,
 	})
 	if (!current) return null
-	const share = async function () {
-		if (root.temporary) {
-			setSaving(true)
-			try {
-				if (!await send({ op: "keep", id: root.id, version: root.history.length })) return
-			} finally {
-				setSaving(false)
-			}
-		}
-		setOpen(true)
-	}
 	return <>
-		<button className="item-share" disabled={saving || busy || offline} title={offline ? "Reconnect to share" : undefined} onClick={share}>
-			<Share2 /> {saving ? "Saving…" : root.temporary ? "Save and share" : "Share"}
+		<button className="item-share" disabled={busy || offline} title={offline ? "Reconnect to share" : undefined} onClick={() => setOpen(true)}>
+			<Share2 /> Share
 		</button>
-		{open && !root.temporary && createPortal(
+		{open && createPortal(
 			<Modal title={"Share " + root.title} close={() => setOpen(false)}>
 				<Sharing key={current.id} workspace={w} item={root} view={current} send={send} />
 			</Modal>,
@@ -437,7 +425,7 @@ export const ResourceSharing = function ({ w, send, item, reload }: SharingProps
 	const close = function () {
 		setDialog(false)
 	}
-	if (item.kind !== "application" || item.personalFor || item.temporary) return null
+	if (item.kind !== "application" || item.personalFor) return null
 	const data = w.items.find((i) => i.id === item.data)
 	if (data?.kind !== "data" || (item.received && !data.replica)) return null
 	const view = item.defaultView
