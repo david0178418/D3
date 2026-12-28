@@ -85,7 +85,8 @@ await mkdir(companion, { recursive: true })
 for (const file of shellFiles) {
 	if (file === "index.html") {
 		const page = await Bun.file(output + "/index.html").text()
-		await Bun.write(companion + "/index.html", page.replace("<head>", '<head><meta name="d3-companion" content="hosted">'))
+		await Bun.write(companion + "/index.html", page.replace("<head>",
+			`<head><meta name="d3-companion" content="hosted"><meta name="d3-version" content="${version}">`))
 	} else await copyFile(output + "/" + file, companion + "/" + file)
 }
 for (const directory of [output, companion]) {

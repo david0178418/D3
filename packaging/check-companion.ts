@@ -1,4 +1,5 @@
 import { env } from "node:process"
+import manifest from "../package.json" with { type: "json" }
 
 // Run independently of signing so the signing process never needs network access.
 const origin = env.D3_COMPANION_ORIGIN
@@ -7,8 +8,11 @@ if (!origin?.startsWith("https://") || URL.parse(origin)?.origin !== origin)
 
 const check = async function (path: string, expected: RegExp) {
 	const response = await fetch(origin + path, { redirect: "error", signal: AbortSignal.timeout(15000) })
-	if (response.status !== 200 || !expected.test(await response.text()))
+	const body = await response.text()
+	if (response.status !== 200 || !expected.test(body))
 		throw Error("Production companion check failed for " + path)
+	if (path === "/" && !body.includes(`<meta name="d3-version" content="${manifest.version}">`))
+		throw Error(`Deploy companion ${manifest.version} before signing the desktop packages.`)
 }
 // A working shell can still have a broken service binding or migration.
 // Looking up a fresh invitation exercises the registry without creating a user.
