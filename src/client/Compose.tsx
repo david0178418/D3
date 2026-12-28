@@ -1,3 +1,7 @@
+import { currentContexts } from "../request-context"
+import { RequestSteps } from "./RequestSteps"
+import { useAskContext } from "./AskContext"
+import { Audience } from "./AppIcons"
 import { OfflineContext, useModelPause } from "./connection"
 import { isCloud } from "../providers"
 import { ProviderDetails, useAI } from "./RemoteAI"
@@ -12,7 +16,6 @@ import { reviewedHistory } from "../conversation"
 import {
 	imageSchema,
 	latest,
-	resourceText,
 	samplePrompts,
 	type Application,
 	type DataResource,
@@ -87,11 +90,13 @@ type DraftContent = {
 // The workspace shell keeps the unsent draft through navigation, including provider setup.
 // Remember the destination, but resolve it against a fresh catalog. Context,
 // provider sessions and approvals stay with the composer.
-export const useNewDraft = function (w?: Workspace) {
-	const scope = JSON.stringify([w?.workspaceId ?? w?.desktopId, w?.deviceId])
-	const [draft, setDraft] = useState<DraftContent & { scope: string }>({ scope, text: "" })
-	if (draft.scope !== scope) setDraft({ scope, text: "" })
+const appDrafts = new Map<string, DraftContent>()
+export const useNewDraft = function (w?: Workspace, viewId?: string) {
+	const scope = JSON.stringify([w?.workspaceId ?? w?.desktopId, w?.deviceId, viewId])
+	const [draft, setDraft] = useState<DraftContent & { scope: string }>(() => ({ scope, text: "", ...viewId ? appDrafts.get(scope) : {} }))
+	if (draft.scope !== scope) setDraft({ scope, text: "", ...viewId ? appDrafts.get(scope) : {} })
 	const change = function (next: Partial<DraftContent>) {
+		if (viewId) appDrafts.set(scope, { ...appDrafts.get(scope) ?? draft, ...next })
 		setDraft((current) => current.scope === scope ? { ...current, ...next } : current)
 	}
 	const attach = async function (files: FileList | null, destination: string) {
@@ -99,8 +104,12 @@ export const useNewDraft = function (w?: Workspace) {
 		change({ loading, destination, error: undefined })
 		try {
 			const images = await loading
+			const saved = appDrafts.get(scope)
+			if (saved?.loading === loading) appDrafts.set(scope, { ...saved, images, loading: undefined })
 			setDraft(current => current.loading === loading ? { ...current, images, loading: undefined } : current)
 		} catch (error) {
+			const saved = appDrafts.get(scope)
+			if (saved?.loading === loading) appDrafts.set(scope, { ...saved, loading: undefined, error: String(error) })
 			setDraft(current => current.loading === loading ? { ...current, error: String(error), loading: undefined } : current)
 		}
 	}
@@ -111,12 +120,16 @@ export const useNewDraft = function (w?: Workspace) {
 		setImages: (images?: [string, string]) => change({ images, loading: undefined, error: undefined }),
 		attach,
 		// The owner may have started a new draft before the desktop acknowledged the submitted one.
-		clearSubmitted: () => setDraft(current => current === draft ? { scope, text: "" } : current),
+		clearSubmitted: () => {
+			if (viewId && appDrafts.get(scope)?.text === draft.text) appDrafts.delete(scope)
+			setDraft(current => current === draft ? { scope, text: "" } : current)
+		},
 	}
 }
 
 type Props = Panel & {
 	reload: () => Promise<void>
+	createApp?: boolean
 	newDraft?: ReturnType<typeof useNewDraft>
 	source?: Resource
 	app?: Application | Resource
@@ -137,7 +150,7 @@ type Props = Panel & {
 	}
 }
 
-export const Compose = function ({ w, send, source, app, personalFor, data, task, busy, draft, newDraft, reload }: Props) {
+export const Compose = function ({ w, send, source, app, personalFor, data, task, busy, draft, newDraft, createApp, reload }: Props) {
 	const pause = useModelPause()
 	const offline = useContext(OfflineContext)
 	const suggestion = draft?.suggestion
@@ -145,25 +158,28 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 	const canPrepare = suggestion && (!suggestion.revise || suggestion.revise === app?.id)
 	const [owner, setOwner] = useState(personalFor)
 	const [inputs, setInputs] = useState<Reference[]>(() => {
-		const initial = data ?? source
+		const initial = data ?? (personalFor || task ? undefined : source)
 		return initial && canBind(initial) ? [{ id: initial.id, name: "source1", access: "read" }] : []
 	})
 	const [additions, setAdditions] = useState<Reference[]>(draft?.additions ?? [])
 	const [review, setReview] = useState<string>()
 	const revising = preparing && suggestion?.revise ? app : undefined
 	const layout = revising?.kind === "application" ? revising : undefined
-	const context = source ?? (!task ? app : undefined)
+	const initial = (app ?? source)?.id
+	const attached = task ? currentContexts(task) : initial ? [initial] : []
 	const appMode = !!data || !!personalFor || preparing
-	const localDraft = useNewDraft(w)
+	const localDraft = useNewDraft(w, task || appMode ? undefined : initial)
 	const content = newDraft ?? localDraft
 	const { images, setImages, loading, error } = content
 	const prompt = draft?.text ?? content.text
 	const command = draft && prompt.trim().match(/^\/(?:side|btw)(?:\s+(.*))?$/is)
 	const {
 		picker, settings, connection, destination, model: selected, provider, available, canConnect, error: hostError, unavailable,
-	} = useAI(w, reload, task?.model ?? task?.grant, task?.executionHost ?? task?.grantHost, newDraft)
+	} = useAI(w, reload, task?.model ?? task?.grant, task?.executionHost ?? task?.grantHost, newDraft ?? (!task && !appMode ? localDraft : undefined))
 	const setPrompt = draft?.change ?? ((text: string) => content.change(text, destination))
-	const [saveResult, setSaveResult] = useState(false)
+	const { controls, preview, contexts, blocked } = useAskContext(w, prompt, attached, reload)
+	const [reviewAsk, setReviewAsk] = useState("")
+	const askScope = JSON.stringify([w.revision, contexts, provider?.target, prompt, images])
 	const online = isCloud(selected)
 	const historyThrough = task?.messages.length ?? 0
 	const history = task && reviewedHistory(task, historyThrough)
@@ -180,9 +196,9 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 		references: revising ? [...(layout?.bindings ?? []), ...additions] : inputs,
 	}
 	const requestScope = JSON.stringify([request, provider?.target])
-	const approveApp = async function (selectSkills: boolean) {
+	const approveApp = async function (selectSkills: boolean, designs: string[]) {
 		if (pause || (preparing && !canPrepare) || !provider || review !== requestScope) return
-		const result = await send({ ...request, selectSkills }, provider.target)
+		const result = await send({ ...request, selectSkills, designs }, provider.target)
 		setReview(undefined)
 		if (result) {
 			if (!preparing) content.clearSubmitted()
@@ -190,29 +206,30 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 		}
 	}
 	const run = async function () {
-		if (pause || busy || loading || appMode || !provider || !prompt.trim()) return
+		if (pause || busy || blocked || loading || appMode || !provider || !prompt.trim()) return
+		if (contexts.length && reviewAsk !== askScope) return setReviewAsk(askScope)
 		const result = await send({
 			op: "run",
 			task: task?.id,
 			prompt,
 			images,
-			source: context?.id,
-			version: context?.history.length,
+			createApp,
+			contexts: contexts.length ? contexts : undefined,
+			revision: contexts.length ? w.revision : undefined,
 			request: online
 				? {
 						via: "cloud",
 						providerSession: provider.target.providerSession,
 						historyThrough,
-						temporary: !saveResult,
 						model: selected,
 						permission: "once",
 					}
-				: { via: "ollama", historyThrough, temporary: !saveResult, model: selected, permission: "once" },
+				: { via: "ollama", historyThrough, model: selected, permission: "once" },
 		}, provider.target)
 		if (result) {
 			content.clearSubmitted()
 			draft?.clearSubmitted()
-			setSaveResult(false)
+			setReviewAsk("")
 		}
 	}
 	const ask = function () {
@@ -228,6 +245,8 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 	}
 	return (
 		<div className="stack compose-block">
+			{task && <RequestSteps w={w} send={send} reload={reload} task={task} provider={provider} busy={busy} paused={!!pause} />}
+			{!command && <Audience w={w} />}
 			<div className="composer">
 				{suggestion && draft && (
 					<div className="row between">
@@ -251,27 +270,17 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 						Revising {revising.title} · v{revising.history.length}
 					</div>
 				)}
-				{!appMode && context && (
-					<div className="context">
-						Using {context.title}
-					</div>
-				)}
+				{!appMode && !command && controls}
 				{!appMode && !command && <HistoryPreview history={history} />}
-				{!appMode && !command && source && input && input.kind !== "compare" && (
-					<details>
-						<summary>Included data · {source.title} v{source.history.length}</summary>
-						<div className="message-preview">{resourceText(input)}</div>
-					</details>
-				)}
 				<textarea
 					ref={draft?.editor}
 					readOnly={!!review}
 					rows={newDraft ? 2 : 3}
 					maxLength={8000}
 					value={prompt}
-					placeholder={
+					placeholder={createApp ? "Describe the app you want…" :
 						!revising && owner
-							? "Describe a layout, such as a board grouped by category…"
+							? "Describe a view, such as a board grouped by category…"
 							: revising
 								? "What would you like to change?"
 								: appMode
@@ -341,7 +350,7 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 					{(command || available) && (
 						<button
 							className="primary submit"
-							disabled={busy || !!loading || !prompt.trim() || (!command && (!!pause || !selected))}
+							disabled={busy || !!loading || !prompt.trim() || (!command && (!!pause || !selected || (!appMode && blocked)))}
 							onClick={ask}
 						>
 							{command ? (
@@ -349,7 +358,7 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 							) : appMode ? (
 								<><ShieldCheck /> Review request</>
 							) : (
-								<><ArrowUp /> Send</>
+								<><ArrowUp /> {contexts.length ? "Review request" : "Send"}</>
 							)}
 						</button>
 					)}
@@ -362,16 +371,18 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 			{canConnect && !available && unavailable && <small>The selected AI provider is unavailable.</small>}
 			{hostError && <small>Couldn’t check other desktops. D3 will check again.</small>}
 			{!command && connection}
-			{!command && !appMode && selected && (
-				<details className="draft-options">
-					<summary>Advanced options{saveResult && " · Saving the next result separately"}</summary>
-					<label>
-						<input type="checkbox" checked={saveResult} onChange={(e) => setSaveResult(e.target.checked)} />{" "}
-						Save the next result separately so it stays if you delete this conversation
-					</label>
-				</details>
-			)}
-			{!appMode && source && !task && (
+			{reviewAsk && <Modal title="Review request" close={() => setReviewAsk("")}>
+				<p>Send this request and the selected app context to <b>{provider?.description}</b>.
+					Included entries can contain hidden information. Changes need separate approval.</p>
+				<div className="quote">{prompt}</div>
+				<ProviderDetails provider={provider} />
+				<HistoryPreview history={history} />
+				{preview}
+				<Audience w={w} />
+				{askScope !== reviewAsk && <p className="danger">This request changed. Close and review again.</p>}
+				<button className="primary" disabled={busy || !!pause || askScope !== reviewAsk} onClick={run}>Allow once</button>
+			</Modal>}
+			{!appMode && source && !task && input?.kind === "compare" && images && (
 				<button
 					onClick={() =>
 						send({
@@ -392,7 +403,7 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 			{review && (
 				<Modal
 					title={
-						revising ? "Review revision" : request.personalFor ? "Review new layout" : "Review new app"
+						revising ? "Review revision" : request.personalFor ? "Review new view" : "Review new app"
 					}
 					close={() => setReview(undefined)}
 				>

@@ -385,3 +385,36 @@
 	.draft-actions .attach { font-size: 12px; }
 	.draft-actions > button { font-size: 12px; padding-inline: 8px; gap: 4px; }
 }
+
+.ask-context {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px 14px;
+	font-size: 14px;
+}
+.ask-context > .row, .ask-context select {
+	max-width: 100%;
+	min-width: 0;
+}
+.ask-context select {
+	font-size: 14px;
+	padding: 6px;
+}
+.ask-context label {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+}
+.step-changes {
+	display: grid;
+	gap: 8px;
+	max-height: 40vh;
+	overflow: auto;
+}
+.step-changes > div {
+	border-left: 3px solid #699d8c;
+	padding: 6px 12px;
+	font-size: 14px;
+	overflow-wrap: anywhere;
+}

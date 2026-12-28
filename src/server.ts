@@ -1,3 +1,10 @@
+import { planSteps } from "./request-steps"
+import { contextData } from "./request-context"
+import { finishTemplateBuild } from "./template-domain"
+import { validateTemplateDraft } from "./templates"
+import { customizeTemplate } from "./template-generation"
+import { verifyDesigns } from "./designs"
+import { usedApp } from "./app-preferences"
 import { createManaged } from "./managed"
 import { createPeers, type PeerWorkspace } from "./peers"
 import { links, Paused } from "./links"
@@ -42,6 +49,7 @@ import { indexMissingViews } from "./view-edits"
 import { digest, type OwnerCommit } from "./storage"
 import {
 	modelAction,
+	resultSchema,
 	submissionSchema,
 	actionSchema,
 	guestActionSchema,
@@ -232,14 +240,41 @@ const openWorkspace = function (store: Store, name: string, desktopId: string, i
 					signal: ctl.signal,
 					activity,
 					checkApproval() {
+						verifyDesigns(state, job.designs)
 						if (isCloud(job.model) && approved !== providerSession)
 							throw new Denied("Provider sign-in or model changed. Review the request again.")
 					},
 				})
-				update((t, draft) => finishBuild(draft, t, job, output, Date.now()))
+				update((t, draft) => {
+					verifyDesigns(draft, job.designs)
+					if ("template" in output) finishTemplateBuild(draft, t, job, output.template, Date.now())
+					else finishBuild(draft, t, job, output, Date.now())
+				})
+			} else if (job.templateDraft) {
+				const output = await customizeTemplate(job.templateDraft, { ...job, signal: ctl.signal, activity })
+				update((t, draft) => {
+					validateTemplateDraft(draft, output.draft)
+					if (!t.templateDraft || t.templateDraft.trial !== output.draft.trial || t.templateDraft.published ||
+						t.templateDraft.version !== job.templateDraft?.version || t.templateDraft.edit !== job.templateDraft.edit)
+						throw new Denied("The private draft changed. Review it again.")
+					if (output.changed) t.previousDraft = t.templateDraft
+					t.templateDraft = output.draft
+					finish(draft, t, { title: output.draft.design.title, reply: output.reply, answer: true }, Date.now())
+				})
 			} else {
 				const output = await generate({ ...job, signal: ctl.signal, activity })
-				update((t, draft) => finish(draft, t, output, Date.now(), job.temporary))
+				update((t, draft) => {
+					const now = Date.now()
+					const apps = job.apps ?? []
+					for (const { ref, input } of apps) {
+						if (JSON.stringify(contextData(draft.items, ref)) !== JSON.stringify(input))
+							throw new Denied("This app changed during the request. Ask again with its current entries.")
+					}
+					if ("suggestions" in output) {
+						const steps = planSteps(draft.items, apps, output.suggestions, now)
+						finish(draft, t, { ...output, steps }, now)
+					} else finish(draft, t, output, now)
+				})
 			}
 		} catch (err) {
 			const error = err instanceof Error ? err.message : "The request failed."
@@ -249,6 +284,8 @@ const openWorkspace = function (store: Store, name: string, desktopId: string, i
 			}
 			update((t) => {
 				t.status = "failed"
+				t.unread = true
+				t.updated = Date.now()
 				t.activity.push(error)
 			})
 		} finally {
@@ -530,7 +567,10 @@ const openWorkspace = function (store: Store, name: string, desktopId: string, i
 		}
 		if (path === "/application") {
 			const request = appRequestSchema.parse(body)
-			if (request.write) commit((draft) => writeRecord(draft.items, request, now))
+			if (request.write) commit((draft) => {
+				writeRecord(draft.items, request, now)
+				usedApp(draft, request.path.at(-1)?.id, now)
+			})
 			return json(readInputs(state.items, request.path))
 		}
 		if (path === "/workspace") {
@@ -549,13 +589,17 @@ const openWorkspace = function (store: Store, name: string, desktopId: string, i
 				? available().filter(name => (name !== "Claude" || supportsClaude) && (name !== "ChatGPT" || supportsPlan))
 				: []
 			const { connections, legacyViewIds, endedShares, invitations, ...visible } = state
+			const audience = (invitations ?? [])
+				.filter((g) => g.scope === "workspace" && !g.revoked && (!g.expires || g.expires > now))
+				.map(({ name, access, conversations }) => ({ name, access, conversations }))
 			const workspace: Workspace = {
 				...visible,
 				home: home(),
 				desktopId,
 				workspaces: registry.index(),
 				sharedIds: sharedItemIds(state),
-				workspaceGuests: state.invitations?.some((g) => g.scope === "workspace" && !g.revoked && (!g.expires || g.expires > now)),
+				workspaceGuests: !!audience.length,
+				audience,
 				companionOrigin: managed.enabled ? managed.origin : undefined,
 				canImport: desktop && canImport(state),
 				workspaceId: store.workspaceId,
@@ -587,6 +631,19 @@ const openWorkspace = function (store: Store, name: string, desktopId: string, i
 		}
 		if (path !== "/action") throw new Denied("Unknown command.")
 		const action = actionSchema.parse(body)
+		if (action.op === "useTemplate" || action.op === "saveTemplate") {
+			// Publish the receipt in the same SQLite transaction as the app.
+			// A retry can have a newer workspace revision after a lost reply.
+			const operation = "template/" + action.draft.trial
+			const fingerprint = digest(JSON.stringify([action.op, action.task, action.draft]))
+			const prior = store.receipt(operation)
+			if (prior) {
+				if (prior.digest !== fingerprint) throw new Denied("This trial was already used. Check Apps or Templates.")
+				return json(resultSchema.parse(JSON.parse(prior.result)))
+			}
+			return json(commit((draft) => change(draft, action, now, desktop, base, revision),
+				{ operation, digest: fingerprint }))
+		}
 		if (action.op === "device" || action.op === "invite") {
 			const result = owners.update(draft => {
 				const current = { ...state, devices: draft.devices }

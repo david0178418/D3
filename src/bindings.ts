@@ -2,7 +2,8 @@ import { builtinProgram } from "./builtin-program"
 import { latest, type Application, type DataResource, type Item, type Resource, type View } from "./shared"
 import type { AppContext, AppRow, Field, Reference, Values } from "./applications"
 
-export class Denied extends Error {}
+import { Denied } from "./denied"
+export { Denied }
 
 export const canBind = function (item: Item) {
 	if (item.kind === "data") return !item.replica || item.replica.expires > Date.now()
@@ -26,19 +27,14 @@ export const viewSource = function (items: Item[], rootId: string): DataResource
 		const source = items.find((item) => item.id === root.data)
 		if (source?.kind === "data" && !!source.replica === !!root.received) return source
 	}
-	throw new Denied("Choose an available item.")
+	throw new Denied("Choose an available app.")
 }
 
-// Record requests and direct invitations operate on saved datasets only.
+// Record requests and direct invitations require a dataset.
 export const resourceSource = function (items: Item[], rootId: string): DataResource | Resource {
-	const root = items.find((item) => item.id === rootId)
 	const source = viewSource(items, rootId)
-	if (
-		!source ||
-		(root?.kind === "application" && root.temporary) ||
-		(source.kind === "resource" && (source.temporary || latest(source).kind === "compare"))
-	)
-		throw new Denied("Choose an available saved item.")
+	if (!source || (source.kind === "resource" && latest(source).kind === "compare"))
+		throw new Denied("Choose an app with available records.")
 	return source
 }
 
@@ -67,7 +63,7 @@ export const records = function (data: DataResource, version = data.history.leng
 
 export const currentProgram = function (app: Application) {
 	const code = app.history.at(-1)
-	if (!code) throw new Denied("Missing application version.")
+	if (!code) throw new Denied("Missing app version.")
 	return code
 }
 
@@ -159,7 +155,7 @@ export const modelContext = function (items: Item[], references: Reference[], ap
 			if (item.kind === "data" || item.defaultView) throw new Denied("Choose a view to embed.")
 			return { name, access, title: item.title, kind: "view", fields: [], records: [] }
 		}
-		if (item.kind === "application") throw new Denied("Choose the item’s data to access its entries.")
+		if (item.kind === "application") throw new Denied("Choose the app’s data to access its entries.")
 		return dataContext(item, name, access)
 	})
 	if (!app) return { sources }

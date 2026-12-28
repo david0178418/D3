@@ -38,12 +38,12 @@ const recentItems = function (w: Workspace, dashboard: Application) {
 	const now = Date.now()
 	const active = new Set(catalog.filter(i => section(i.life, now) === "active" &&
 		!("expires" in i && i.expires && i.expires <= now)).map(i => i.id))
-	return w.items.filter(isRoot).sort((a, b) => b.updated - a.updated).flatMap(item => {
-		if (item.id === dashboard.id || !active.has(item.id) || (item.temporary && (!item.task || !active.has(item.task)))) return []
+	return w.items.filter(isRoot).sort((a, b) => (w.appPreferences?.[b.id]?.recent ?? 0) - (w.appPreferences?.[a.id]?.recent ?? 0)).flatMap(item => {
+		if (item.id === dashboard.id || !active.has(item.id)) return []
 		const ref = { resourceId: item.id, viewId: item.preferredView ?? item.defaultView ?? item.id }
 		const view = resolveView(w.items, ref)
 		if (!view || view.id === dashboard.id) return []
-		return [{ item, ref, conversation: item.task && active.has(item.task) ? item.task : undefined }]
+		return [{ item, ref }]
 	})
 }
 
@@ -82,9 +82,9 @@ const Empty = function ({
 	const [trying, setTrying] = useState(false)
 	const recent = recentItems(w, dashboard)
 	const suggestion = trying ? undefined : recent[0]
-	const layouts = suggestion && (w.index ?? w.items).some(i =>
+	const views = suggestion && (w.index ?? w.items).some(i =>
 		i.kind === "application" && i.personalFor === suggestion.item.id && i.id !== suggestion.item.defaultView)
-	const more = layouts || recent.length > (suggestion ? 1 : 0) || w.index?.some(i =>
+	const more = views || recent.length > (suggestion ? 1 : 0) || w.index?.some(i =>
 		(i.kind === "application" || i.kind === "resource") && i.id !== dashboard.id && i.id !== suggestion?.item.id)
 	const add = async function (ref: ViewRef | null) {
 		setPicking(false)
@@ -108,7 +108,7 @@ const Empty = function ({
 				</div>
 				<h1>{suggestion ? "Dashboard" : "What would you like to make?"}</h1>
 				<p>{suggestion ? "Keep the tools you use together in one place." :
-					"Open an example, edit it, then save it to your Library to use again."}</p>
+					"Try an example. You’ll find it in Apps when you come back."}</p>
 			</div>
 			{suggestion ? (
 				<>
@@ -116,17 +116,16 @@ const Empty = function ({
 						<Preview item={suggestion.item} />
 						<div className="stack">
 							<div>
-								<small className="eyebrow">{suggestion.item.temporary ? "From your conversation" : "Saved to Library"}</small>
+								<small className="eyebrow">In Apps</small>
 								<h2>{suggestion.item.title}</h2>
 							</div>
-							<p>{suggestion.item.temporary ? "Save this " + noun + " and show it on your dashboard." :
-								"Show this " + noun + " on your dashboard."} Changes will appear in both places.</p>
+							<p>Show this {noun} on your dashboard. Changes will appear in both places.</p>
 							<div className="row">
 								<button className="primary" disabled={busy || adding} onClick={() => add(suggestion.ref)}>
-									<Plus />{suggestion.item.temporary ? "Save & add to dashboard" : "Add to dashboard"}
+									<Plus />Add to dashboard
 								</button>
-								<button className="plain" onClick={() => open(suggestion.conversation ?? suggestion.item.id)}>
-									{suggestion.conversation ? "Open conversation" : "Open " + noun}<ArrowUpRight />
+								<button className="plain" onClick={() => open(suggestion.item.id)}>
+									Open {suggestion.item.title}<ArrowUpRight />
 								</button>
 							</div>
 						</div>
@@ -137,12 +136,12 @@ const Empty = function ({
 							<button disabled={busy || adding} onClick={() => send({ op: "setHome", id: suggestion.ref.resourceId, view: suggestion.ref.viewId })}>
 								<span className="tile task"><Home /></span>
 								<span className="grow"><b>Use this {noun} as Home</b>
-									<small>{suggestion.item.temporary ? "Save it and open it" : "Open it"} first on this device. Your dashboard stays in your Library.</small>
+									<small>Open it first on this device. Your dashboard stays in Apps.</small>
 								</span>
 								<ChevronRight />
 							</button>
 							{more && <button onClick={() => setPicking(true)}>
-								<span className="tile task"><Plus /></span><span className="grow">Choose another item{layouts && " or layout"}</span><ChevronRight />
+								<span className="tile task"><Plus /></span><span className="grow">Choose another app{views && " or view"}</span><ChevronRight />
 							</button>}
 							<button onClick={() => setTrying(true)}>
 								<span className="tile"><Plus /></span>

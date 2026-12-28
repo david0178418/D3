@@ -2,6 +2,7 @@ import type { GuestAccess, GuestEntry } from "./guest-protocol"
 import { isRoot, referenceTo, resolveView } from "./resource-views"
 import type { Invitation, Item, State } from "./shared"
 import { digest } from "./storage"
+import type { SavedTemplate } from "./templates"
 
 // Evaluate independent grants before meeting the permissions of a view's
 // dependencies. Keep separate read/edit deadlines so expiry offline can
@@ -15,18 +16,19 @@ const intersect = function (a: GuestAccess, b: GuestAccess) {
 }
 
 export const sharable = function (item?: Item) {
-	return isRoot(item) && !item.temporary && !(item.kind === "application" && item.received)
+	return isRoot(item) && !(item.kind === "application" && item.received)
 }
 
 export const activeInvitations = function (state: State, now: number) {
 	return (state.invitations ?? []).filter((grant) => !grant.revoked && (!grant.expires || grant.expires > now))
 }
 
-export const guestCatalog = function (items: Item[], grants: Invitation[]) {
+export const guestCatalog = function (items: Item[], grants: Invitation[], templates: SavedTemplate[] = []) {
 	let workspace = none
 	let chats = none
 	const resources = new Map<string, GuestAccess>()
 	const views = new Map<string, GuestAccess>()
+	const designs = new Map<string, GuestAccess>()
 	for (const grant of grants) {
 		const readUntil = grant.expires ?? Number.MAX_SAFE_INTEGER
 		const access = { readUntil, editUntil: grant.access === "edit" ? readUntil : 0 }
@@ -34,7 +36,7 @@ export const guestCatalog = function (items: Item[], grants: Invitation[]) {
 			workspace = union(workspace, access)
 			if (grant.conversations) chats = union(chats, { readUntil, editUntil: 0 })
 		} else if (grant.target) {
-			const map = grant.scope === "resource" ? resources : views
+			const map = grant.scope === "resource" ? resources : grant.scope === "template" ? designs : views
 			map.set(grant.target, union(map.get(grant.target) ?? none, access))
 		}
 	}
@@ -44,7 +46,7 @@ export const guestCatalog = function (items: Item[], grants: Invitation[]) {
 	const byId = new Map(items.map((item) => [item.id, item]))
 	const sources = new Map<string, GuestAccess>()
 	for (const root of items) {
-		if (root.kind === "task" && chats.readUntil) {
+		if (root.kind === "task" && !root.templateDraft && chats.readUntil) {
 			catalog.push({
 				...chats, kind: "chat", key: "chat:" + root.id, id: root.id, resource: root.id,
 				version: Math.max(1, root.messages.length), title: root.title,
@@ -103,6 +105,12 @@ export const guestCatalog = function (items: Item[], grants: Invitation[]) {
 			bindings: view.kind === "application" ? digest(JSON.stringify([
 				view.data, view.bindings.map((b) => [b, sources.has(b.id)]), view.disconnected,
 			])) : undefined,
+		})
+	}
+	for (const { id, design, version, stamp } of templates) {
+		const access = union(workspace, designs.get(id) ?? none)
+		if (access.readUntil) catalog.push({
+			...access, key: "template:" + id, kind: "template", id, resource: id, version, bindings: stamp, title: design.title,
 		})
 	}
 	return { workspace, catalog }

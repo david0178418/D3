@@ -79,7 +79,7 @@ export const ownerSource = function (items: Item[], request: OwnerWrite, now: nu
 		if (!binding?.writable || binding.source !== item)
 			throw new Denied("View access changed. Check the original input.")
 	} else if (mutation.name !== "self" || (item.kind === "data" && item.convertedFrom !== source)) {
-		throw new Denied("Open this record through its application.")
+		throw new Denied("Open this record through its app.")
 	}
 	return item
 }

@@ -12,6 +12,7 @@ import { isRoot, referenceTo, resolveView, viewChoices } from "./resource-views"
 import { latest, type Invitation, type State } from "./shared"
 import { digest, type storage } from "./storage"
 import { MissingHistory } from "./owner-host"
+import { adoptDesign, saveDesign } from "./template-domain"
 
 type Commit = <T>(fn: (draft: State) => T) => T
 
@@ -25,7 +26,7 @@ export const sharedItemIds = function (state: State) {
 	}
 	const ids = new Set<string>()
 	for (const grants of recipients.values()) {
-		for (const entry of guestCatalog(state.items, grants).catalog) ids.add(entry.id)
+		for (const entry of guestCatalog(state.items, grants, state.templates).catalog) ids.add(entry.id)
 	}
 	return [...ids]
 }
@@ -39,10 +40,12 @@ export const serveInvitations = function (state: State, body: unknown, commit: C
 		const active = activeInvitations(draft, now).map((grant) => ({
 			id: grant.id, name: grant.name, scope: grant.scope, target: grant.target, access: grant.access,
 			conversations: grant.conversations, expires: grant.expires, accepted: !!(grant.account || grant.claimedBy),
-			title: grant.target ? draft.items.find((i) => i.id === grant.target)?.title ?? "Removed" : "Entire workspace",
+			title: grant.scope === "template" ? draft.templates?.find((t) => t.id === grant.target)?.design.title ?? "Removed" :
+				grant.target ? draft.items.find((i) => i.id === grant.target)?.title ?? "Removed" : "Entire workspace",
 		}))
 		const roots = draft.items.filter(sharable)
 		const targets = [
+			...(draft.templates ?? []).map(({ id, design }) => ({ id, title: design.title, scope: "template" as const })),
 			...roots.map(({ id, title }) => ({ id, title, scope: "resource" as const })),
 			...viewChoices(draft.items).filter((c) => roots.some((r) => r.id === c.ref.resourceId))
 				.map((c) => ({ id: c.ref.viewId, title: c.title + " · " + c.viewTitle, scope: "view" as const })),
@@ -63,11 +66,13 @@ export const serveInvitations = function (state: State, body: unknown, commit: C
 			throw new Denied("Choose a scope for this invitation.")
 		if (expires && expires <= now) throw new Denied("Choose a time in the future.")
 		const item = draft.items.find((i) => i.id === target)
-		if (scope === "resource" && !sharable(item)) throw new Denied("Choose a saved item.")
+		if (scope === "template" && !draft.templates?.some((template) => template.id === target))
+			throw new Denied("Choose an available template.")
+		if (scope === "resource" && !sharable(item)) throw new Denied("Choose an app.")
 		if (scope === "view" && ((item?.kind !== "application" && item?.kind !== "resource") ||
 			!resolveView(draft.items, referenceTo(item)) ||
 			!sharable(draft.items.find((i) => i.id === referenceTo(item).resourceId))))
-			throw new Denied("Choose an available saved view.")
+			throw new Denied("Choose an available view.")
 		const id = crypto.randomUUID()
 		const code = randomBytes(10).toString("hex")
 		draft.invitations ??= []
@@ -77,12 +82,17 @@ export const serveInvitations = function (state: State, body: unknown, commit: C
 }
 
 const inputsFor = function (state: State, entry: GuestEntry) {
-	if (entry.kind === "chat") return []
+	if (entry.kind === "chat" || entry.kind === "template") return []
 	const inputs = guestInputs(state.items, entry.id, entry.kind === "view" ? entry.version : undefined)
 	return (inputs ?? []).map((input) => ({ ...input, writable: !!entry.editUntil && input.writable }))
 }
 
 const readContent = function (state: State, entry: GuestEntry): GuestContent {
+	if (entry.kind === "template") {
+		const template = state.templates?.find((t) => t.id === entry.id && t.version === entry.version)
+		if (!template) throw new Denied("This template is unavailable.")
+		return { key: entry.key, inputs: [], template, tag: digest(JSON.stringify(template)) }
+	}
 	const item = state.items.find((i) => i.id === entry.id)
 	if (!item) throw new Denied("This item is unavailable.")
 	const inputs = inputsFor(state, entry).map(({ name, source, writable, definition }) => {
@@ -107,6 +117,16 @@ const editWorkspace = function (state: State, edit: GuestEdit, now: number, oper
 	if (state.items.some((item) => item.id === operation))
 		throw new Denied("This operation ID has already been used.")
 	const common = { id: operation, updated: now, life: { pinned: false } }
+	if (edit.op === "editTemplate") {
+		saveDesign(state, edit.design, edit.examples, edit.id, edit.version, edit.stamp)
+		return
+	}
+	if (edit.op === "useTemplate") {
+		const template = state.templates?.find((t) => t.id === edit.id && t.version === edit.version && t.stamp === edit.stamp)
+		if (!template) throw new Denied("Reopen the latest template before creating an app.")
+		adoptDesign(state, template.design, [], now, operation)
+		return
+	}
 	if (edit.op === "create") {
 		state.items.push({ ...common, title: edit.title, kind: "resource", fixed: false, history: [edit.view] })
 		return
@@ -127,7 +147,7 @@ const editWorkspace = function (state: State, edit: GuestEdit, now: number, oper
 			item.updated = now
 			return
 		case "newView":
-			if (!isRoot(item)) throw new Denied("Choose an item for the new layout.")
+			if (!isRoot(item)) throw new Denied("Choose an app for the new view.")
 			state.items.push({
 				...common, kind: "application", title: edit.title, personalFor: item.id,
 				data: viewSource(state.items, item.id)?.id, bindings: [], disconnected: [], history: [edit.program],
@@ -187,20 +207,23 @@ export const visit = function (
 			delete grant.claimedBy
 		}
 		const accepted = grants.filter(owned)
-		const { workspace, catalog } = guestCatalog(draft.items, accepted)
+		const { workspace, catalog } = guestCatalog(draft.items, accepted, draft.templates)
 		const invite = accepted.find((g) => g.id === request.invite)
 		const root = draft.items.find((item) => item.id === invite?.target)
 		const target = invite?.scope === "resource" && isRoot(root) ? root.defaultView ?? root.id : invite?.target
-		const selected = catalog.find((entry) => entry.kind === "view" && (!target || entry.id === target))
+		const selected = catalog.find((entry) => entry.kind === (invite?.scope === "template" ? "template" : "view") &&
+			(!target || entry.id === target))
 			?? catalog.find((entry) => entry.resource === invite?.target)
 		const result: Visit = {
 			workspace, catalog, contents: [], access: accepted.map((g) => g.id), associated: associate, account,
 			selected: selected ? selected.key : undefined,
 		}
 		if (request.edit) {
-			const permission = accepted.find((grant) => grant.scope === "workspace" && grant.access === "edit")
-			if (!permission) throw new Denied("Workspace editing requires a workspace Edit invitation.")
 			const { operation, action } = request.edit
+			const permission = accepted.find((grant) => grant.access === "edit" &&
+				(grant.scope === "workspace" ||
+					(action.op === "editTemplate" && grant.scope === "template" && grant.target === action.id)))
+			if (!permission) throw new Denied("Workspace editing requires a workspace Edit invitation.")
 			// A lost response can be retried on another replica. Copy only the
 			// receipt with the grant, never an additional snapshot of its data.
 			const prior = (draft.invitations ?? []).flatMap((grant) => grant.edits ?? [])
@@ -244,7 +267,7 @@ export const visit = function (
 			} catch (error) {
 				if (!(error instanceof ChooseDestination)) throw error
 				if (input.definition || /^source[0-9]+$/.test(input.name))
-					throw new Denied("Ask the owner to update this layout before adding the entry.")
+					throw new Denied("Ask the owner to update this view before adding the entry.")
 				result.placement = { operation: write.operation, destinations: error.destinations }
 			}
 		}

@@ -19,16 +19,6 @@ export const dashboardCard = function ({ resourceId, viewId }: ViewRef, position
 
 export const dashboardProgram = { html, css, js: js.trim() }
 
-// Existing installations store their starter code verbatim. Recognize the
-// previous copy exactly, without migrating it or matching user edits.
-const previous = html
-	.replace("Keep your work together", "Keep your views together")
-	.replace("Add a list, chart or app from your Library or a conversation.", "Choose a resource from your library or a conversation to get started.")
-	.replace("This dashboard is empty.", "No resources have been added.")
-	.replace("Drag the grip to move a card", "Drag the grip to move a view")
-	.replace("Add to dashboard", "Add resource")
-	.replace("Change item", "Change view")
-
 export const isDashboardProgram = function (program?: Program) {
-	return program?.js === dashboardProgram.js && program.css === css && (program.html === html || program.html === previous)
+	return program?.js === dashboardProgram.js && program.css === css && program.html === html
 }

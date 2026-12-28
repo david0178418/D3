@@ -1,5 +1,7 @@
 import { Denied } from "./bindings"
-import { latest, type Application, type Item, type Resource, type Task } from "./shared"
+import { archive, reopen, settle, type Policy, type Subject } from "./lifecycle"
+import { currentContext } from "./request-context"
+import { awaitingReview, latest, type Item, type Resource, type Task } from "./shared"
 
 export type MessageText = Pick<Task["messages"][number], "role" | "text">
 export type History = { messages: MessageText[]; omitted: number }
@@ -32,15 +34,49 @@ export const editableList = function (item: Resource) {
 	return !item.fixed && !item.choice && !item.defaultView && latest(item).kind === "list"
 }
 
+// Discovery only. This never authorizes an app, attaches its records or
+// chooses a different context when a referenced view becomes unavailable.
+export const conversationApps = function (items: readonly Item[], task: Task): string[] {
+	if (task.templateDraft) return []
+	const ids = new Set(task.apps)
+	const add = function (id?: string) {
+		if (!id) return
+		const item = items.find((i) => i.id === id)
+		if (item?.kind === "resource") ids.add(id)
+		if (item?.kind === "application") ids.add(item.personalFor ?? id)
+	}
+	add(task.source)
+	add(task.proposal?.app)
+	for (const message of task.messages) {
+		for (const context of message.contexts ?? []) add(context)
+		add(message.resource)
+		add(message.recover)
+		add(message.appSuggestion?.revise)
+	}
+	for (const step of task.steps ?? []) add(step.target)
+	return [...ids]
+}
+
+// Apply the same safeguards in the host and the paired browser's local queue.
+export const organizeConversation = function (
+	item: Item, subject: Subject, action: "settle" | "archive" | "reopen", policy: Policy, now: number,
+) {
+	if (action === "reopen") {
+		item.life = reopen(item.life)
+	} else {
+		if (item.kind !== "task") return
+		if (subject.running) throw new Denied("Finish or stop the running action first.")
+		if (awaitingReview(item)) throw new Denied("Apply or decline pending changes first.")
+		item.life = action === "settle" ? settle(subject, policy, now) : archive(subject, policy, now)
+	}
+	if (item.kind === "task") delete item.fulfilledThrough
+}
+
 // A conversational answer can follow an app or checklist without replacing
 // its revision target. Never turn an immutable snapshot into an editable app.
 export const conversationApp = function (items: readonly Item[], task: Task) {
-	const apps = new Map<string, Application | Resource>()
-	for (const item of items) {
-		if ((item.kind === "application" && !item.received && !item.defaultView) ||
-			(item.kind === "resource" && editableList(item)))
-			apps.set(item.id, item)
-	}
-	const id = task.messages.findLast((m) => m.resource && apps.has(m.resource))?.resource ?? task.source
-	return id ? apps.get(id) : undefined
+	const id = currentContext(task)
+	const item = items.find((item) => item.id === id)
+	if ((item?.kind === "application" && !item.received && !item.defaultView) ||
+		(item?.kind === "resource" && editableList(item))) return item
 }

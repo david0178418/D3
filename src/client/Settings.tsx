@@ -26,7 +26,8 @@ export const Settings = function ({
 	const [invite, setInvite] = useState<Result>()
 	const draft = usePreparedPolicy(w)
 	const initial = draft?.policy ?? w.policy
-	const [archive, setArchive] = useState(String(initial.archiveDays))
+	const [timed, setTimed] = useState(initial.archiveDays !== undefined)
+	const [archive, setArchive] = useState(String(initial.archiveDays ?? 30))
 	const [expire, setExpire] = useState(!!initial.deleteDays)
 	const [days, setDays] = useState(String(initial.deleteDays ?? 90))
 	const [existing, setExisting] = useState(draft?.existing ?? false)
@@ -37,7 +38,8 @@ export const Settings = function ({
 	const [loaded, setLoaded] = useState(source)
 	if (source !== loaded) {
 		setLoaded(source)
-		setArchive(String(initial.archiveDays))
+		setTimed(initial.archiveDays !== undefined)
+		setArchive(String(initial.archiveDays ?? 30))
 		setExpire(!!initial.deleteDays)
 		setDays(String(initial.deleteDays ?? 90))
 		setExisting(draft?.existing ?? false)
@@ -45,7 +47,7 @@ export const Settings = function ({
 		setSaved(draft ? "Saved for review. The policy has not changed." : "")
 	}
 	const policy = policySchema.safeParse({
-		archiveDays: archive === "" ? -1 : Number(archive),
+		archiveDays: timed ? (archive ? Number(archive) : NaN) : undefined,
 		deleteDays: expire ? Number(days) : undefined,
 	})
 	const scope = (isLocal(w) ? "offline/" : "connected/") + w.revision + JSON.stringify(policy.data) + existing
@@ -141,10 +143,13 @@ export const Settings = function ({
 					<p>Offline schedules are estimates. Reconnect to review active shares and confirm changes.</p>
 				)}
 				<p>
-					Finishing a conversation removes it from the active list. By default, D3 archives it right away and keeps it
-					indefinitely. Saved items stay in your Library until you delete them.
+					Settled conversations stay in history indefinitely by default. Reply to resume one.
+					Archiving or deleting a conversation always leaves its apps in place.
 				</p>
 				<label>
+					<input type="checkbox" checked={timed} onChange={(e) => setTimed(e.target.checked)} /> Automatically archive settled conversations
+				</label>
+				{timed && <label>
 					Days before archiving{" "}
 					<input
 						type="number"
@@ -153,7 +158,7 @@ export const Settings = function ({
 						value={archive}
 						onChange={(e) => setArchive(e.target.value)}
 					/>
-				</label>
+				</label>}
 				<label>
 					<input type="checkbox" checked={expire} onChange={(e) => setExpire(e.target.checked)} /> Permanently
 					delete eligible conversations after archiving
@@ -182,10 +187,12 @@ export const Settings = function ({
 				)}
 				{policy.success ? (
 					<p>
-						If settled now, archive {date(now + policy.data.archiveDays * 86400000)}.{" "}
-						{expire
-							? "Delete if eligible " + date(now + (policy.data.archiveDays + Number(days)) * 86400000) + "."
-							: "Keep indefinitely."}
+						{policy.data.archiveDays === undefined
+							? "Archive manually. " + (expire ? "Delete eligible conversations " + days + " days after archiving." : "Keep indefinitely.")
+							: <>If settled now, archive {date(now + policy.data.archiveDays * 86400000)}.{" "}
+								{expire
+									? "Delete if eligible " + date(now + (policy.data.archiveDays + Number(days)) * 86400000) + "."
+									: "Keep indefinitely."}</>}
 					</p>
 				) : (
 					<p className="danger">Use whole days. Deletion requires at least one day.</p>
@@ -212,7 +219,7 @@ export const Settings = function ({
 				<div className="row">
 					<button
 						onClick={() => {
-							setArchive("0")
+							setTimed(false)
 							setExpire(false)
 							setExisting(true)
 							setPreview("")
@@ -290,7 +297,7 @@ export const Settings = function ({
 				{!w.shares.length && <p className="muted">No active links.</p>}
 				{w.shares.some((s) => s.mode === "resource") && (
 					<small>
-						Changing Edit to View blocks pending edits. Revoking access removes the shared copy, personal layouts
+						Changing Edit to View blocks pending edits. Revoking access removes the shared copy, personal views
 						and pending edits when the recipient’s D3 connects. Outside copies and data sent to providers
 						cannot be recalled.
 					</small>
@@ -353,7 +360,7 @@ export const Settings = function ({
 			<section className="card stack">
 				<h2>Workspace data</h2>
 				<p>
-					Export includes all messages, side chats, activity, saved versions, images and settings. Keep the
+					Export includes all messages, side chats, activity, saved versions, templates, images and settings. Keep the
 					file private.
 				</p>
 				<div className="row">
@@ -362,7 +369,7 @@ export const Settings = function ({
 							download(
 								"D3-export.json",
 								JSON.stringify(
-									{ items: w.items, policy: w.policy, presets: w.presets, detailed: w.detailed },
+									{ items: w.items, templates: w.templates, appPreferences: w.appPreferences, policy: w.policy, presets: w.presets, detailed: w.detailed },
 									null,
 									2,
 								),

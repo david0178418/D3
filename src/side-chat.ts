@@ -1,5 +1,6 @@
 import { Denied } from "./bindings"
 import { recentMessages, type MessageText } from "./conversation"
+import { currentContext } from "./request-context"
 import {
 	latest,
 	resolveResource,
@@ -18,8 +19,7 @@ type Context = SideChat["context"]
 const changed = "This conversation changed. Review the side chat again."
 
 const parentResource = function (items: Item[], task: Task, through: number) {
-	const last = task.messages.slice(0, through).findLast((m) => m.resource)
-	const id = last?.resource ?? task.source
+	const id = currentContext({ messages: task.messages.slice(0, through), source: task.source })
 	return resolveResource(
 		items,
 		items.find((item) => item.id === id),
@@ -100,7 +100,11 @@ export const finishSide = function (state: State, job: SideJob, result: SideResu
 	const chat = task?.kind === "task" && task.sideChats?.find((c) => c.id === job.id)
 	if (!chat || chat.turns.length !== job.version) return
 	const turn = runningTurn(chat)
-	if (turn) turn.result = result
+	if (turn && task?.kind === "task") {
+		turn.result = result
+		task.unread = true
+		task.updated = Date.now()
+	}
 }
 
 export const manageSide = function (task: Task, action: Extract<Action, { op: "stopSide" | "deleteSide" }>) {

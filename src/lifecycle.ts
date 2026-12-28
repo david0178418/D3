@@ -7,7 +7,7 @@ export type Life = {
 	deleteAt?: number
 }
 
-export type Policy = { archiveDays: number; deleteDays?: number }
+export type Policy = { archiveDays?: number; deleteDays?: number }
 
 export type Subject = {
 	permanent?: boolean
@@ -25,7 +25,7 @@ const day = 86_400_000
 
 export const section = function (life: Life, now: number) {
 	if (life.settledAt !== undefined) {
-		return (life.archiveAt ?? life.settledAt) <= now ? "archive" : "settled"
+		return life.archiveAt !== undefined && life.archiveAt <= now ? "archive" : "settled"
 	}
 	return life.snoozeUntil !== undefined && life.snoozeUntil > now ? "snoozed" : "active"
 }
@@ -47,14 +47,18 @@ const protections = function (subject: Subject, required: boolean) {
 const schedule = function (life: Life, protectedNow: boolean, now: number, policy?: Policy): Life {
 	const { pinned, settledAt } = life
 	if (settledAt === undefined) return life
-	if (policy && (!Number.isSafeInteger(policy.archiveDays) || policy.archiveDays < 0)) {
+	if (policy?.archiveDays !== undefined && (!Number.isSafeInteger(policy.archiveDays) || policy.archiveDays < 0)) {
 		throw new Error("Choose a whole number of days before archiving.")
 	}
 
-	const archiveAt = policy ? settledAt + policy.archiveDays * day : (life.archiveAt ?? settledAt)
+	// Applying a new timer can cancel a future archive without moving already
+	// archived work back into the settled list.
+	const archiveAt = !policy || (life.archiveAt !== undefined && life.archiveAt <= now)
+		? life.archiveAt
+		: policy.archiveDays === undefined ? undefined : settledAt + policy.archiveDays * day
 	const settled = { pinned, settledAt, archiveAt }
 	const deleteDays = policy ? policy.deleteDays : life.deleteDays
-	if (deleteDays === undefined) return settled
+	if (deleteDays === undefined || archiveAt === undefined) return settled
 	if (!Number.isSafeInteger(deleteDays) || deleteDays < 1) {
 		throw new Error("Keep archived work for at least one whole day before deletion.")
 	}
@@ -81,6 +85,18 @@ export const settle = function (subject: Subject, policy: Policy, now: number): 
 	)
 }
 
+export const archive = function (subject: Subject, policy: Policy, now: number): Life {
+	if (subject.permanent) return subject.life
+	if (subject.running) throw new Error("Finish or stop the running action before archiving.")
+	if (section(subject.life, now) === "archive") return subject.life
+	return schedule(
+		{ pinned: subject.life.pinned, settledAt: subject.life.settledAt ?? now, archiveAt: now },
+		protections(subject, false).length > 0,
+		now,
+		policy,
+	)
+}
+
 // Supply all of one owner's work, including hidden and archived items. Preview
 // and commit use the same calculation. Persist the returned timers after each
 // change to pins, decisions, shares or references and before any cleanup.
@@ -92,8 +108,7 @@ export const refresh = function (
 	const required = new Set(subjects.flatMap((subject) => subject.requires.filter((id) => id !== subject.id)))
 	return Object.fromEntries(
 		subjects.map((subject) => {
-			// Resources have no independent retention timer. Unsaved results
-			// leave with their conversation, including on automatic cleanup.
+			// Only conversations participate in retention schedules.
 			if (subject.permanent) {
 				const { pinned, snoozeUntil } = subject.life
 				return [subject.id, { life: { pinned, snoozeUntil }, reasons: [], due: false }]

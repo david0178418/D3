@@ -2,12 +2,11 @@ import { createContext, useContext, useState, type ReactNode } from "react"
 import { createPortal } from "react-dom"
 import { ArrowRight, LockKeyhole, Plus } from "lucide-react"
 import { isDashboardProgram } from "../dashboard/program"
-import { itemType } from "./item-labels"
+import { itemType, viewName } from "./item-labels"
 import type { ViewPath } from "../applications"
 import { canEdit, currentProgram } from "../bindings"
 import { builtinProgram } from "../builtin-program"
 import {
-	isRoot,
 	referenceTo,
 	resolveEmbedded,
 	viewChoices,
@@ -38,20 +37,18 @@ export const ResourcePicker = function ({
 	const [search, setSearch] = useState("")
 	const examples = useContext(PickerExamples)
 	const remote = useRemoteChoices(items, parent.received ? undefined : index, search, reload, ancestors)
-	const owner = parent.personalFor ? items.find((i) => i.id === parent.personalFor) : parent
 	const seen = new Set<string>()
 	const dashboard = isDashboardProgram(parent.history.at(-1))
-	const saves = isRoot(owner) && !owner.temporary
-	const layouts = new Map<string, number>()
+	const views = new Map<string, number>()
 	const available = viewChoices(items, parent).flatMap(choice => {
 		const { ref } = choice
 		if (seen.has(ref.viewId)) return []
 		seen.add(ref.viewId)
 		const view = resolveEmbedded(items, parent, ref)
 		if (!view || ancestors.includes(view.id)) return []
-		layouts.set(ref.resourceId, (layouts.get(ref.resourceId) ?? 0) + 1)
+		views.set(ref.resourceId, (views.get(ref.resourceId) ?? 0) + 1)
 		const item = items.find(i => i.id === ref.resourceId)
-		return [{ ...choice, type: itemType(item ?? view) }]
+		return [{ ...choice, viewTitle: viewName(view), type: itemType(item ?? view) }]
 	})
 	const choices = available.filter(({ title, viewTitle, type }) =>
 		[title, viewTitle, type].join(" ").toLowerCase().includes(search.trim().toLowerCase()))
@@ -67,7 +64,7 @@ export const ResourcePicker = function ({
 	// originates in a deeply embedded view. Only the chosen IDs cross the port.
 	return createPortal(
 		<Modal title="Choose what to add" close={() => choose(null)}>
-			{dashboard && <p>Choose a list, chart or app. Removing it from the dashboard later keeps it in your Library.</p>}
+			{dashboard && <p>Choose an app and view. Removing it from the dashboard later keeps it in Apps.</p>}
 			<input
 				type="search"
 				placeholder="Search by name or type"
@@ -76,18 +73,17 @@ export const ResourcePicker = function ({
 			/>
 			{choices.length || remote.length ? (
 				<div className="rows view-choices">
-					{choices.map(({ ref, title, viewTitle, type, temporary }) => (
+					{choices.map(({ ref, title, viewTitle, type }) => (
 						<button key={ref.viewId} onClick={() => choose(ref)}>
 							<span className="grow">
 								<b>{title}</b>
 								<small>
 									{type}
-									{(layouts.get(ref.resourceId) ?? 0) > 1 && " · " + (ref.viewId === ref.resourceId ? "Original layout" : viewTitle)}
-									{temporary && " · From a conversation"}
+									{(views.get(ref.resourceId) ?? 0) > 1 && " · " + viewTitle}
 								</small>
 							</span>
 							{dashboard ? (
-								<span className="add-label"><Plus /> {temporary && saves ? "Save & add" : "Add"}</span>
+								<span className="add-label"><Plus /> Add</span>
 							) : <ArrowRight />}
 						</button>
 					))}
@@ -102,10 +98,7 @@ export const ResourcePicker = function ({
 				<LockKeyhole />
 				<span className="grow">
 					{dashboard ? "Sharing this dashboard won’t give anyone access to the items you add." :
-						<>“{parent.title}” receives only the selected IDs. Sharing it won’t grant access to the original.
-							{saves && choices.some(choice => choice.temporary) &&
-								" If the app saves a link to a conversation result, D3 keeps that result in your Library."}
-						</>}
+						<>“{parent.title}” receives only the selected IDs. Sharing it won’t grant access to the original.</>}
 				</span>
 			</small>
 		</Modal>,

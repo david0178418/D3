@@ -1,6 +1,7 @@
-import { itemType } from "./item-labels"
+import { AppIcon, iconName } from "./AppIcons"
+import { itemType, viewMatches, type Entry } from "./item-labels"
 import { useContext, useMemo, useState } from "react"
-import { AppWindow, Check, ChevronRight, CloudDownload, Database, Layers3, MessageSquare } from "lucide-react"
+import { Check, ChevronRight, CloudDownload, Database, MessageSquare } from "lucide-react"
 import { section } from "../lifecycle"
 import type { Item, Workspace } from "../shared"
 import { date } from "./api"
@@ -8,65 +9,50 @@ import { OfflineContext } from "./connection"
 import { clearRecent, setOfflinePin, openDependency, type Copy } from "./offline"
 import { cacheLayout } from "./SelectiveCache"
 
-export const remoteRows = function (w: Workspace, tab: string, query: string, now: number) {
+type Matches = ReadonlyMap<string, Entry>
+export const remoteRows = function (w: Workspace, tab: string, query: string, now: number, matches: Matches) {
 	if (!w.index) return []
 	const local = new Set(w.items.map((item) => item.id))
 	return w.index
 		.filter((item) => {
 			if (local.has(item.id) || (item.expires !== undefined && item.expires <= now))
 				return false
-			// Search includes work still in a conversation. Attached data and
-			// personal layouts are always reached through the item they belong to.
-			if (item.hidden && (!query || item.kind === "data" || item.personalFor)) return false
-			if (query) return [item.title, itemType(item)].join(" ").toLowerCase().includes(query)
+			if (item.hidden) return false
+			if (query) return [item.title, itemType(item)].join(" ").toLowerCase().includes(query) ||
+				matches.has(item.id)
 			const where = section(item.life, now)
 			if (tab === "Conversations") return where === "active" && item.kind === "task"
-			if (tab === "Resources") return where === "active" && item.kind !== "task"
 			return where === tab.toLowerCase()
 		})
 		.sort((a, b) => b.updated - a.updated)
 }
 
 export const SelectiveRows = function ({
-	w,
-	tab,
-	query,
-	now,
+	rows,
+	matches,
 	open,
 	offline,
 }: {
-	w: Workspace
-	tab: string
-	query: string
-	now: number
-	open: (id: string) => void
+	rows: ReturnType<typeof remoteRows>
+	matches: Matches
+	open: (id: string, page?: string, chat?: string, view?: string) => void
 	offline: boolean
 }) {
-	const rows = remoteRows(w, tab, query, now)
 	if (!rows.length) return null
 	return (
 		<div className="rows">
 			{rows.map((item) => {
-				const conversation = item.hidden && w.index?.find(entry =>
-					entry.kind === "task" && item.dependencies.includes(entry.id))
-				const Icon =
-					item.kind === "task"
-						? MessageSquare
-						: item.kind === "application"
-							? AppWindow
-							: item.kind === "data"
-								? Database
-								: Layers3
+				const match = matches.get(item.id)
 				return (
 					<div key={item.id} className="library-entry">
-						<button className="grow" onClick={() => open(conversation ? conversation.id : item.id)}>
-							<span className={"tile " + item.kind}>
-								<Icon />
-							</span>
+						<button className="grow" onClick={() => open(item.id, "Home", undefined, match?.id)}>
+							{item.kind === "task" || item.kind === "data"
+								? <span className={"tile " + item.kind}>{item.kind === "task" ? <MessageSquare /> : <Database />}</span>
+								: <AppIcon icon={iconName(item)} />}
 							<span className="grow">
 								<b>{item.title}</b>
 								<small>
-									{itemType(item)} · {item.hidden && "In conversation · "}
+									{item.unread && "Unread · "}{match ? "View · " + match.title : itemType(item)} ·{" "}
 									{offline ? "Reconnect to open" : "On desktop"} · {date(item.updated)}
 								</small>
 							</span>
@@ -172,7 +158,7 @@ export const SelectiveStorage = function ({ copy, reload }: Props) {
 				<b>{size(usage.recentBytes)}</b>
 			</div>
 			<p>
-				Home and offline pins include their inputs and layouts. Older unpinned items may be cleared when space
+				Home and offline pins include their inputs and views. Older unpinned items may be cleared when space
 				runs low.
 			</p>
 			{copy.cache.pins.map((id) => (
@@ -209,6 +195,8 @@ export const useRemoteChoices = function (
 	const local = new Set(items.map((item) => item.id))
 	const more = new Set(index.flatMap((i) => (i.personalFor && !local.has(i.id) ? [i.personalFor] : [])))
 	const query = search.trim().toLowerCase()
+	const now = Date.now()
+	const views = viewMatches(index.filter(entry => !entry.expires || entry.expires > now), query)
 	return index
 		.filter(
 			(entry) =>
@@ -216,10 +204,10 @@ export const useRemoteChoices = function (
 				(entry.kind === "application" || entry.kind === "resource") &&
 				(!local.has(entry.id) || more.has(entry.id)) &&
 				!exclude.includes(entry.id) &&
-				(!entry.expires || entry.expires > Date.now()) &&
-				[entry.title, itemType(entry)].join(" ").toLowerCase().includes(query),
+				(!entry.expires || entry.expires > now) &&
+				(views.has(entry.id) || [entry.title, itemType(entry)].join(" ").toLowerCase().includes(query)),
 		)
-		.map(({ id, title, hidden }) => (
+		.map(({ id, title }) => (
 			<button
 				key={"load-" + id}
 				className="row"
@@ -236,7 +224,6 @@ export const useRemoteChoices = function (
 				<span className="grow">
 					<b>
 						{title}
-						{hidden && " · In conversation"}
 					</b>{" "}
 					<small>
 						{offline
@@ -244,7 +231,7 @@ export const useRemoteChoices = function (
 							: loading === id
 								? "Loading…"
 								: local.has(id)
-									? "Load other layouts"
+									? "Load other views"
 									: "Load item"}
 					</small>
 				</span>

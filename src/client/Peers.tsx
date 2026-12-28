@@ -122,7 +122,7 @@ export const Peers = function ({ reload }: { reload?: () => Promise<void> }) {
 							<h3>Review conflicting changes in {workspace.name}</h3>
 							<p>Choose which version to keep on all desktops. Other changes continue to sync.</p>
 							{!!recoverable.length && <>
-								<p>The app, its layouts and entries stay together. Save any other version you want before choosing.</p>
+								<p>The app, its views and entries stay together. Save any other version you want before choosing.</p>
 								<small className="danger">Workspace guests can see saved copies. Copies have no outside connections.</small>
 							</>}
 							{choices.map((choice, index) => (

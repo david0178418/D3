@@ -34,7 +34,7 @@ export const historyView = function (items: Item[], app: Application, version: n
 
 export const restoreLayout = function (items: Item[], app: Application, version: number, now: number) {
 	const { program, works } = historyView(items, app, version)
-	if (!works) throw new Denied("The earlier layout no longer fits these records. Recover a separate copy instead.")
+	if (!works) throw new Denied("The earlier view no longer fits these records. Recover a separate copy instead.")
 	const previous = app.history.length
 	for (const name of ["self", ...app.bindings.map((b) => b.name)]) {
 		const stamp = layoutStamp(app, name, version)

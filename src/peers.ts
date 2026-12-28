@@ -245,7 +245,7 @@ export const createPeers = function (options: PeerOptions) {
 		if (list().some((w) => w.id === workspaceId) || copied.packet.revision !== revision)
 			throw new Denied(changed)
 		const initial: State = {
-			items: [], shares: [], devices: [], detailed: false, presets: [], policy: { archiveDays: 0 },
+			items: [], shares: [], devices: [], detailed: false, presets: [], policy: {},
 			home: copied.home,
 		}
 		applyData(initial, snapshot.data)
@@ -358,7 +358,7 @@ export const createPeers = function (options: PeerOptions) {
 				options.add(crypto.randomUUID(), workspace.name.slice(0, 69) + " (detached)", copy)
 			} else if (list().length === 1) {
 				const fresh: State = {
-					items: [], shares: [], devices: [], detailed: false, presets: [], policy: { archiveDays: 0 },
+					items: [], shares: [], devices: [], detailed: false, presets: [], policy: {},
 				}
 				initializeHome(fresh, Date.now())
 				options.add(crypto.randomUUID(), "My workspace", fresh)

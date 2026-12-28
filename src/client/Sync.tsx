@@ -75,7 +75,7 @@ export const Sync = function ({ copy, reload, offline }: { offline: boolean } & 
 							</small>
 						)}
 						{target?.viewChanged && target.writable && !target.destinations && (
-							<small>The layout changed. Check this input on the original item before applying.</small>
+							<small>The view changed. Check this input on the original app before applying.</small>
 						)}
 						{target?.schemaChanged && !target.destinations && (
 							<small>
@@ -331,20 +331,21 @@ export const Recovery = function ({ copy, reload, live }: Props & { live: Worksp
 							<label>
 								<input type="checkbox" checked={settings} onChange={(e) => setSettings(e.target.checked)} />{" "}
 								Replace activity preferences, snooze presets and future retention settings with those from the
-								file ({stage.confirmed.policy.archiveDays} days to archive,{" "}
+								file ({stage.confirmed.policy.archiveDays === undefined ? "manual archive" : stage.confirmed.policy.archiveDays + " days to archive"},{" "}
 								{stage.confirmed.policy.deleteDays ?? "never"} to delete)
 							</label>
 							{reviewed !== live.revision && <p>Workspace changed. Select the file again to review.</p>}
 							<button
 								disabled={busy || reviewed !== live.revision || !!copy.pending.length}
 								onClick={async () => {
-									const { workspaceId, checkpoint, items, policy, presets, detailed } = stage.confirmed
+									const { workspaceId, checkpoint, items, templates, policy, presets, detailed } = stage.confirmed
 									setBusy(true)
 									try {
 										const request = restoreSchema.parse({
 											workspaceId,
 											checkpoint,
 											items,
+											templates,
 											policy,
 											presets,
 											detailed,

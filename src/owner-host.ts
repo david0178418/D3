@@ -1,4 +1,5 @@
 import { Denied } from "./bindings"
+import { usedApp } from "./app-preferences"
 import { ownerSource, replay } from "./delivery"
 import { ownerWriteSchema, ownerActionSchema, projectOwnerAction } from "./owner-protocol"
 import { writeSource } from "./records"
@@ -54,6 +55,7 @@ export const saveOwnerChange = function (
 			)
 			const upstream =
 				source.kind === "data" && !!source.replica?.pending.some((p) => p.operation === operation)
+			usedApp(draft, request.path?.at(-1)?.id ?? request.source, now)
 			return { row, upstream }
 		},
 		{ operation, digest: fingerprint },

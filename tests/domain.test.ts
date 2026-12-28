@@ -15,6 +15,7 @@ import {
 	type Task,
 } from "../src/shared"
 import { storage } from "../src/storage"
+import { section } from "../src/lifecycle"
 import { finishSide, sideContext } from "../src/side-chat"
 
 const now = Date.UTC(2026, 0, 1)
@@ -48,7 +49,6 @@ const sample = function (example: "compare" | "list") {
 	const task = state.items.find((i) => i.kind === "task")
 	const resource = state.items.find((i) => i.kind === "resource")
 	if (!task || !resource) throw Error("Sample did not produce a task and resource")
-	owner(state, { op: "keep", id: resource.id, version: 1 })
 	return { state, task, resource }
 }
 
@@ -178,7 +178,7 @@ test("an app suggestion keeps the approved prompt across guest replies without c
 		op: "run",
 		task: task.id,
 		prompt,
-		request: { via: "ollama", model: "local", permission: "remember", historyThrough: task.messages.length, temporary: false },
+		request: { via: "ollama", model: "local", permission: "remember", historyThrough: task.messages.length },
 	})
 	if (!job || "parent" in job || "references" in job) throw Error("Missing conversation request")
 	respond(state, link, decision, now)
@@ -186,7 +186,7 @@ test("an app suggestion keeps the approved prompt across guest replies without c
 		title: "Dashboard",
 		reply: "I can build a dashboard.",
 		appSuggestion: { requestIndex: job.requestIndex },
-	}, now, job.temporary)
+	}, now)
 	const suggestion = task.messages.at(-1)?.appSuggestion
 	if (!suggestion) throw Error("Missing app suggestion")
 	expect(task.messages[suggestion.requestIndex]?.text).toBe(prompt)
@@ -337,7 +337,79 @@ test("stopping a side chat cannot stop its parent or let a late reply overwrite 
 	expect(JSON.stringify(state)).not.toContain("Current reply")
 })
 
-test("a saved resource survives automatic deletion of its conversation and old retention deadlines", () => {
+test("a fulfilled answer stays readable until a reply reopens it, with no timer until explicit archive", () => {
+	const { state, task, resource } = sample("list")
+	state.policy = { deleteDays: 7 }
+	const reply = function () {
+		owner(state, {
+			op: "run", task: task.id, prompt: "What's left?",
+			request: { via: "ollama", model: "local", permission: "once", historyThrough: task.messages.length },
+		})
+	}
+	reply()
+	finish(state, task, { title: "Groceries", reply: "Four items", answer: true, fulfilled: true }, now)
+	maintain(state, now)
+	expect(task.unread).toBeTrue()
+	owner(state, { op: "read", id: task.id, updated: now - 1 })
+	expect(task.unread).toBeTrue()
+	owner(state, { op: "read", id: task.id, updated: now })
+	expect(task.unread).toBeUndefined()
+	expect(section(task.life, now + 365 * day)).toBe("settled")
+	expect(task.life.deleteAt).toBeUndefined()
+	reply()
+	expect(section(task.life, now)).toBe("active")
+	finish(state, task, { title: "Groceries", reply: "Which trip?", clarify: true, fulfilled: true }, now)
+	maintain(state, now)
+	expect(section(task.life, now)).toBe("active")
+	owner(state, { op: "life", action: "settle", id: task.id })
+	owner(state, { op: "life", action: "archive", id: task.id })
+	expect(section(task.life, now)).toBe("archive")
+	maintain(state, now + 7 * day)
+	expect(state.items.map(item => item.id)).toEqual([resource.id])
+})
+
+test("an older completion waiting on a side chat cannot settle a later request", () => {
+	const { state, task } = sample("list")
+	state.policy = {}
+	const ask = function () {
+		owner(state, {
+			op: "run", task: task.id, prompt: "How many?",
+			request: { via: "ollama", model: "local", permission: "once" },
+		})
+	}
+	ask()
+	const side = askSide(state, task, "Check this total")
+	finish(state, task, { title: "Count", reply: "Four", answer: true, fulfilled: true }, now)
+	maintain(state, now)
+	expect(section(task.life, now)).toBe("active")
+	ask()
+	finishSide(state, side, { reply: "Four" })
+	finish(state, task, { title: "Count", reply: "Which one?", clarify: true }, now)
+	maintain(state, now)
+	expect(section(task.life, now)).toBe("active")
+})
+
+test("a decision can finish a pending answer but a reply based on the earlier conversation cannot settle it", () => {
+	for (const beforeReply of [true, false]) {
+		const { state, task, resource } = sample("compare")
+		state.policy = {}
+		owner(state, {
+			op: "run", task: task.id, prompt: "Describe these choices.",
+			request: { via: "ollama", model: "local", permission: "once", historyThrough: task.messages.length },
+		})
+		const choose = function () { owner(state, { ...decision, id: resource.id }) }
+		if (beforeReply) choose()
+		finish(state, task, { title: "Colors", reply: "Green and orange.", answer: true, fulfilled: true }, now)
+		maintain(state, now)
+		expect(section(task.life, now)).toBe("active")
+		if (!beforeReply) {
+			choose()
+			expect(section(task.life, now)).toBe("settled")
+		}
+	}
+})
+
+test("an app survives automatic deletion of its conversation and old retention deadlines", () => {
 	const { state, task, resource } = sample("list")
 	owner(state, { op: "policy", policy: { archiveDays: 0, deleteDays: 1 }, existing: false, revision })
 	resource.life = { pinned: false, settledAt: now, archiveAt: now, deleteAt: now + day, deleteDays: 1 }

@@ -72,6 +72,7 @@ export const initializeHome = function (state: State, now: number) {
 // workspace. Never count an edited starter as an empty workspace.
 const starter = createDashboard({ items: [] }, 0)
 export const canImport = function (state: State) {
+	if (state.templates?.length) return false
 	if (!state.items.length) return true
 	if (state.items.length !== 2 || state.shares.length) return false
 	const root = state.items.find((i) => i.id === state.home?.resourceId)

@@ -259,7 +259,7 @@ export const Sharing = function ({ workspace, item, view, send }: SharingProps &
 		{(invites || reusable || full) && <details className="share-advanced">
 			<summary>Advanced options</summary>
 			{invites && <Option icon={PanelsTopLeft} title="Just this view"
-				detail={"Invite one person to use " + active.title + " and the data this layout needs."}
+				detail={"Invite one person to use " + active.title + " and the data this view needs."}
 				choose={() => setChoice("view")} />}
 			{invites && full && <Option icon={Layers} title="All data and related views" tone="amber"
 				detail="Give one person every record, including hidden entries, future changes and views they can open."
@@ -364,7 +364,7 @@ const ReusableLink = function ({ workspace, item, send, direct, initial }: Shari
 					<CopyField label="Link" value={created.link} />
 					<CopyField label="Access code" value={created.code} />
 					{direct && (
-						<p>Open the link in a browser or go to Library → Resources → Open shared item in D3 and paste both.</p>
+						<p>Open the link in a browser or go to Apps → Open shared item in D3 and paste both.</p>
 					)}
 					<button
 						onClick={() => {
@@ -848,7 +848,7 @@ const Invitation = function ({
 							{guest.mode === "resource" && (
 								<p className="muted">
 									Using the owner’s default view. For offline access and personal views, enter the invitation
-									link and code in your own D3 under Library → Resources → Open shared item.
+									link and code in your own D3 under Apps → Open shared item.
 								</p>
 							)}
 							{guest.mode === "application" || guest.mode === "resource" ? (

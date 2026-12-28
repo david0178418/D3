@@ -6,8 +6,8 @@ import { latest, type DataResource, type Resource } from "./shared"
 // Review and inference share this projection. Record numbers identify positions
 // in this snapshot only. Neither storage IDs nor old versions leave D3.
 export const recordInput = function (source: DataResource | Resource, prompt: string) {
-	if (source.kind === "resource" && (source.temporary || latest(source).kind === "compare"))
-		throw new Denied("Choose a saved list, chart, document or application.")
+	if (source.kind === "resource" && latest(source).kind === "compare")
+		throw new Denied("Choose a list, chart, document or app.")
 	const values = source.kind === "data" ? records(source).filter((r) => !r.collection).map((r) => r.values) : legacyValues(latest(source))
 	return {
 		request: prompt,

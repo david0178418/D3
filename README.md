@@ -4,27 +4,33 @@ Turn a request into a tool you can use again. Compare two images, ask someone to
 
 D3 is a preview for small personal workspaces. Start with the desktop. Find packaged builds and their companion link in [GitHub releases](https://github.com/david0178418/D3/releases), or [build from source](#build-from-source). Local use and private network pairing work without a D3 account.
 
-**Coming from 0.4 or earlier?** Before upgrading, sync any pending browser edits or export a private recovery file with the old client. Install the new desktop on each computer, pair browsers again and replace old invitations. The new client leaves earlier browser data in place without importing it.
+**This pre-release uses a new workspace format.** Start with a new workspace in a fresh, private `D3_HOME` directory and a separate browser profile. There is no migration from earlier previews. Finish syncing older edits with the matching old client and keep the original data directory and private exports. Use this build on all participating desktops and browsers, pair again and issue new invitations.
 
 ## Try an example
 
 With a packaged build, run `D3-windows-x64.exe` on Windows. This portable app extracts its runtime to a temporary directory at launch. On Linux, run `chmod +x D3-linux-x64.AppImage` and open it. If FUSE is unavailable, try `./D3-linux-x64.AppImage --appimage-extract-and-run`. No account, CLI or model is needed for the examples.
 
-1. On a fresh **Home**, choose **Organize a list**. Use **Choose group** next to Coffee to pick an aisle or add one. Check an item off. Choose **Save list** to keep it even if you delete the conversation.
-2. Return to **Home** and choose **Add to dashboard**. Open **New conversation → Chart a budget**. Back on the dashboard, choose **Add to dashboard** and **Save & add** beside Monthly budget. Drag the grip to rearrange the cards or a corner to resize one.
-3. Try **Compare images** in a new conversation. Drag the divider to compare both images. To ask someone else before choosing, select **Save and share → Request a decision**. Review the preview and choose **Create link and code**. Send the link and code separately. Their choice and note appear in the original conversation.
+1. On a fresh **Home**, choose **Organize a list**. Use **Choose group** next to Coffee to pick an aisle or add one. Check an item off. Open **Apps** to find the same list with your edits.
+2. Return to **Home** and choose **Add to dashboard**. Open **New conversation → Chart a budget**. Back on the dashboard, choose **Add to dashboard** and **Add** beside Monthly budget. Drag the grip to rearrange the cards or a corner to resize one.
+3. Try **Compare images** in a new conversation. Drag the divider to compare both images. To ask someone else before choosing, select **Share → Request a decision**. Review the preview and choose **Create link and code**. Send the link and code separately. Their choice and note appear in the original conversation.
 
-Use **Search all work** to find a checklist, chart, document, app or conversation by name. You can also browse saved items under **Library → Resources**. Expand **Library** for **Snoozed** and **Archive**. D3 remembers whether you left it expanded.
+### Find and organize apps
+
+On a phone, **Home**, **Apps** and **Conversations** are at the bottom of the screen. Inside an app, tap **D3** beside its title to ask a question, share it, manage it or go elsewhere. On desktop, navigation stays in the sidebar. **Ask D3**, **Share** and **More** sit beside the app.
+
+Start with **Apps → New app → Describe what you want** to open the finished app as soon as it’s ready. When you start in a conversation, you can use the result there and open it in **Apps**. D3 keeps each completed app, including built-in examples, independently of the conversation. A preview, failed build or unaccepted proposal adds nothing to Apps.
+
+- Star an app for quick access in **Favorites**. **Recent** follows the apps you open or work in. Stars and recent use belong to you in that workspace. They’re independent of offline pins, conversation pins and Home.
+- **All apps** lists apps alphabetically. Search for an app or one of its views. From **More** on desktop or **D3** on a phone, choose **Rename or change icon**, **Make a copy** or **Snooze** where available. Snoozing hides the app from Favorites and Recent until it returns. Find it under All apps or **Library → Snoozed**.
+- Use **Search all work** for a broader search, including conversations. On a phone outside an app, tap **D3** to open the sidebar with workspace selection, Library and Settings.
 
 ### Choose Home
 
-A fresh dashboard offers examples and a place to type a request. When you return after making something, you can add it to the empty dashboard or use it as Home. Both choices save a result that only lives in its conversation.
+A fresh dashboard offers examples and a place to type a request. After making something, you can put it on the dashboard or use it as Home. On a populated dashboard, **Change app or view** changes a card and **Remove** leaves the app in Apps. **Make a copy** creates an independent dashboard with live connections to the same sources.
 
-On a populated dashboard, **Change item** lets you choose a different item or layout for a card. **Remove** leaves the item in your Library. **Dashboard options → More → Make a copy** creates an independent dashboard. Upgrading an older workspace brings existing pins into the starter dashboard and keeps saved items, including ones with old deletion timers.
+Open an app, select a view beside the title if there’s more than one, then choose **More → Set as Home** on desktop or **D3 → Set as Home** on a phone. Each card and Home remember their own view even if you later change which one opens first from Apps. To switch back, find Dashboard in Apps and set it as Home. If Home becomes unavailable, open Apps to choose a replacement.
 
-Open a saved item and choose **Set as Home**. If it has multiple layouts, select one under **More** first. Each dashboard card and Home remember their own layout, even if you later change which one opens first from the Library. Search for Dashboard and set it as Home to switch back. If Home becomes unavailable, open another saved item or conversation to choose a replacement.
-
-Home is specific to each device and workspace. A newly paired browser starts with the desktop's choice. Set a list as Home on your phone and keep the dashboard on your computer. Changes to the list or dashboard itself follow the workspace.
+Home is specific to each device and workspace. A newly paired browser starts with the desktop’s choice. Set a list as Home on your phone and keep the dashboard on your computer. Changes to the list or dashboard itself follow the workspace.
 
 ### Workspaces and desktop settings
 
@@ -90,11 +96,15 @@ Start [Ollama](https://ollama.com/download) on the same computer and install a l
 - Try “Group my list by aisle. Milk and butter are in Dairy, pears are in Produce. Add coffee too.” Review the assignments. D3 checks proposed groups against short excerpts and saved corrections. Ambiguous notes can still lead to errors.
 - Ask for a bar chart, text document or calculation. The model selects a tool and supplies data. D3 validates it and renders it in a restricted frame. Adjustments work without further model calls.
 
-### Follow-ups
+### Start or continue a conversation
 
-Type a follow-up in the same conversation. For an example, first choose **Continue conversation**. Sending a request includes your prompt, recent messages and the selected item’s current text, rows or chart data. Open **Previous messages** to see the exact text, including D3’s replies and any guest responses. D3 keeps whole messages in order, up to 20,000 characters, and shows how many older messages it leaves out. Image attachments, activity, side chats and other conversations stay private. To start fresh with the same list, open it and choose **Start a new conversation with this list**.
+**New conversation** starts without an app attached, even when an app is Home. **Ask D3** inside an app starts a fresh request about the selected view. Opening the panel sends nothing. You can close it and return to an unsent draft. D3 creates a conversation when you submit the first request.
 
-Choose **Send** or press **Ctrl+Enter** (**Cmd+Enter** on Mac) to send immediately to the selected provider. Use **Stop** to interrupt a running request.
+Use **Include an app** to add context. Check the names and views, adjust **Include entries** or choose **Remove** before sending. For ordinary messages, **Send** goes directly to the selected provider. With an app attached, **Review request** shows what will go to the provider, including any hidden entries. **Allow once** approves that request. **Ctrl+Enter** (**Cmd+Enter** on Mac) follows the same send or review path. **Stop** interrupts a running request.
+
+To continue, open **Conversations** or choose **Conversation history** in any app the discussion involved. The same conversation can appear in several app histories. This gives no extra access to an app or its messages. Check the current app context and **Previous messages** before you reply. D3 includes whole recent messages in order, up to 20,000 characters, and shows how many it omits. This can include D3’s replies and guest responses. Earlier image attachments, activity, side chats and other conversations are excluded.
+
+One request can include several changes. For example, ask to add milk to Groceries and create a view grouped by aisle. Check each proposed action and its target. For an app or view, use **Adjust request or destination** to correct the prompt or choose where the result belongs. You can approve or decline parts separately. Reviewing a question does not authorize changes to your records.
 
 Python calculations are unavailable on Windows. On Linux, Python runs only when the Linux isolation probe succeeds. It requires system Python 3, user namespaces, Bubblewrap with nested namespaces disabled, libffi 8 and libseccomp 2. A fresh temporary filesystem, syscall restrictions and resource limits restrict each run. Printed text becomes a document. Scratch files disappear. If isolation fails, Settings explains why calculations are disabled. Other tools still work.
 
@@ -110,31 +120,41 @@ Close the panel to leave a chat running. Return through **Side chat** or search 
 
 ## Build a local application
 
-Describe the app in the same composer you use for questions. The model can answer with a built-in tool or suggest creating or revising an app. A suggestion alone never generates code or grants access to records. Try “Make an editable to-do list. Start with Call Sam and Water plants. Add a new task from a text box and button. Give each task a checkbox that toggles completion and a Delete button.” Choose **Prepare app** or **Prepare revision** to edit the request, or keep chatting. To use existing data or choose another layout, open **Advanced options**. Use **Review request** to inspect the prompt, model and inputs. Generating an app or revision here includes recent conversation text. Details can appear in the generated code or records. **Allow once** starts generation with the selected provider. **Stop** cancels a running request. Generation can take several minutes on CPU.
+Describe the app in a new conversation or from **Apps → New app**. Try “Make an editable to-do list. Start with Call Sam and Water plants. Add a new task from a text box and button. Give each task a checkbox that toggles completion and a Delete button.” D3 can answer with a built-in tool or propose an app, a change to an existing app or another view. For a suggestion, **Prepare app** or **Prepare revision** lets you edit the request. **Advanced options** lets you choose additional inputs.
 
-Under **Advanced options** in the review, **Let the model choose built-in skills** allows one extra call to the same provider with the prompt and short skill descriptions. The model can pick none, one or both of the to-do list and dashboard skills. D3 includes matching guidance and, when space permits, a starter example for new lists. Skills ship with D3 and grant no data access. Uncheck this option to use a single generation call. Suggestions for existing items remain a separate choice.
+Use **Review request** to inspect the prompt, model, destination and inputs. If recent conversation text is included, details can appear in generated code or records. **Allow once** starts generation with the selected provider. **Stop** cancels a running request. Generation can take several minutes on CPU.
 
-Choose **Save app** to keep a new app. Open it from search or your Library. All its layouts share the same data. Calculators and reports that only use other items can have no records of their own. Under **More**, **Manage records** lets you edit without running a model. **Record history** shows saved values and earlier versions on the default layout.
+D3 automatically looks for relevant starter templates, workspace templates, apps and views. Open **Design guidance → What the model sees** in the build review to inspect the matched descriptions. For discovery, D3 can make one extra call to the same provider with your request, built-in guides and sanitized descriptions of structure and interactions. This call may incur charges. Design discovery excludes code, records and conversation history and grants no access to the source. For a complete match, D3 can use the template locally with its setup and views, leaving out the example entries. You can uncheck individual matches or turn off **Let the model choose optional design guidance**. Asking to start from scratch also turns off that guidance. When a separate generation request is needed, it includes the context you approved.
 
-To change a checklist or an app you own, ask in the open item or its conversation. Try “Add quantities and hide prices” or “Keep my shopping lists by week.” Review the assumptions and try the preview with saving disabled. For larger lists the provider sees up to eight examples from each of the app’s own collections. D3 applies the proposed rules locally to every entry. Defaults apply to new entries. An unknown old price stays unknown. Choose **Revise request** to correct the proposal or **Discard proposal** to leave the app alone.
+Open the finished app in **Apps**. Its views use the same records. Calculators and reports can have no records of their own. Open **More → Manage app** on desktop or **D3 → Manage app** on a phone. Under **Data**, use **Manage records** where available to edit without a model. Under **History**, **Record history** shows earlier values.
 
-Applying a revision keeps the same app, Home and compatible layouts. Hiding a field keeps its values in the records. People with access to those records or a layout using them may still see those values. Check the sharing notice before applying. To work independently, ask for a separate app with a one-time import. Existing invitations stay with the original. Check any new live connections and remember that workspace guests can see the new app.
+To change a checklist or an app you own, use **Ask D3** in the app or continue its conversation. Try “Add quantities and hide prices” or “Keep my shopping lists by week.” Review the assumptions and try the preview with saving disabled. For larger lists the provider sees up to eight examples from each of the app’s own collections. D3 applies the proposed rules locally to every entry. Defaults apply to new entries. An unknown old price stays unknown. Choose **Revise request** to correct the proposal or **Discard proposal** to leave the app alone.
 
-Under **More → App history**, preview a previous layout without contacting a provider. Restore it with today’s records when it still fits. When an earlier record snapshot is available you can also save it as a separate app, leaving later edits in the original. A recovered copy starts without live connections or invitations.
+Applying a revision keeps the same app, Home and compatible views. Hiding a field keeps its values in the records. People with access to those records or a view using them may still see those values. Check the sharing notice before applying. To work independently, ask for a separate app with a one-time import. Existing invitations stay with the original. Check any new live connections and remember that workspace guests can see the new app.
+
+Under **Manage app → History → App history**, preview a previous view without contacting a provider. Restore it with today’s records when it still fits. When an earlier record snapshot is available you can also save it as a separate app, leaving later edits in the original. A recovered copy starts without live connections or invitations.
 
 Generated programs can make mistakes. D3 checks structure, syntax, field types and permissions. Try a new program with sample data before giving it write access to important records. A failed view can be closed, reopened or revised. Use D3 desktop or a recent Chromium browser with the `Connection-Allowlist` policy available. Preserve that response header through any proxy. If the isolation check fails, D3 disables generated views and keeps built-in tools available.
 
-### Layouts and questions about your work
+### Views and questions about your work
 
-Open a saved item and choose **More → Create another layout**. For example, add a task board grouped by category. Review the current fields and records, including hidden rows. Check any extra inputs for this layout. **Open this layout first** changes which layout opens from the Library.
+Choose **Manage app → Views → Create another view**. For example, add a task board grouped by category. Review the current fields and records, including hidden rows, and any extra inputs. **Open this view first** changes which view opens from Apps.
 
-**Delete layout** removes that layout and its code history. Existing placements become unavailable until you select another layout. To delete the default layout, choose its replacement first. This ends invitations to the old layout and reusable links for the item. Single-recipient access to the whole item or workspace continues. Deleting an item removes all its layouts and owned records. Independent sources remain.
+**Delete view** removes that view and its code history. Cards using it become unavailable until you select another view. To delete the default view, choose its replacement first. This ends invitations to the old view and reusable links for the app. Single-recipient access to the whole app or workspace continues. **Delete app** removes all its views and owned records. Independent sources remain.
 
-Choose **Ask about this list** below a saved list. **Ask a question** cannot save edits. **Suggest changes** proposes specific updates, additions or removals. Review the inputs and choose **Allow once**, then check the proposed changes before applying. Cancel before approval to send nothing. Unapplied proposals expire after 15 minutes or when the host restarts. Retries use the same changes without repeating the model request.
+For a focused question about a list, open **Manage app → Data → Ask about this list**. **Ask a question** cannot save edits. **Suggest changes** proposes specific updates, additions or removals. Review the inputs and choose **Allow once**, then check the proposed changes before applying. Cancel before approval to send nothing. Unapplied proposals in this tool expire after 15 minutes or when the host restarts. Retries use the same changes without repeating the model request.
+
+### Try or create a template
+
+Go to **Apps → New app → Browse templates**. Try **Grocery Lists**, **To-do List** or a workspace template with example entries. Trying a template is private and needs no model. If you want D3 to customize it, review the draft code, fields, entries and any previous messages before allowing the provider request.
+
+Check which entries and reusable setup will carry over. **Use this app** creates an independent app. Example entries stay behind unless you choose to keep changes to them or they are required by an entry you keep. Check the workspace audience before creating the app.
+
+To make your own, open an app and choose **Manage app → Create template**. Review the design, code, defaults, setup and example entries for personal information or live connections before choosing **Save template**. A saved template appears under **Workspace templates**. Use **Edit template** to change it for future use or **Share** to invite someone to the template. Changing or deleting a template leaves existing apps alone.
 
 ### Invite a guest
 
-Choose **Share** on a saved item, or **Save and share** to keep a conversation result first. Choose what the recipient should be able to do. Viewing and editing use a single-recipient invitation when supported. **Give someone their own copy** shares a template with example or empty data. **Request a decision** is available on a pending image comparison. Saving or opening the sharing options alone sends nothing.
+Choose **Share** in an app or beside a conversation result. Choose what the recipient should be able to do. Viewing and editing use a single-recipient invitation when supported. **Give someone their own copy** shares a template with example or empty data. **Request a decision** is available on a pending image comparison. Opening the sharing options alone sends nothing.
 
 Check the connection notice. A link to this computer’s local address only works here. To share across devices, use a [private address or configured companion](#connect-a-phone-or-guest). For broader access, choose **Advanced options** or **Settings → Guest invitations**. Set the recipient label, access and optional expiry. Without an expiry, a single-recipient invitation continues until revoked or the item is deleted. Choose the narrowest scope that fits.
 
@@ -142,7 +162,10 @@ Check the connection notice. A link to this computer’s local address only work
 | --- | --- |
 | **Just this view** | The interface, its code and the inputs it uses. Edit allows writes through the view’s permitted operations. The guest gets no independent access to the underlying items. |
 | **All data and related views** | All current records, including hidden rows, future changes and views whose required inputs the guest can access. Guests can save a personal view on their device. |
-| **Entire workspace** | Current and future saved items and views owned here. Editors can create and change content. Optionally include read-only main conversation messages and attached images. Side chats stay private. |
+| **Just this template** | The saved template design, example data and future updates. Editors can change the template for future uses. |
+| **Entire workspace** | Current and future apps, records, permitted views and saved templates owned here. Editors can create and change content. Optionally include read-only main conversation messages and attached images. Side chats and private template drafts stay private. |
+
+A whole-workspace guest can see a newly created app immediately, even if the conversation that produced it is private. Review the audience shown before creation and on the result. An invitation to one app, view or template leaves other apps private.
 
 Overlapping invitations give the guest the strongest active permission for each item. A view inherited through its inputs requires access to all of them and takes the most restrictive permission. Review code, bound data and images before sharing. Guests cannot use the owner's AI accounts, administer devices or issue invitations.
 
@@ -158,20 +181,20 @@ Choose **Share → Advanced options → Reusable link**. For a conversation, **O
 
 For browser access, use a [single-recipient invitation](#invite-a-guest). To let someone import an item into their own D3 desktop, use a reusable link.
 
-1. Open the saved item, choose **Share → Advanced options → D3 import link**, enter a recipient and choose **View** or **Edit**. Send each recipient a separate link and code through separate channels.
+1. Open the app, choose **Share → Advanced options → D3 import link**, enter a recipient and choose **View** or **Edit**. Send each recipient a separate link and code through separate channels.
 2. Review the default view's code and **all** records before sharing. The invitation includes filtered records, future edits and future versions of the default view. Other items, histories, credentials and conversations stay private. Check for details copied into code. Only share with trusted people who may save copies or use external providers.
-3. A guest opens the link in a supported Chromium browser and enters the code. Guests use only the predefined view, without model access. To use a separate D3 workspace, open **Library → Resources → Open shared item** on the recipient's desktop and enter the link and code. Choose **Add to Library**. Only use invitations from trusted hosts. The desktop stores the invitation privately to reconnect.
-4. Either access level allows personal views and queries in the recipient's D3 with that workspace's own provider approvals. **Edit** also allows changes to the original records. Neither level permits changing fields, replacing the owner's layout or issuing invitations. A view that uses unshared inputs can be incomplete.
+3. A guest opens the link in a supported Chromium browser and enters the code. Guests use only the predefined view, without model access. To use a separate D3 workspace, open **Apps → Open shared item** on the recipient's desktop and enter the link and code. Choose **Add to Apps**. Only use invitations from trusted hosts. The desktop stores the invitation privately to reconnect.
+4. Either access level allows personal views and queries in the recipient's D3 with that workspace's own provider approvals. **Edit** also allows changes to the original records. Neither level permits changing fields, replacing the owner's view or issuing invitations. A view that uses unshared inputs can be incomplete.
 5. The recipient desktop keeps a working copy and saves pending edits locally across restarts. The owner must be reachable for updates. D3 rechecks access before delivery. It merges independent fields. For conflicting fields, compare the values and choose **Keep latest** or **Apply my change**. A deleted record stays deleted. If the owner declines an edit, review it before retrying or discarding it.
 6. In **Settings → Reusable links**, **Change to View** blocks queued writes and retains the readable copy. **Revoke** ends access. When the owner confirms revocation, expiry or deletion, the recipient's D3 removes the copy, its pending edits and its personal views. Connection failures preserve the copy. Conversations and separate outputs remain.
 
 ### Use items together
 
-1. After **Prepare app**, open **Advanced options**. Under **Create**, choose **New layout for Expenses** for a comparison alongside Income, or **New app** for a separate Financial Overview. Choose inputs yourself or ask the provider to suggest matches. Suggestions use only the prompt and checked catalog descriptions. You choose the owner and review access before building.
+1. Choose **Adjust request or destination** on a proposed app. Under **Destination**, choose **Add a view · Expenses** for a comparison alongside Income, or **Create an independent app** for a separate Financial Overview. Open **Advanced options** for inputs. Choose inputs yourself or ask the provider to suggest matches. Suggestions use only the prompt and checked catalog descriptions. You choose the owner and review access before building.
 2. **Use data** makes records available to the view. Choose **Read only** or **Read and edit** for each source. The provider receives the reviewed values. For comparisons it sees field descriptions without image pixels. A live image grant lets the program read the pair. **AI only** supplies generation context without live access.
-3. **Embed layout** places an independent interactive view inside another. A financial overview can calculate a balance from two read-only inputs and embed a spending chart alongside it. The chart receives its own permissions. Embedding alone gives the report no access to its records. Changes appear without another model call.
-4. Use **Advanced options** to connect more sources. Review additions before applying. **Connected items → Disconnect** removes a binding. Restoring older code cannot restore a revoked grant. Previously delivered data can remain in code, messages or saved records.
-5. Sharing a dashboard shares its layout. Each placed source requires its own access. With reusable links, a browser guest can choose **Open source invitation** and enter the separate link and code from the same desktop. In a second D3 workspace, accept each D3 import link in **Library → Resources**. A read-only source stays read-only even on an editable dashboard. A missing, revoked or deleted source leaves its space intact. A new invitation to the same view restores it. Connection errors keep the layout for retry.
+3. **Embed view** places an independent interactive view inside another. A financial overview can calculate a balance from two read-only inputs and embed a spending chart alongside it. The chart receives its own permissions. Embedding alone gives the report no access to its records. Changes appear without another model call.
+4. Use **Advanced options** to connect more sources. Review additions before applying. **Manage app → Connections → Disconnect** removes a binding. Restoring older code cannot restore a revoked grant. Previously delivered data can remain in code, messages or saved records.
+5. Sharing a dashboard shares its view. Each placed source requires its own access. With reusable links, a browser guest can choose **Open source invitation** and enter the separate link and code from the same desktop. In a second D3 workspace, accept each D3 import link in **Apps**. A read-only source stays read-only even on an editable dashboard. A missing, revoked or deleted source leaves its space intact. A new invitation to the same view restores it. Connection errors keep the card in place for retry.
 
 ### Share a generated application
 
@@ -187,9 +210,9 @@ For a single recipient, [invite a guest](#invite-a-guest) to the individual view
 
 The host loads an HTML body fragment, CSS and vanilla JavaScript in an isolated frame. Bind event handlers in JavaScript after the markup has loaded. Network access, external navigation, popups, host credentials, cross-view messaging and replacing the document with `document.open` or `document.write` are unavailable.
 
-The lowercase `d3` API uses `"self"` for the resource’s primary records when present and aliases such as `"source1"` for approved live data. Names are shown under **Connected items**. A row has a stable `id`, a numeric `version` and a `values` object. Storage paths, access codes and transport details stay outside the API.
+The lowercase `d3` API uses `"self"` for the resource’s primary records when present and aliases such as `"source1"` for approved live data. Names are shown under **Manage app → Connections**. A row has a stable `id`, a numeric `version` and a `values` object. Storage paths, access codes and transport details stay outside the API.
 
-An app can own up to 12 additional named collections. Its layouts use the same calls with each collection name, for example `d3.read("weeks")`. A string field with `references: "weeks"` stores the ID of a row in that collection. Subscribe to both collections, update the reference to move an entry, and move or remove related entries before removing their parent.
+An app can own up to 12 additional named collections. Its views use the same calls with each collection name, for example `d3.read("weeks")`. A string field with `references: "weeks"` stores the ID of a row in that collection. Subscribe to both collections, update the reference to move an entry, and move or remove related entries before removing their parent.
 
 | Call | Result |
 | --- | --- |
@@ -204,19 +227,18 @@ An app can own up to 12 additional named collections. Its layouts use the same c
 
 Writes return promises. Catch errors and show them to the user. On conflict, show the updated row and let the user decide whether to reapply the edit. The host tracks a write identity across a dropped response. Retrying a committed request has one effect. A new call from application code represents a new operation. Keep draft controls outside lists redrawn by subscriptions.
 
-Store a selection in ordinary string fields named `resourceId` and `viewId` in the same row. A saved resource keeps the referenced result when you save it or add a reference later. The supplied dashboard uses these fields with its own order, dimensions and collapsed state. The host limits inline views to 32 per frame, 64 across a tree and six levels including the root. Circular references stop at the affected view.
+Store a selection in ordinary string fields named `resourceId` and `viewId` in the same row. The referenced app exists independently of the selection. The supplied dashboard uses these fields with its own order, dimensions and collapsed state. The host limits inline views to 32 per frame, 64 across a tree and six levels including the root. Circular references stop at the affected view.
 
 Each view can bind up to 12 inputs. Each collection has 1–32 string, number or boolean fields. Missing optional values are absent from `values`. Preserve the distinction between a missing value and zero, false or empty text. The limit of 500 current records is shared across the app’s collections. A generated write is refused when the resource history and projected records together exceed 16 million serialized characters. Built-in lists expose `label`, `group` and `done`. Charts expose `label` and `value`. Documents have one `text` record. Comparisons expose two read-only `image` records. Snapshots are read-only. Updates to built-in resources retain their existing history and validation rules.
 
 ## Keep or put away work
 
-- New results stay with their conversation. Save the result, set it as Home, or add it to a saved dashboard to keep it independently. Removing it from a dashboard leaves it saved.
-- **Options → Delete conversation** lists results that will disappear. Save any you want to keep and review the updated list before confirming. Saved items stay in your Library until you delete them.
-- Snooze work you want to revisit. Find it again in search or under **Library → Snoozed**. You can also pin, archive and reopen conversations.
-
-- List edits are versioned. Preview replacements and undo before applying. A stale update is rejected. New generated results leave the input intact.
-- **Options → Archive** archives a conversation immediately and indefinitely by default. With a delay, **Finish conversation** puts it in **Library → Settled** until the archive date. In Settings, an archive delay and permanent deletion are separate options. Preview dates before applying them. To cancel existing timers too, choose **Restore defaults**, preview and apply to all settled work. Pins, pending decisions, active shares, running requests and dependencies protect work. Removing protection starts a fresh deletion period.
-- Enable detailed activity or add snooze presets separately in Settings. **Export data** downloads a private JSON archive including images, messages and saved versions. Use a private recovery file for recovery.
+- **Conversations** opens on **Active**. Find earlier work under **Settled**, **Snoozed** and **Archived** or use search. Unread replies are marked. Pin an active conversation for quick access.
+- D3 can settle a conversation when the model indicates the whole request is complete. Clarifications, failures and unfinished changes stay active. You can finish a discussion with **Options → Settle**. Stop running work and apply or decline pending changes first. The last reply stays on screen. Reading leaves a conversation settled. Reply to continue the same conversation or choose **Reopen**.
+- Settled conversations stay in history indefinitely by default. **Options → Archive** archives immediately. In **Settings → Archive & deletion**, automatic archiving and permanent deletion after archiving are separate, optional timers. Preview dates before applying them. To cancel existing timers too, choose **Restore defaults**, preview and apply to all settled work. Pins, pending decisions, active shares, running requests and dependencies can prevent automatic deletion. When protection ends, the deletion period starts again.
+- **Options → Delete conversation** permanently removes messages and side chats. Manual or automatic conversation cleanup leaves apps, records, views, dashboard cards and Home intact. Delete an app separately after checking the effects on its records, links and other apps.
+- List edits are versioned. Preview replacements and undo before applying. A stale update is rejected.
+- Enable detailed activity or add snooze presets separately in Settings. **Export data** downloads a private JSON archive including images, messages, saved versions and templates. Use a private recovery file for recovery.
 
 ## Connect a phone or guest
 
@@ -260,8 +282,6 @@ Model requests, sharing and desktop settings need a connection. D3 never sends a
 
 Independent fields can merge. For a conflict, compare the original, proposed and current values. **Keep latest** drops contested fields. **Apply mine** checks the row version you reviewed. Compatible edits can follow a renamed field. If an offline entry now needs a destination such as a shopping trip, choose where it belongs. An unavailable record or changed binding can require a fresh edit. When the desktop cannot verify whether an operation already ran, check its history before making a fresh edit.
 
-The app history update uses data format 4. Update other desktops and reload paired browsers to resume syncing. D3 keeps pending edits while it waits for a compatible client. Review older pending proposals with connected inputs again before applying.
-
 You can prepare permanent deletions, side-chat deletions and retention changes offline. These reminders stay in this browser profile. On reconnect, review the current target and confirm each action or discard the reminder. Reconnecting alone never applies them.
 
 ### Working offline as a guest
@@ -288,9 +308,9 @@ The desktop data directory defaults to `~/.local/share/d3`. Set `D3_HOME` to a d
 
 - `desktop.sqlite` identifies the installation and tracks its workspace catalog and pairings. `desktop-settings.json`, `managed.json` and `providers/` contain local preferences or private connection data.
 - The original workspace stays in place under `workspace.sqlite`, `files/` and `workspaces/`. Additional workspaces use separate directories under `replicas/`. Desktop databases retain receipts and checkpoints for safe retries and grow with use.
-- Browser copies are specific to the origin, browser profile, account and workspace. Direct and hosted addresses use separate storage. Phase 3 starts with fresh D3 storage in each browser profile. It leaves older snapshots and pending work in place without importing them. Finish syncing or save a private recovery file with the old client before upgrading, then pair again.
+- Browser copies are specific to the origin, browser profile, account and workspace. Direct and hosted addresses use separate storage. Keep older browser profiles intact for use with the matching client.
 
-Clients and desktops negotiate protocol, data format and features separately from release numbers. This preview supports protocol and data version 3. Incompatible connections pause. Update the affected devices, close older companion tabs and reopen D3. Keep browser storage intact while edits are pending.
+Clients and desktops negotiate protocol, data format and features separately from release numbers. This preview uses protocol version 3 and data format 5. Incompatible connections pause. Use matching clients with a new workspace. Keep browser storage intact while edits are pending.
 
 Run `bun run test:offline` with Playwright Chromium installed or set `D3_CHROMIUM` to a Chromium executable. The suites use temporary workspaces and exercise recovery, conflicting edits and generated applications across connection failures.
 

@@ -205,7 +205,7 @@ test("Home, a dashboard card and a report keep their fields and access across a 
 		}],
 	}, 1)
 	const pending = revise(state, app.id, quantity)
-	expect(pending.messages).toContain("Dashboard will keep its selected layout")
+	expect(pending.messages).toContain("Dashboard will keep its selected view")
 	manageApp(state, pending.action, 4)
 	const selection = storedViews(find(state, dashboard.id).data)[0]
 	if (!selection) throw Error("Missing placement")
@@ -258,7 +258,7 @@ test("guest review distinguishes layout, records, workspace import and reusable 
 		fields: [...fields, { name: "notes", type: "string", optional: true }], change: { mode: "revise" },
 	}
 	const before = revise(state, app.id, notes)
-	expect(before.messages).toContain("Layout guest can use this layout")
+	expect(before.messages).toContain("Layout guest can use this view")
 	expect(before.messages).toContain("Whole app can see all records")
 	expect(before.messages).toContain("Version link will stop working")
 	expect(layout().contents[0]?.inputs[0]?.fields).toHaveLength(3)

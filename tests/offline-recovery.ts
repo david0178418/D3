@@ -3,14 +3,13 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { z } from "zod"
 import { type Page } from "playwright-core"
-import { browserHost, launchChromium } from "./browser-host"
+import { browserHost, launchChromium, phoneDestination } from "./browser-host"
 import { latest } from "../src/shared"
 
 const host = browserHost(Number(process.env.D3_RECOVERY_PORT ?? 52063))
 const browser = await launchChromium()
 const settings = async function (page: Page) {
-	await page.locator("header button").first().click()
-	await page.locator("aside").getByText("Settings", { exact: true }).click()
+	await phoneDestination(page, "Settings")
 	await page.getByText("Download private recovery file").waitFor()
 }
 const image =

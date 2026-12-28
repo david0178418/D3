@@ -1,3 +1,6 @@
+import { currentContext } from "../request-context"
+import { findDesigns, freshStart } from "../designs"
+import { Audience } from "./AppIcons"
 import { submitModel, useModelPause } from "./connection"
 import { ProviderDetails, type AIProvider } from "./RemoteAI"
 import { Plus, ShieldCheck, X } from "lucide-react"
@@ -17,7 +20,7 @@ const accessLabel = {
 	read: "Read only",
 	edit: "Read and edit",
 	model: "AI only",
-	view: "Embedded layout",
+	view: "Embedded view",
 } satisfies Record<Reference["access"], string>
 
 const description = function (item: Item) {
@@ -68,7 +71,7 @@ type Inputs = {
 	inputs: Reference[]
 	app?: Application | Resource
 	change: (next: Reference[]) => void
-	setOwner: (id?: string) => void
+	setOwner?: (id?: string) => void
 }
 
 // List each resource once. Its records and its views can be selected
@@ -104,7 +107,6 @@ const SourceChoice = function ({ source, add }: { source: Source; add: Add }) {
 		<div className="row">
 			<span className="grow">
 				{description(root)}
-				{isRoot(root) && root.temporary && " · Conversation only"}
 			</span>
 			{data && (
 				<button onClick={() => add(data.id, "read")}>
@@ -114,7 +116,7 @@ const SourceChoice = function ({ source, add }: { source: Source; add: Add }) {
 			{!!options.length && (
 				<select value="" onChange={(event) => add(event.target.value, "view")}>
 					<option value="" disabled>
-						Embed layout…
+						Embed view…
 					</option>
 					{options.map(({ ref, viewTitle }) => (
 						<option key={ref.viewId} value={ref.viewId}>
@@ -155,7 +157,7 @@ const Suggestions = function ({
 	useEffect(() => () => running.current?.abort(), [])
 	const ids = items.filter((i) => selected.includes(i.id)).map((i) => i.id)
 	const { prompt, model, revision } = request
-	const suggestOwner = !request.personalFor && !request.app
+	const suggestOwner = !request.step && !request.personalFor && !request.app
 	const suggest = async function () {
 		const controller = new AbortController()
 		running.current = controller
@@ -188,7 +190,7 @@ const Suggestions = function ({
 					<p>Choose which suggestions to add. Review their contents before building.</p>
 					{suggestOwner &&
 						(isRoot(suggested) ? (
-							<button onClick={() => setOwner(suggested.id)}>Add a layout to {suggested.title}</button>
+							<button onClick={() => setOwner(suggested.id)}>Add a view to {suggested.title}</button>
 						) : (
 							<small>Suggested destination · New app</small>
 						))}
@@ -205,7 +207,7 @@ const Suggestions = function ({
 					<p>
 						Send your prompt and only the checked titles, types and field names to {provider.description}. No
 						records, code or edit permissions are included.
-						{suggestOwner && " The model can also suggest a new layout for an existing item."}
+						{suggestOwner && " The model can also suggest a new view for an existing item."}
 					</p>
 					<ProviderDetails provider={provider} />
 					<div className="app-catalog catalog-selection">
@@ -286,19 +288,19 @@ export const AppInputs = function ({ w, provider, inputs, change, request, app, 
 		const root = roots.find((i) => i.id === id)
 		const self = root?.kind === "application" ? root.data : root?.id
 		if (self) change(inputs.filter((r) => r.id !== self || r.access === "view"))
-		setOwner(root?.id)
+		setOwner?.(root?.id)
 	}
 	const owner = roots.find((root) => root.id === (request.personalFor ?? app?.id))
 	const self = owner?.kind === "application" ? items.find((i) => i.id === owner.data) : owner
 	const writable = (self && canEdit(self)) || request.references.some((r) => r.access === "edit")
-	const chooseDestination = !app && roots.length > 0
+	const chooseDestination = setOwner && !app && roots.length > 0
 	const canAdd = request.references.length < 12 && name && hasSources
 	if (!chooseDestination && !canAdd && !request.references.length && !owner) return null
 	return (
 		<div className="app-inputs">
 			{owner && (self || request.personalFor) && (
 				<div className="row">
-					<b className="grow">{request.personalFor ? "Layout for " : "Records from "}{owner.title}</b>
+					<b className="grow">{request.personalFor ? "View for " : "Records from "}{owner.title}</b>
 					{self && <small>{canEdit(self) ? accessLabel.edit : accessLabel.read}</small>}
 				</div>
 			)}
@@ -324,8 +326,8 @@ export const AppInputs = function ({ w, provider, inputs, change, request, app, 
 				)
 			})}
 			{writable && <small className="danger">Edit access lets the app change the original records.</small>}
-			{request.references.length === 12 && <small>Up to 12 inputs per layout.</small>}
-			{!name && <small>Create a new layout to add more inputs.</small>}
+			{request.references.length === 12 && <small>Up to 12 inputs per view.</small>}
+			{!name && <small>Create a new view to add more inputs.</small>}
 			{(chooseDestination || canAdd) && (
 				<details>
 					<summary>Advanced options</summary>
@@ -336,8 +338,7 @@ export const AppInputs = function ({ w, provider, inputs, change, request, app, 
 								<option value="">New app</option>
 								{roots.map((root) => (
 									<option key={root.id} value={root.id}>
-										New layout for {root.title}
-										{root.temporary ? " · Conversation only" : ""}
+										New view for {root.title}
 									</option>
 								))}
 							</select>
@@ -347,7 +348,7 @@ export const AppInputs = function ({ w, provider, inputs, change, request, app, 
 						<>
 							<input
 								type="search"
-								placeholder="Find saved work or conversation results"
+								placeholder="Find apps"
 								value={search}
 								onChange={(e) => setSearch(e.target.value)}
 							/>
@@ -384,17 +385,21 @@ type Review = {
 	request: Build
 	history?: History
 	app?: Application | Resource
-	approve: (selectSkills: boolean) => void
+	approve: (selectSkills: boolean, designs: string[]) => void
 	busy: boolean
 }
 
 export const AppReview = function ({ w, provider, request, history, app, approve, busy }: Review) {
-	const [selectSkills, setSelectSkills] = useState(true)
-	const layout = app?.kind === "application" ? app : undefined
+	const [selectSkills, setSelectSkills] = useState(!freshStart(request.prompt))
+	const [excluded, setExcluded] = useState<string[]>([])
+	const task = w.items.find(i => i.kind === "task" && i.id === request.task)
+	const options = findDesigns(w, request.prompt, task?.kind === "task" ? currentContext(task) : undefined)
+	const ids = options.filter(d => !excluded.includes(d.id)).map(d => d.id)
+	const view = app?.kind === "application" ? app : undefined
 	let context: ReturnType<typeof modelContext>
 	try {
 		context = request.personalFor
-			? personalContext(w.items, request.personalFor, layout, request.references)
+			? personalContext(w.items, request.personalFor, view, request.references)
 			: modelContext(w.items, request.references, app)
 	} catch (e) {
 		return <p className="danger">{e instanceof Error ? e.message : "Check your inputs before continuing."}</p>
@@ -404,7 +409,7 @@ export const AppReview = function ({ w, provider, request, history, app, approve
 	const sharedRecords =
 		(owner?.kind === "application" && owner.received) ||
 		request.references.some((ref) => w.items.some((i) => i.kind === "data" && i.id === ref.id && i.replica))
-	const additions = request.references.slice(layout?.bindings.length ?? 0).filter((r) => r.access !== "model")
+	const additions = request.references.slice(view?.bindings.length ?? 0).filter((r) => r.access !== "model")
 	return (
 		<>
 			<p>
@@ -413,7 +418,7 @@ export const AppReview = function ({ w, provider, request, history, app, approve
 			<ProviderDetails provider={provider} />
 			<div className="quote">{request.prompt}</div>
 			{!previous && (
-				<p>{owner ? "Add a layout to " + owner.title : "Create a new app in this conversation"}</p>
+				<p>{owner ? "Add a view to " + owner.title : "Create a new app in this conversation"}</p>
 			)}
 			<HistoryPreview history={history} />
 			{history && <small>Details from this conversation can appear in the generated code or records.</small>}
@@ -444,13 +449,13 @@ export const AppReview = function ({ w, provider, request, history, app, approve
 			)}
 			{sources.some((s) => s.access === "view") && (
 				<p>
-					Embedded layouts use each viewer’s own access. Embedding gives this code no access to those records.
+					Embedded views use each viewer’s own access. Embedding gives this code no access to those records.
 				</p>
 			)}
 			{sharedRecords && (
 				<p>
 					This request sends shared records to the model. Live access follows the owner’s permissions. Sharing
-					this layout cannot grant anyone else access to those records.
+					this view cannot grant anyone else access to those records.
 				</p>
 			)}
 			{sources.some((r) => r.access === "edit") && (
@@ -474,31 +479,44 @@ export const AppReview = function ({ w, provider, request, history, app, approve
 				{previous
 					? "You’ll preview the proposal and see how it affects your entries before applying it."
 					: request.personalFor
-						? "Both layouts stay together in your workspace. The original layout stays in place."
-						: "Choose Save app to keep it if you delete this conversation."}
-				{!!additions.length && " Saving this app also saves any conversation results it uses."}
+						? "Both views stay together in your workspace. The original view stays in place."
+						: "This app stays in Apps if you delete this conversation."}
 			</p>
 			<small>Image attachments and side chats stay out. This approval covers one build.</small>
 			{selectSkills && (
 				<small>
-					To choose guidance for building the app, D3 may first send your prompt and a list of available
-					guides to the same model. This extra request may incur charges.
+					D3 may send your request, built-in guides and the design descriptions below to this model
+					in one extra call. It may incur charges. Design matches send no entries, code or live connections.
+					{!previous && !request.personalFor && !sources.length && !history &&
+						" A complete match can use the template locally, including setup and all views. Examples stay out."}
 				</small>
 			)}
+			<Audience w={w} />
 			<details className="draft-options">
-				<summary>Advanced options</summary>
+				<summary>Design guidance{selectSkills && options.length ? " · " + ids.length + " matches" : ""}</summary>
+				{selectSkills && options.map(d => <div key={d.id}>
+					<label>
+						<input type="checkbox" checked={ids.includes(d.id)} disabled={busy} onChange={e =>
+							setExcluded(e.target.checked ? excluded.filter(id => id !== d.id) : [...excluded, d.id])} />
+						{d.label} · {d.origin}
+					</label>
+					<small>{d.shape.interactions.join(" · ")}</small>
+					<details><summary>What the model sees</summary>
+						<pre className="app-payload">{JSON.stringify(d.shape, null, 2)}</pre>
+					</details>
+				</div>)}
 				<label>
 					<input
 						type="checkbox"
 						checked={selectSkills}
-						disabled={busy}
+						disabled={busy || freshStart(request.prompt)}
 						onChange={(event) => setSelectSkills(event.target.checked)}
 					/>{" "}
-					Let the model choose built-in skills
+					Let the model choose optional design guidance
 				</label>
 			</details>
-			<button className="primary" disabled={busy} onClick={() => approve(selectSkills)}>
-				<ShieldCheck /> {request.personalFor && !previous ? "Allow once and add layout" : "Allow once"}
+			<button className="primary" disabled={busy} onClick={() => approve(selectSkills, selectSkills ? ids : [])}>
+				<ShieldCheck /> {request.personalFor && !previous ? "Allow once and add view" : "Allow once"}
 			</button>
 		</>
 	)

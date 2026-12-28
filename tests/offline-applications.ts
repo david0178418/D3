@@ -8,7 +8,7 @@ import { invitationList, visitRequest, type GuestWrite } from "../src/guest-prot
 import { writeRecord } from "../src/records"
 import { storage } from "../src/storage"
 import type { Application, DataResource, State } from "../src/shared"
-import { browserHost, launchChromium } from "./browser-host"
+import { browserHost, launchChromium, phoneMenu } from "./browser-host"
 
 const program = function (input = "self") {
 	return {
@@ -182,6 +182,7 @@ try {
 	// save it before the first offline visit and retain its edit path.
 	page = await openItem(open)
 	await expectRows(page, "Milk")
+	await phoneMenu(page)
 	await page.getByText("Pin for offline use", { exact: true }).click()
 	await page.getByText("Remove offline pin", { exact: true }).waitFor()
 	await page.close()
@@ -197,8 +198,7 @@ try {
 	await expectRows(page, "Butter✓")
 	await page.close()
 	page = await openItem(child.id)
-	await page.getByRole("button", { name: "More", exact: true }).click()
-	await page.getByRole("combobox").first().selectOption({ label: "Personal" })
+	await page.locator(".view-switcher select").selectOption({ label: "Personal" })
 	await expectRows(page, "Milk Butter✓")
 	await clickInView(page, "Remove")
 	await expectRows(page, "Milk")
@@ -208,7 +208,9 @@ try {
 		(await rows(desktop, child)).map((r) => r.values),
 		[{ label: "Milk", done: false }],
 	)
-	await page.getByText("Open this layout first").click()
+	await phoneMenu(page)
+	await page.getByRole("button", { name: "Manage app", exact: true }).click()
+	await page.getByText("Open this view first").click()
 	await page.getByText("Opens first").waitFor()
 	await page.close()
 
@@ -216,14 +218,16 @@ try {
 	// still points to the same resource and has the same schema.
 	await context.setOffline(true)
 	page = await openItem(child.id)
-	await page.getByRole("button", { name: "More", exact: true }).click()
+	await phoneMenu(page)
+	await page.getByRole("button", { name: "Manage app", exact: true }).click()
 	await page.getByText("Opens first").waitFor()
-	await page.getByRole("combobox").first().selectOption({ label: "Default layout" })
+	await page.getByTitle("Close D3").click()
+	await page.locator(".view-switcher select").selectOption({ label: "Default view" })
 	await clickInView(page, "Rename")
 	await expectRows(page, "Oat")
 	await desktop.action({ op: "restore", id: child.id, version: 1, from: 1 })
 	await online(page)
-	await page.getByText(/The layout changed. Check this input/).waitFor()
+	await page.getByText(/The view changed. Check this input/).waitFor()
 	assert.equal((await rows(desktop, child))[0]?.values.label, "Milk")
 	await page.getByText("Discard change").click()
 	await page.getByText(/pending on this device/).waitFor({ state: "hidden" })
@@ -317,7 +321,8 @@ try {
 	page = await openItem(child.id)
 	await expectRows(page, "Milk")
 	console.log("Upstream conflict, downgrade, revocation and preservation of independent work passed")
-	await page.getByRole("button", { name: "D3", exact: true }).click()
+	await phoneMenu(page)
+	await page.getByRole("button", { name: "Search all work", exact: true }).click()
 	const search = page.getByPlaceholder("Search all work")
 	await search.fill("Milk")
 	await search.press("Enter")
@@ -328,7 +333,8 @@ try {
 	page = await openItem(child.id, false, true)
 	await page.getByText(/Network isolation unavailable/).waitFor()
 	assert.equal(await page.locator("iframe").count(), 0)
-	await page.getByRole("button", { name: "More", exact: true }).click()
+	await phoneMenu(page)
+	await page.getByRole("button", { name: "Manage app", exact: true }).click()
 	await page.getByText("Manage records").click()
 	await page.getByText("Milk", { exact: true }).waitFor()
 	console.log("Offline search and refusal to execute without isolation passed")
@@ -337,8 +343,7 @@ try {
 	// Queue in the old app, restart without a connection and deliver against
 	// an approved rename + optional field. Lose the insert reply after commit.
 	page = await openItem(child.id)
-	await page.getByRole("button", { name: "More", exact: true }).click()
-	await page.getByRole("combobox").first().selectOption({ label: "Default layout" })
+	await page.locator(".view-switcher select").selectOption({ label: "Default view" })
 	await clickInView(page, "Check")
 	await expectRows(page, "Milk✓")
 	await clickInView(page, "Add")

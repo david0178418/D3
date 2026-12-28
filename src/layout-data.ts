@@ -16,7 +16,7 @@ export const layoutDefinition = function (app: Application, data: DataResource, 
 	const stamp = layoutStamp(app, name)
 	if (!stamp || stamp.definition === definitionAt(data).id) return
 	const schema = data.definitions?.find((d) => d.id === stamp.definition)
-	if (!schema) throw new Denied("This layout needs an earlier version of its data. Choose another layout or revise it.")
+	if (!schema) throw new Denied("This view needs an earlier version of its data. Choose another view or revise it.")
 	return schema
 }
 
@@ -35,7 +35,7 @@ export const collectionOf = function (name: string) {
 	return name === "self" || /^source[1-9][0-9]?$/.test(name) ? undefined : name
 }
 
-const repair = "This layout uses fields that changed. Open the current layout or ask to update this one."
+const repair = "This view uses fields that changed. Open the current view or ask to update this one."
 
 export const compatible = function (data: DataResource, definition: Definition, name = "self") {
 	return fieldsFor(definition, name)?.every((field) =>

@@ -7,8 +7,7 @@ import { viewRevision } from "../src/resource-views"
 import { stateSchema, type State } from "../src/shared"
 import { indexMissingViews } from "../src/view-edits"
 
-test.each(["temporary", "saved"])("a customized %s list keeps duplicate identities and its lifetime", (lifetime) => {
-	const saved = lifetime === "saved"
+test("customizing a checklist preserves duplicate identities, Home and records after deleting its conversation", () => {
 	const state: State = { items: [], shares: [], devices: [], presets: [], detailed: false, policy: { archiveDays: 0 } }
 	const run = function (action: Parameters<typeof change>[1]) {
 		const result = change(state, action, 1, true, "", "r")
@@ -31,7 +30,7 @@ test.each(["temporary", "saved"])("a customized %s list keeps duplicate identiti
 		operation: crypto.randomUUID(),
 		mutation: { name: "self", op: "update", id: first.id, version: first.version, values: { done: true } },
 	} }, 1)
-	if (saved) run({ op: "setHome", id: list.id, view: list.id })
+	run({ op: "setHome", id: list.id, view: list.id })
 	const before = sourceRows(list)
 	const prompt = "Add quantities and let me take notes."
 	const { job } = run({
@@ -66,7 +65,7 @@ test.each(["temporary", "saved"])("a customized %s list keeps duplicate identiti
 	const rows = readInputs(state.items, [viewRevision(app)])[0]?.rows
 	expect(rows?.map(({ id, values }) => ({ id, values }))).toEqual(before.map(({ id, values }) => ({ id, values })))
 	run({ op: "life", action: "delete", id: task.id, revision: "r" })
-	expect(state.items.some((item) => item.id === list.id)).toBe(saved)
-	expect(state.items.some((item) => item.id === app.data)).toBe(saved)
-	if (saved) expect(state.home).toEqual({ resourceId: list.id, viewId: list.id })
+	expect(state.items.some((item) => item.id === list.id)).toBeTrue()
+	expect(state.items.some((item) => item.id === app.data)).toBeTrue()
+	expect(state.home).toEqual({ resourceId: list.id, viewId: list.id })
 })

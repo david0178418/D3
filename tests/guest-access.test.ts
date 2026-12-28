@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test"
 import { createApplication } from "../src/app-domain"
 import { Denied } from "../src/bindings"
+import { change, maintain } from "../src/domain"
+import { indexMissingViews } from "../src/view-edits"
 import { MissingHistory } from "../src/owner-host"
 import { serveInvitations, visit } from "../src/guest-host"
 import { visitResult } from "../src/guest-protocol"
@@ -37,6 +39,46 @@ test("a guest invitation cannot include inputs added after access was reviewed",
 	const access = visit(state, { device: crypto.randomUUID(), invite: issued.id, code: issued.code,
 		reads: [{ key: "view:" + first.id }] }, commit)
 	expect(access.contents[0]?.inputs).toHaveLength(2)
+})
+
+test("future apps follow workspace grants without publishing private chat, favorites or recency", () => {
+	const { state, commit, issue, first } = workspace()
+	const reader = { device: crypto.randomUUID(), ...issue("workspace", "view") }
+	const editor = { device: crypto.randomUUID(), ...issue("workspace", "edit") }
+	const scoped = { device: crypto.randomUUID(), ...issue("resource", "edit", first.id) }
+	const conversations = { device: crypto.randomUUID(), ...issue("workspace", "view", undefined, true) }
+	const now = Date.now()
+	const prompt = "Private conversation marker"
+	const { open } = change(state, { op: "run", prompt, request: { via: "sample", example: "list" } }, now, true, "", "r")
+	indexMissingViews(state)
+	const app = state.items.at(-1)
+	if (app?.kind !== "resource" || !open) throw Error("Expected a checklist")
+	const id = app.id
+	change(state, { op: "favorite", id, favorite: true }, now, true, "", "r")
+	change(state, { op: "visit", id }, now, true, "", "r")
+	change(state, { op: "identify", id, title: "Groceries", icon: "ShoppingCart" }, now, true, "", "r")
+	maintain(state, now)
+	const key = "view:" + id
+	const reads = [{ key }, { key: "chat:" + open }]
+	const view = visit(state, { ...reader, reads }, commit)
+	expect(view.contents[0]?.inputs[0]?.writable).toBeFalse()
+	expect(view.contents).toHaveLength(1)
+	expect(JSON.stringify(view)).not.toContain(prompt)
+	expect(JSON.stringify(view)).not.toContain("appPreferences")
+	expect(visit(state, { ...scoped, reads }, commit).contents).toHaveLength(0)
+	expect(JSON.stringify(visit(state, { ...conversations, reads }, commit).contents)).toContain(prompt)
+	const write = {
+		key, source: id, version: 1, operation: crypto.randomUUID(),
+		mutation: { op: "insert", name: "self", values: { label: "Bread", done: false, group: "Bakery" } },
+	}
+	const edited = visit(state, { ...editor, reads, write }, commit)
+	expect(edited.contents[0]?.inputs[0]?.rows.at(-1)?.values).toMatchObject({ label: "Bread" })
+	expect(state.appPreferences?.[id]).toMatchObject({ favorite: true, recent: now })
+	change(state, { op: "life", id: open, action: "delete", revision: "r" }, now, true, "", "r")
+	const restored = stateSchema.parse(structuredClone(state))
+	expect(restored.items.find(i => i.id === id)).toMatchObject({ title: "Groceries", icon: "ShoppingCart" })
+	expect(restored.appPreferences?.[id]?.favorite).toBeTrue()
+	expect(stateSchema.safeParse({ ...state, items: [{ ...app, temporary: true }] }).success).toBeFalse()
 })
 
 test("a view inherits the least effective dependency, follows future views and loses revoked inputs", () => {

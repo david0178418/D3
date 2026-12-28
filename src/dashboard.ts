@@ -10,7 +10,7 @@ export const createDashboard = function (
 	now: number,
 	initial: readonly ViewRef[] = [],
 ): Application {
-	return createApplication(
+	const app = createApplication(
 		state,
 		{
 			title: "Dashboard",
@@ -20,4 +20,6 @@ export const createDashboard = function (
 		},
 		now,
 	)
+	app.icon = "LayoutDashboard"
+	return app
 }

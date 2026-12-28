@@ -156,7 +156,7 @@ export const pin = function (app: Application, name: string, version: number, de
 const fromList = function (resource: Resource, now: number): { app: Application; data: DataResource } {
 	if (!canEdit(resource) || latest(resource).kind !== "list" || resource.defaultView)
 		throw new Denied("Only an editable checklist can become an app.")
-	const { title, life, task, temporary, preferredView } = resource
+	const { title, life, task, icon, preferredView } = resource
 	const data: DataResource = {
 		id: id(), kind: "data", life: { pinned: false }, updated: now, convertedFrom: resource.id,
 		title: title + " · data", fields: sourceFields(resource), receipts: resource.receipts ?? [],
@@ -171,7 +171,7 @@ const fromList = function (resource: Resource, now: number): { app: Application;
 		}),
 	}
 	return { data, app: {
-		id: resource.id, kind: "application", data: data.id, title, life, task, temporary, preferredView,
+		id: resource.id, kind: "application", data: data.id, title, life, task, icon, preferredView,
 		history: [builtinProgram(resource, true, "restored")], updated: now, bindings: [], disconnected: [],
 	} }
 }
@@ -222,7 +222,7 @@ export const copyAliases = function (original: Application, source: DataResource
 	const projected = ["self", ...earlier.collections?.map((c) => c.name) ?? []]
 		.flatMap((name) => projectRows(data, name, earlier))
 	if (!validRows(earlier, projected))
-		throw new Denied("Restore the current layout before copying this app.")
+		throw new Denied("Restore the current view before copying this app.")
 	data.definitions = [{ ...earlier, from: 1 }, { ...definitionAt(data), from: 2 }]
 	data.history = [{ rows: projected }, { rows: records(data), reset: true }]
 	pin(copy, "self", 1, earlier.id, 1)
@@ -270,7 +270,7 @@ export const stage = function (items: Item[], proposal: Proposal, now: number) {
 			const schema = updated.definitions?.find((s) => s.id === layoutStamp(consumer, name)?.definition)
 			const writable = name === "self" || consumer.bindings.some((b) => b.name === name && b.access === "edit")
 			if (!schema || !compatible(updated, schema, name) || (writable && !acceptsForm(updated, schema, name)))
-				throw new Denied(item.title + " still needs a field that would change. Keep that field, revise the connected layout first or request a separate app.")
+				throw new Denied(item.title + " still needs a field that would change. Keep that field, revise the connected view first or request a separate app.")
 		}
 		descriptions.push(item.title + " keeps using its existing fields.")
 		return consumer

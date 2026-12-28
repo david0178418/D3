@@ -11,7 +11,7 @@ export const storedViews = function (data: DataResource): ViewRef[] {
 }
 
 type Root = (Application & { personalFor?: undefined }) | Resource
-type Choice = { ref: ViewRef; title: string; viewTitle: string; temporary: boolean }
+type Choice = { ref: ViewRef; title: string; viewTitle: string }
 
 export const isRoot = function (item?: Item): item is Root {
 	return item?.kind === "resource" || (item?.kind === "application" && !item.personalFor)
@@ -103,11 +103,10 @@ export const viewChoices = function (items: Item[], parent?: Application): Choic
 				ref: { resourceId: id, viewId: root.upstream.viewId ?? id },
 				title: root.title,
 				viewTitle: "Default view",
-				temporary: false,
 			})
 			continue
 		}
-		const info = { title: root.title, temporary: !!root.temporary }
+		const info = { title: root.title }
 		if (!root.defaultView) choices.push({ ...info, ref: referenceTo(root), viewTitle: "Default view" })
 		for (const view of items) {
 			if (view.kind === "application" && view.personalFor === root.id)
@@ -117,72 +116,19 @@ export const viewChoices = function (items: Item[], parent?: Application): Choic
 	return choices
 }
 
-export const saveResult = function (items: Item[], id: string, version: number) {
-	const item = items.find((i) => i.id === id)
-	if (!isRoot(item) || item.history.length !== version)
-		throw new Denied("This item changed. Review the latest version.")
-	item.temporary = false
-	saveReferences(items)
-}
-
 export const setHome = function (state: Pick<State, "items" | "home">, id: string, view: string) {
 	const ref = { resourceId: id, viewId: view }
 	const root = state.items.find((i) => i.id === id)
 	if (!isRoot(root) || !resolveView(state.items, ref))
-		throw new Denied("Choose an available item and layout.")
-	if (root.temporary) saveResult(state.items, id, root.history.length)
+		throw new Denied("Choose an available app and view.")
 	state.home = ref
 }
 
-// Follow every saved owner's live bindings and ordinary reference fields.
-// Traverse only current rows, never historical or received configuration.
-// A work list makes transitive saves and cycles independent of item order.
-export const saveReferences = function (items: Item[]) {
-	if (!items.some((i) => isRoot(i) && i.temporary)) return
-	const byId = new Map(items.map((i) => [i.id, i]))
-	const owners = new Map<string, Root>()
-	const views = new Map<string, Application[]>()
-	const queue: Root[] = []
-	for (const item of items) {
-		if (isRoot(item)) {
-			owners.set(item.id, item)
-			if (item.kind === "application" && item.data) owners.set(item.data, item)
-			if (!item.temporary) queue.push(item)
-		}
-		if (item.kind === "application") {
-			const id = item.personalFor ?? item.id
-			const owned = views.get(id) ?? []
-			owned.push(item)
-			views.set(id, owned)
-		}
-	}
-	const visit = function (id: string) {
-		const target = byId.get(id)
-		const root = owners.get(target?.kind === "application" ? (target.personalFor ?? id) : id)
-		if (!root?.temporary) return
-		root.temporary = false
-		queue.push(root)
-	}
-	for (const root of queue) {
-		for (const view of views.get(root.id) ?? []) {
-			for (const ref of view.bindings) if (ref.access !== "model") visit(ref.id)
-		}
-		if (root.kind !== "application" || !root.data || root.received) continue
-		const data = byId.get(root.data)
-		if (data?.kind !== "data") continue
-		for (const ref of storedViews(data)) {
-			if (owners.get(ref.resourceId)?.temporary && resolveView(items, ref)) visit(ref.resourceId)
-		}
-	}
-}
-
 // A view owns its code but never its owner's records. Only deleting the
-// resource itself (or the conversation holding an unsaved result) cascades.
+// app itself cascades to its views and records.
 export const deletionSet = function (items: Item[], target: Item) {
 	const ids = new Set([target.id])
-	for (const item of items) {
-		if (target.kind === "task" && isRoot(item) && item.temporary && item.task === target.id) ids.add(item.id)
-	}
+	if (!isRoot(target)) return ids
 	for (const item of items) {
 		if (item.kind !== "application") continue
 		if (item.personalFor) {

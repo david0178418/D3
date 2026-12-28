@@ -1,15 +1,14 @@
+import { currentContext } from "../request-context"
 import { Snooze } from "./Snooze"
-import { conversationApp, editableList } from "../conversation"
+import { conversationApp, conversationApps, editableList } from "../conversation"
 import { deletionSet, isRoot, referenceTo } from "../resource-views"
 import { discard, prepare } from "./PreparedActions"
 import { ContentEditor } from "./ContentEditor"
 import { isLocal } from "./offline"
-import { useRef, useState } from "react"
+import { createContext, useContext, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react"
 import {
 	Archive,
 	ArrowUpRight,
-	Bookmark,
-	ChevronDown,
 	ChevronRight,
 	CircleCheck,
 	Clock3,
@@ -17,7 +16,6 @@ import {
 	Ellipsis,
 	History,
 	Home,
-	Library,
 	MessageSquare,
 	MessagesSquare,
 	Pencil,
@@ -27,6 +25,7 @@ import {
 	Undo2,
 } from "lucide-react"
 import {
+	awaitingReview,
 	covers,
 	latest,
 	resolveResource,
@@ -39,25 +38,26 @@ import {
 	type View,
 } from "../shared"
 import { section } from "../lifecycle"
-import { type Panel, date } from "./api"
+import { type Panel, call, date } from "./api"
 import { Compose, Modal, readImages } from "./Compose"
 import { Sharing, shareTitles } from "./Sharing"
 import { SidePanel, useSideChats } from "./SideChats"
-import { ApplicationTools, DataViewer, LiveView, ReviewRevision, ViewPicker } from "./Applications"
-import { RecordPrompt } from "./RecordPrompt"
-import { ResourceSharing, ShareItem, SyncStatus } from "./ResourceSharing"
+import { AppHistory, DataViewer, LiveView, ReviewRevision } from "./Applications"
+import { AppIcon, Audience, iconName } from "./AppIcons"
+import { Favorite } from "./Apps"
+import { TemplateConversation } from "./Templates"
+import { ShareItem } from "./ResourceSharing"
 import { Tool } from "./Tool"
-import { itemNoun } from "./item-labels"
+import { catalog, itemNoun } from "./item-labels"
 
-type Props = Panel & {
+export type WorkProps = Panel & {
 	busy: boolean
 	open: (id: string, page?: string, chat?: string, view?: string) => void
 	reload: () => Promise<void>
 }
-type Display = Resource | Application
-type Selection = { owner: Display; view: Display }
+export type Display = Resource | Application
 
-export const Viewer = function ({ r, w, send, busy, changeRow }: Props & { r: Resource }) {
+const Viewer = function ({ r, w, send, busy, changeRow }: WorkProps & { r: Resource }) {
 	const [editing, setEditing] = useState(false)
 	const view = latest(r)
 	const version = r.history.length
@@ -124,24 +124,17 @@ const ResourceHistory = function ({ r }: { r: Resource }) {
 	)
 }
 
-const ResourceTools = function ({ r, send, busy }: Props & { r: Resource }) {
+export const ResourceTools = function ({ r, send }: WorkProps & { r: Resource }) {
 	const [preview, setPreview] = useState<{ view: View; base: number }>()
 	const [error, setError] = useState("")
 	const view = latest(r)
 	const version = r.history.length
 	const previous = r.history.at(-2)
-	const [copy, setCopy] = useState(false)
-	const [name, setName] = useState(r.title + " copy")
 	const editable = !r.fixed && !r.choice
 	return (
 		<>
 			<div className="row controls">
 				<small>Version {version}</small>
-				{!r.temporary && (
-					<button onClick={() => setCopy(true)}>
-						<Copy /> Make a copy
-					</button>
-				)}
 				{previous && <ResourceHistory r={r} />}
 				{editable && previous && (
 					<button onClick={() => setPreview({ view: previous, base: version })}>
@@ -194,6 +187,17 @@ const ResourceTools = function ({ r, send, busy }: Props & { r: Resource }) {
 					</button>
 				</Modal>
 			)}
+		</>
+	)
+}
+
+export const ResourceCopy = function ({ r, send, busy, w }: WorkProps & { r: Resource }) {
+	const [copy, setCopy] = useState(false)
+	const [name, setName] = useState((r.title + " copy").slice(0, 200))
+	if (r.defaultView) return null
+	return (
+		<>
+			<button onClick={() => setCopy(true)}><Copy /> Make a copy</button>
 			{copy && (
 				<Modal title={"Copy this " + itemNoun(r)} close={() => setCopy(false)}>
 					<label>
@@ -202,13 +206,14 @@ const ResourceTools = function ({ r, send, busy }: Props & { r: Resource }) {
 					</label>
 					<p>A linked copy uses the original data. Changes appear in both places.</p>
 					<p>A snapshot keeps this version and can’t be edited.</p>
+					<Audience w={w} />
 					<div className="row">
 						{[true, false].map((live) => (
 							<button
 								key={String(live)}
 								className="primary"
 								disabled={busy || !name.trim()}
-								onClick={() => send({ op: "copy", id: r.id, version, live, title: name })}
+								onClick={() => send({ op: "copy", id: r.id, version: r.history.length, live, title: name })}
 							>
 								{live ? "Create linked copy" : "Save snapshot"}
 							</button>
@@ -220,67 +225,18 @@ const ResourceTools = function ({ r, send, busy }: Props & { r: Resource }) {
 	)
 }
 
-const SaveButton = function ({ item, send, busy }: Pick<Props, "send" | "busy"> & { item: Display }) {
-	return (
-		<button
-			className="primary"
-			disabled={busy}
-			onClick={() => send({ op: "keep", id: item.id, version: item.history.length })}
-		>
-			<Bookmark /> Save {itemNoun(item)}
-		</button>
-	)
-}
-
-const HomeButton = function ({ owner, view, w, send, busy }: Props & Selection) {
+export const HomeButton = function ({ view, w, send, busy }: WorkProps & { view: Display }) {
 	const { resourceId, viewId } = referenceTo(view)
 	if (w.home?.resourceId === resourceId && w.home.viewId === viewId)
 		return <small className="saved-status"><Home /> Home on this device</small>
 	return (
 		<button disabled={busy} onClick={() => send({ op: "setHome", id: resourceId, view: viewId })}>
-			<Home /> {owner.temporary ? "Save & set as Home" : "Set as Home"}
+			<Home /> Set as Home
 		</button>
 	)
 }
 
-const ResultStatus = function ({ owner, view, conversation, ...props }: Props & Selection & {
-	conversation?: string
-}) {
-	const noun = itemNoun(owner)
-	const original = owner.task && owner.task !== conversation
-	return (
-		<div className={"row between result-status" + (owner.temporary ? "" : " saved")}>
-			<div>
-				{owner.temporary ? (
-					<>
-						<b>{original ? "Only in the original conversation" : "Only in this conversation"}</b>
-						<small>Deleting {original ? "that" : "the"} conversation will also delete this {noun}.</small>
-					</>
-				) : (
-					<>
-						<b><CircleCheck /> Saved to Library</b>
-						<small>Deleting the conversation won’t remove this {noun}.</small>
-					</>
-				)}
-			</div>
-			<div className="row result-buttons">
-				{owner.temporary ? (
-					<SaveButton {...props} item={owner} />
-				) : (
-					<button
-						className="primary"
-						onClick={() => props.open(owner.id, "Home", undefined, view.id === owner.id ? "" : view.id)}
-					>
-						Open {noun} <ArrowUpRight />
-					</button>
-				)}
-				<HomeButton {...props} owner={owner} view={view} />
-			</div>
-		</div>
-	)
-}
-
-const ItemContent = function ({ view, ...props }: Props & { view: Display }) {
+export const ItemContent = function ({ view, ...props }: WorkProps & { view: Display }) {
 	return view.kind === "application" ? (
 		<LiveView key={view.id} apps={[view]} w={props.w} reload={props.reload} />
 	) : (
@@ -288,53 +244,77 @@ const ItemContent = function ({ view, ...props }: Props & { view: Display }) {
 	)
 }
 
-const ItemTools = function ({ view, inline, ...props }: Props & { view: Display; inline?: boolean }) {
-	return view.kind === "application" ? (
-		<ApplicationTools key={view.id} {...props} app={view} inline={inline} />
-	) : (
-		<ResourceTools key={view.id} {...props} r={view} />
-	)
-}
-
-const InlineResult = function ({ view, task, ...props }: Props & { view: Display; task: Task }) {
-	const [more, setMore] = useState(false)
+const InlineResult = function ({ view, ...props }: WorkProps & { view: Display }) {
 	const owner = isRoot(view) ? view : props.w.items.find((i) => i.id === view.personalFor)
-	if (!isRoot(owner)) return <p className="muted">This result is no longer available.</p>
-	const hasTools = view.kind === "application" || !view.temporary || view.history.length > 1 || latest(view).kind === "compare"
+	if (!isRoot(owner)) return <p className="muted">This app is no longer available.</p>
 	return (
 		<div className="card stack inline-result">
-			<ResultStatus {...props} owner={owner} view={view} conversation={task.id} />
-			{view.title !== task.title && <h3>{view.title}</h3>}
+			<div className="row between result-status saved">
+				<div className="row">
+					<AppIcon icon={iconName(owner)} />
+					<div>
+						<b>{owner.title}</b>
+						<small>In Apps{view.id !== owner.id && " · " + view.title}</small>
+					</div>
+				</div>
+				<div className="row result-buttons">
+					<Favorite {...props} id={owner.id} compact />
+					<button className="primary" onClick={() => props.open(owner.id, "Apps", undefined, view.id)}>
+						Open {owner.title} <ArrowUpRight />
+					</button>
+				</div>
+				<Audience w={props.w} />
+			</div>
 			<ItemContent {...props} view={view} />
 			<div className="row controls inline-actions">
+				<HomeButton {...props} view={view} />
 				<ShareItem {...props} item={owner} view={view} />
-				{hasTools && (
-					<button className="plain" onClick={() => setMore(!more)}>
-						<Ellipsis /> {more ? "Less" : "More"}
-					</button>
-				)}
 			</div>
-			{more && hasTools && (
-				<div className="stack">
-					<ItemTools {...props} view={view} inline />
-				</div>
-			)}
 		</div>
 	)
 }
 
+// Keep replies in memory in the current owner session. Never restore a draft
+// into a new request or submit one when a connection comes back.
+type Drafts = Record<string, string>
+export const ReplyDrafts = createContext<{ drafts: Drafts; update: Dispatch<SetStateAction<Drafts>> } | undefined>(undefined)
+
+const useReadReceipt = function (reload: WorkProps["reload"], task?: Task) {
+	const unread = task?.unread
+	const id = task?.id
+	const updated = task?.updated
+	useEffect(() => {
+		if (!unread || !id || !updated) return
+		const read = function () {
+			if (!document.hidden) void call("/action", { op: "read", id, updated }).then(() => reload()).catch(() => {
+				// Keep an offline reply marked new until it can be acknowledged.
+			})
+		}
+		read()
+		window.addEventListener("online", read)
+		document.addEventListener("visibilitychange", read)
+		return () => {
+			window.removeEventListener("online", read)
+			document.removeEventListener("visibilitychange", read)
+		}
+	}, [id, unread, updated])
+}
+
 export const Work = function ({
 	item,
-	initialView,
 	chatRequest,
 	...props
-}: Props & { item: Item; initialView?: string; chatRequest?: { id: string } }) {
+}: WorkProps & { item: Extract<Item, { kind: "task" | "data" }>; chatRequest?: { id: string } }) {
 	const { w, busy, open, send } = props
 	const task = item.kind === "task" ? item : undefined
 	const side = useSideChats(task, chatRequest)
-	const [conversation, setConversation] = useState("")
+	useReadReceipt(props.reload, task)
+	const replies = useContext(ReplyDrafts)
+	const conversation = replies?.drafts[item.id] ?? ""
+	const setConversation = function (next: string) {
+		replies?.update(previous => ({ ...previous, [item.id]: next }))
+	}
 	const [options, setOptions] = useState(false)
-	const [composeOpen, setComposeOpen] = useState(false)
 	const [proposal, setProposal] = useState<{ index: number; text: string; active: boolean }>()
 	const [retry, setRetry] = useState<{
 		reply: number
@@ -367,14 +347,12 @@ export const Work = function ({
 	const revise = preview && request && target?.id === preview.app ? function () {
 		setRetry({ reply, requestIndex, revise: preview.app, additions: preview.additions })
 		setProposal({ index: requestIndex, active: true, text: request.text })
-		setComposeOpen(true)
 		requestAnimationFrame(() => editor.current?.focus())
 	} : undefined
 	const add = function (text: string) {
 		const next = draft ? draft + "\n\n" + text : text
 		if (next.length > 8000) return false
 		setDraft(next)
-		setComposeOpen(true)
 		side.setOpen(false)
 		requestAnimationFrame(() => editor.current?.focus())
 		return true
@@ -385,7 +363,7 @@ export const Work = function ({
 	}
 	const now = Date.now()
 	const status = section(item.life, now)
-	const life = async function (action: "settle" | "snooze" | "pin" | "reopen" | "delete", until?: number) {
+	const life = async function (action: "settle" | "archive" | "snooze" | "pin" | "reopen" | "delete", until?: number) {
 		if (
 			await send({
 				op: "life",
@@ -396,26 +374,12 @@ export const Work = function ({
 			})
 		) {
 			close()
-			if (action === "delete") discard(w, { kind: "item", id: item.id })
-			if (["delete", "settle", "snooze"].includes(action)) open("")
+			if (action === "delete") {
+				discard(w, { kind: "item", id: item.id })
+				setConversation("")
+			}
+			if (action === "delete" || action === "snooze") open("", "Conversations")
 		}
-	}
-	const resource = resolveResource(w.items, item)
-	const [chosenView, setChosenView] = useState(initialView)
-	const root = isRoot(item) ? item : undefined
-	const requested = chosenView ?? root?.preferredView
-	const viewId = requested && w.items.some((i) => i.id === requested) ? requested : root?.defaultView
-	const candidate = viewId && w.items.find((i) => i.id === viewId)
-	const personal =
-		root && candidate && candidate.kind === "application" && candidate.personalFor === root.id
-			? candidate
-			: undefined
-	const current = personal ?? (item.kind === "application" && !item.defaultView ? item : undefined)
-	const find = function (id?: string) {
-		return resolveResource(
-			w.items,
-			w.items.find((i) => i.id === id),
-		)
 	}
 	const running = item.kind === "task" && item.status === "working"
 	const sideRunning = task?.sideChats?.some(runningTurn)
@@ -427,176 +391,72 @@ export const Work = function ({
 		</button>
 	)
 	const last = item.kind === "task" ? item.messages.findLast((m) => m.resource) : undefined
-	const source = item.kind === "task" ? find(last?.resource ?? item.source) : resource
-	const view = current ?? (resource && !resource.defaultView ? resource : undefined)
-	const list = view?.kind === "resource" && editableList(view)
-	const owner = root ?? resource
-	const noun = itemNoun(item.kind === "live" ? resource : item)
-	const data = root?.kind === "application" && w.items.find((i) => i.id === root.data)
-	const replica = data && data.kind === "data" && data.replica
-	const originalTask = [view?.task, owner?.task].find((id) => id && (w.index ?? w.items).some((i) => i.id === id))
-	const canCompose = view && !owner?.temporary && !(view.kind === "application" && view.received)
-	const immediate = w.policy.archiveDays === 0
+	const context = task && currentContext(task)
+	const source = context ? resolveResource(w.items, w.items.find(i => i.id === context)) : undefined
+	const attached = task?.source && w.items.find(i => i.id === task.source)
+	const needsReview = task && awaitingReview(task)
 	const example = task?.status === "finished" && task.messages.length === 2 &&
 		task.activity.includes("Opened a built-in example")
-	const toggle = (
-		<button onClick={() => setOptions(!options)} className={options ? "side-active" : ""}>
-			<Ellipsis /> {task ? "Options" : "More"}
-		</button>
-	)
 	const content = (
 		<div className="stack work">
 			<div className="row between work-nav">
-				{task || root?.temporary ? (
-					<button className="plain" onClick={() => open("", "Conversations")}>
-						<MessageSquare /> Conversations
+				<button className="plain" onClick={() => open("", task ? "Conversations" : "Apps")}>
+					{task ? <><MessageSquare /> Conversations</> : "Apps"}
+				</button>
+				<div className="row controls">
+					{sideButton}
+					<button onClick={() => setOptions(!options)} className={options ? "side-active" : ""}>
+						<Ellipsis /> Options
 					</button>
-				) : (
-					<button className="plain" onClick={() => open("", "Resources")}>
-						<Library /> Library
-					</button>
-				)}
-				{task ? (
-					<div className="row controls">{sideButton}{toggle}</div>
-				) : !root?.temporary && (
-					<small className="saved-status"><CircleCheck /> Saved to Library</small>
-				)}
+				</div>
 			</div>
-			<div className="row between work-title">
-				<h1>{item.title}</h1>
-				{!task && (
-					<div className="row work-actions">
-						{owner && view && <ShareItem {...props} item={owner} view={view} />}
-						{owner && view && !owner.temporary && <HomeButton {...props} owner={owner} view={view} />}
-						{toggle}
-					</div>
-				)}
-			</div>
-			{(item.life.pinned || status !== "active" || w.sharedIds?.includes(item.id) || item.kind === "live" ||
-				resource?.fixed || personal) && (
+			<h1>{item.title}</h1>
+			{(item.life.pinned || status !== "active") && (
 				<div className="row work-state">
 					{item.life.pinned && <small>Pinned</small>}
 					{status === "snoozed" && <small>Returns {date(item.life.snoozeUntil)}</small>}
-					{item.life.settledAt && (
+					{item.life.settledAt !== undefined && (
 						<small>
-							{status === "archive" ? "Archived" : "Archives " + date(item.life.archiveAt)}
+							{status === "archive" ? "Archived" : "Settled"}
+							{status === "settled" && item.life.archiveAt && " · Archives " + date(item.life.archiveAt)}
 							{item.life.deleteAt && " · Automatic deletion " + date(item.life.deleteAt)}
+							{" · Reply to resume"}
 						</small>
 					)}
 					{status !== "active" && <button onClick={() => life("reopen")}>Reopen</button>}
-					{w.sharedIds?.includes(item.id) && <small>Shared</small>}
-					{item.kind === "live" && <small>Linked copy of {resource?.title}</small>}
-					{resource?.fixed && <small>Snapshot · View only</small>}
-					{personal && personal.title !== item.title && <small>Layout · {personal.title}</small>}
 				</div>
 			)}
-			<div hidden={!options}>
-				<div className="card stack work-options">
-					{root && <ViewPicker {...props} root={root} selected={personal} select={setChosenView} />}
-					{view && <ItemTools {...props} view={view} />}
-					<div className="row controls">
-						{root && <ResourceSharing {...props} item={root} />}
-						{task && (
-							<button onClick={() => life("pin")}>
-								<Pin /> {item.life.pinned ? "Unpin" : "Pin"}
+			{options && <div className="card stack work-options">
+				<div className="row controls">
+					{task && <>
+						<button onClick={() => life("pin")}>
+							<Pin /> {item.life.pinned ? "Unpin" : "Pin"}
+						</button>
+						{status === "active" && (
+							<button onClick={() => setDialog("snooze")}><Clock3 /> Snooze</button>
+						)}
+						{task.life.settledAt === undefined && (
+							<button disabled={running || sideRunning || needsReview} onClick={() => life("settle")}>
+								<CircleCheck /> Settle
 							</button>
 						)}
-						{status === "active" && !root?.temporary && item.kind !== "data" && (
-							<button onClick={() => setDialog("snooze")}>
-								<Clock3 /> Snooze
-							</button>
-						)}
-						{task && !item.life.settledAt && (
-							<button disabled={running || sideRunning} onClick={() => life("settle")}>
-								<Archive /> {immediate ? "Archive" : "Finish conversation"}
-							</button>
-						)}
-						{task && (
-							<button onClick={() => setDialog("share")}>
-								<Share2 /> Share messages
-							</button>
-						)}
-						{!root?.temporary && (
-							<button
-								className="danger"
-								disabled={running || sideRunning}
-								onClick={() => setDialog("delete")}
-							>
-								<Trash2 /> Delete {item.kind === "live" ? "linked copy" : noun}
-							</button>
-						)}
-					</div>
-					{task && !item.life.settledAt && !immediate && (
-						<small>
-							Finished conversations are archived after {w.policy.archiveDays}{" "}
-							{w.policy.archiveDays === 1 ? "day" : "days"}.
-						</small>
-					)}
+						{status !== "archive" && <button disabled={running || sideRunning || needsReview}
+							onClick={() => life("archive")}>
+							<Archive /> Archive
+						</button>}
+						{!task.templateDraft && <button onClick={() => setDialog("share")}>
+							<Share2 /> Share messages
+						</button>}
+					</>}
+					<button className="danger" disabled={running || sideRunning} onClick={() => setDialog("delete")}>
+						<Trash2 /> Delete {itemNoun(item)}
+					</button>
 				</div>
-			</div>
-			{root && view && root.temporary && <ResultStatus {...props} owner={root} view={view} />}
-			{root && replica && <SyncStatus id={root.id} replica={replica} send={send} />}
-			{item.kind === "live" && resource?.defaultView && (
-				<div className="card stack">
-					<p>The layout used by this copy was deleted.</p>
-					<button onClick={() => open(resource.id)}>Open {resource.title}</button>
-				</div>
-			)}
-			{item.kind === "resource" && item.defaultView && latest(item).kind === "compare" && (
-				<details className="card" open={!item.choice && !item.fixed}>
-					<summary>{item.choice ? "Recorded decision" : "Compare original images"}</summary>
-					<Tool
-						view={latest(item)}
-						version={item.history.length}
-						choice={item.choice}
-						busy={busy}
-						onChoose={
-							item.fixed || item.choice
-								? undefined
-								: (choice) => send({ op: "choose", id: item.id, version: item.history.length, choice })
-						}
-					/>
-				</details>
-			)}
-			{view && (
-				<>
-					<div className="card stack">
-						<ItemContent {...props} view={view} />
-					</div>
-					<div className="row between work-links">
-						{originalTask && (
-							<button className="plain" onClick={() => open(originalTask)}>
-								<MessageSquare /> Original conversation <ArrowUpRight />
-							</button>
-						)}
-						{root && <RecordPrompt w={w} reload={props.reload} item={root} />}
-						{canCompose && (
-							<button className="plain" onClick={() => setComposeOpen(!composeOpen)}>
-								<MessagesSquare /> {composeOpen ? "Close composer" : list
-									? "Customize this list or ask a question"
-									: "Start a new conversation with this " + noun}
-							</button>
-						)}
-					</div>
-					{canCompose && (
-						<div hidden={!composeOpen}>
-							<small className="new-conversation">
-								{view.kind === "application" || list
-									? "Ask for a change to this " + noun + ". You’ll review any proposed changes before applying them."
-									: view.fixed
-										? "This snapshot stays unchanged. New results appear in a separate conversation."
-										: "New results appear in a separate conversation. Edits to the original apply everywhere it’s used."}
-							</small>
-							<Compose
-								key={view.id}
-								{...props}
-								app={view.kind === "application" ? view : undefined}
-								source={view.kind === "resource" ? view : undefined}
-							/>
-						</div>
-					)}
-				</>
-			)}
+				{needsReview && <small>Review or decline pending changes before settling or archiving.</small>}
+				{task && status === "active" && w.policy.archiveDays !== undefined &&
+					<small>{w.policy.archiveDays ? "Settled conversations archive after " + w.policy.archiveDays + " days."
+						: "Settling archives this conversation immediately."}</small>}
+			</div>}
 			{item.kind === "data" && (
 				<>
 					<DataViewer {...props} data={item} />
@@ -610,11 +470,11 @@ export const Work = function ({
 			)}
 			{item.kind === "task" && (
 				<>
-					{item.source && (
-						<button onClick={() => open(item.source ?? "")}>
-							Using {w.items.find((i) => i.id === item.source)?.title} <ChevronRight />
+					{item.source && (attached ? (
+						<button onClick={() => open(attached.id)}>
+							{attached.title} <ChevronRight />
 						</button>
-					)}
+					) : <small>The original app or view is no longer available.</small>)}
 					{item.messages.map((m, i) => {
 						// The build stores its approved prompt independently. Don't show
 						// the same request twice unless it was edited before approval.
@@ -623,7 +483,11 @@ export const Work = function ({
 						const linked = w.items.find((i) => i.id === m.resource)
 						const recover = m.recover ? w.items.find((i) => i.id === m.recover) : undefined
 						const result = linked?.kind === "application" ? linked : resolveResource(w.items, linked)
-						const earlier = m !== last && (result?.kind === "application" || result?.id === last?.resource)
+						// The proposal below has its own read-only preview. Keeping
+						// a second, live copy of the source above it invites edits
+						// to the original during a one-time import.
+						const linkOnly = item.proposal?.app === result?.id ||
+							(m !== last && (result?.kind === "application" || result?.id === last?.resource))
 						return (
 							<div key={i} className="stack conversation-message">
 								<div className={"message " + m.role}>
@@ -659,14 +523,15 @@ export const Work = function ({
 									)}
 								</div>
 								{recover?.kind === "application" && !recover.received && !recover.defaultView &&
-									<ApplicationTools {...props} app={recover} historyOnly />}
+									<AppHistory {...props} app={recover} />}
 								{recover?.kind === "resource" && editableList(recover) && <ResourceHistory r={recover} />}
-								{result && (result.defaultView || earlier ? (
+								{m.resource && !result && <small>This app or view was removed or is no longer available.</small>}
+								{result && (result.defaultView || linkOnly ? (
 									<button className="plain" onClick={() => open(result.id)}>
-										{result.title} <ChevronRight />
+										{result.defaultView && "Original view removed · Open "}{result.title} <ChevronRight />
 									</button>
 								) : (
-									<InlineResult {...props} view={result} task={item} />
+									<InlineResult {...props} view={result} />
 								))}
 							</div>
 						)
@@ -702,11 +567,6 @@ export const Work = function ({
 								Always show details for all conversations
 							</label>
 						</details>
-						{example && !item.life.settledAt && (
-							<button className="plain" onClick={() => setComposeOpen(!composeOpen)}>
-								<MessageSquare /> Continue conversation <ChevronDown />
-							</button>
-						)}
 					</div>
 					{sideRunning && (
 						<small>Finish or stop the running side chat before closing or deleting this conversation.</small>
@@ -715,8 +575,8 @@ export const Work = function ({
 						<small>Your unsent draft will be here when this conversation is ready.</small>
 					)}
 					{item.proposal && <ReviewRevision {...props} task={item} revise={revise} />}
-					{!running && !item.life.settledAt && !item.proposal && (
-						<div hidden={example && !composeOpen && !preparing}>
+					{item.templateDraft ? <TemplateConversation {...props} task={item} /> : !running && !item.proposal && (
+						<div>
 							<Compose
 								key={editing?.reply}
 								{...props}
@@ -727,7 +587,8 @@ export const Work = function ({
 									additions: editing?.additions,
 									text: draft, change: setDraft, editor, side: side.start, suggestion: pending, preparing,
 									prepare: prepareApp,
-									clearSubmitted: () => setConversation(current => current === draft ? "" : current),
+									clearSubmitted: () => replies?.update(current => current[item.id] === draft
+										? { ...current, [item.id]: "" } : current),
 								}}
 							/>
 						</div>
@@ -758,7 +619,7 @@ export const Work = function ({
 	)
 }
 
-const DeleteReview = function ({ item, w, send, busy, close, confirm }: Props & {
+export const DeleteReview = function ({ item, w, busy, close, confirm }: WorkProps & {
 	item: Item
 	close: () => void
 	confirm: () => void
@@ -769,17 +630,23 @@ const DeleteReview = function ({ item, w, send, busy, close, confirm }: Props & 
 	const [prepareError, setPrepareError] = useState(false)
 	const task = item.kind === "task" ? item : undefined
 	const sideCount = task?.sideChats?.length ?? 0
+	const now = Date.now()
+	const entries = catalog(w, now)
+	const views = entries.filter(entry => entry.kind === "application" && entry.personalFor === item.id)
 	const removed = deletionSet(w.items, item)
-	const dependencies = subjects(w, Date.now()).filter(
-		(s) => !removed.has(s.id) && (!task || s.running) && s.requires.some((id) => removed.has(id)),
-	)
+	for (const view of views) removed.add(view.id)
+	// A paired browser may have only the index for an app that depends on
+	// these records. Show the reason before asking for permanent deletion.
+	const local = new Map(subjects(w, now).map(subject => [subject.id, subject]))
+	const dependencies = entries.filter(entry => {
+		const subject = local.get(entry.id) ?? ("retention" in entry && entry.retention)
+		return subject && !removed.has(entry.id) && (!task || subject.running) &&
+			subject.requires.some(id => removed.has(id))
+	})
 	const shares = w.shares.filter((s) => Array.from(removed).some((id) => covers(w.items, s, id)))
-	const viewCount = w.items.filter((i) => i.kind === "application" && i.personalFor === item.id).length
-	const linked = new Set(task?.messages.map((message) => message.resource))
-	for (const result of w.items) {
-		if (result.kind === "application" && result.personalFor && linked.has(result.id)) linked.add(result.personalFor)
-	}
-	const results = task ? w.items.filter(isRoot).filter((r) => r.task === task.id || linked.has(r.id)) : []
+	const linked = new Set(task && conversationApps(w.items, task))
+	const results = task ? entries.filter(entry => linked.has(entry.id) ||
+		("task" in entry && entry.task === task.id && isRoot(entry))) : []
 	const running = task?.status === "working" || task?.sideChats?.some(runningTurn)
 	const noun = item.kind === "live" ? "linked copy" : itemNoun(item)
 	return (
@@ -787,20 +654,22 @@ const DeleteReview = function ({ item, w, send, busy, close, confirm }: Props & 
 			<b>{item.title}</b>
 			{task ? (
 				<p>
-					This permanently deletes the messages and unsaved results. Items saved to Library stay there.
+					This permanently deletes the messages. Apps, records and views stay in place.
+					{task.templateDraft && " This also deletes the private template draft."}
 					{sideCount > 0 && ` This also deletes all side chats (${sideCount}).`}
 				</p>
 			) : (
 				<p>
 					This permanently deletes the {noun} and its history.
-					{item.kind === "live" && " The original stays in your Library."}
+					{item.kind === "live" && " The original stays in Apps."}
 					{item.kind === "application" && !item.received && item.data &&
 						" Its records will also be deleted. Independent sources stay in place."}
 					{item.kind === "application" && item.received &&
 						" This discards pending edits to your copy. The owner keeps the original."}
 				</p>
 			)}
-			{viewCount > 0 && <p>This also removes your personal layouts ({viewCount}).</p>}
+			{w.home && removed.has(w.home.viewId) && <p className="danger">This device’s Home will be unavailable until you choose a different app.</p>}
+			{views.length > 0 && <p>This also removes your other views ({views.length}).</p>}
 			{offline && <p>Reconnect to check active shares and confirm permanent deletion.</p>}
 			{w.sharedIds?.some((id) => removed.has(id)) && <p>Guests will lose access to the deleted content.</p>}
 			{shares.length > 0 && (
@@ -813,22 +682,12 @@ const DeleteReview = function ({ item, w, send, busy, close, confirm }: Props & 
 				<div key={result.id} className="row between deletion-result">
 					<div>
 						<b>{result.title}</b>
-						{removed.has(result.id) ? (
-							<small className="danger">
-								This {itemNoun(result)} will be deleted
-								{result.kind === "application" && result.data ? " along with its records" : ""}.
-							</small>
-						) : result.temporary ? (
-							<small>Stays in the original conversation</small>
-						) : (
-							<small className="saved-status"><CircleCheck /> Saved to Library</small>
-						)}
+						<small className="saved-status"><CircleCheck /> Stays in Apps</small>
 					</div>
-					{result.temporary && <SaveButton send={send} busy={busy} item={result} />}
 				</div>
 			))}
 			{dependencies.map((s) => (
-				<p key={s.id}>Still needed by {w.items.find((i) => i.id === s.id)?.title}</p>
+				<p key={s.id}>Still needed by {s.title}</p>
 			))}
 			{!offline && base !== reviewed && (
 				<>

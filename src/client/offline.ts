@@ -1,3 +1,4 @@
+import { usedApp } from "../app-preferences"
 import { openDB, type DBSchema } from "idb"
 import { z } from "zod"
 import { reviewTarget } from "./reconciliation"
@@ -5,7 +6,6 @@ import { validRows, type Values, withDefaults, rowSchema, type Mutation, type Vi
 import { sourceRows } from "../bindings"
 import { collectionOf } from "../layout-data"
 import { deliverySource, inputFields, ownerSource, replay } from "../delivery"
-import { saveReferences } from "../resource-views"
 import { resolvePath } from "../grants"
 import { latest, viewSchema, workspaceSchema, type Workspace, type Action, type Result } from "../shared"
 import {
@@ -172,7 +172,7 @@ const apply = function (w: Workspace, e: Entry): Result {
 		item.rowHistory?.push(after.map(({ id, version }) => ({ id, version })))
 	}
 	item.updated = e.time
-	if (item.kind === "data") saveReferences(w.items)
+	usedApp(w, r.path?.at(-1)?.id ?? r.source, e.time)
 	return {}
 }
 export const project = function (copy: Copy, online?: Workspace) {

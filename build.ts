@@ -24,7 +24,7 @@ if (process.argv.includes("--validate-tag")) process.exit(0)
 
 const assets = ["index.html", "manifest.webmanifest", "icon-192.png", "icon-512.png"]
 const frame = ["frame.css", "frame.html"]
-const styles = ["main", "home", "compose", "work", "sharing"]
+const styles = ["main", "home", "compose", "work", "sharing", "templates"]
 const output = "dist/public"
 
 await mkdir(output, { recursive: true })
