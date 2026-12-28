@@ -771,7 +771,7 @@ const App = function () {
 									</div>
 								) : (
 									<div>
-										<small className="eyebrow">{caption}</small>
+										{tab !== "New conversation" && <small className="eyebrow">{caption}</small>}
 										<h1>{heading}</h1>
 									</div>
 								)}
@@ -784,8 +784,7 @@ const App = function () {
 										</button>)}
 								</div>}
 								{compose && !selected && <>
-									<small>{tab === "New app" ? "Describe what you want. Your new app opens when it’s ready." :
-										"Start without an app or previous conversation."}</small>
+									{tab === "New app" && <small>Describe what you want. Your new app opens when it’s ready.</small>}
 									<Compose {...props} createApp={tab === "New app"} newDraft={tab === "New app" ? appDraft : newDraft} />
 								</>}
 								{!compose && !selected && visible.length > 0 && rows(visible)}
