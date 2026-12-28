@@ -133,7 +133,7 @@ try {
 	const context = await browser.newContext({ viewport: { width: 390, height: 820 }, hasTouch: true })
 	context.setDefaultTimeout(12_000)
 	const errors: string[] = []
-	const openItem = async function (id: string, first = false, isolationUnavailable = false) {
+	const openItem = async function (id: string, first = false, probe?: "missing" | "interrupt" | "reject") {
 		const page = await context.newPage()
 		page.on("pageerror", (error) => errors.push(error.message))
 		await page.addInitScript(function (item) {
@@ -142,10 +142,19 @@ try {
 				sessionStorage.setItem("item", item)
 			}
 		}, id)
-		if (isolationUnavailable)
-			await page.addInitScript(function () {
-				if (window !== parent) Object.defineProperty(window, "RTCPeerConnection", { value: undefined })
-			})
+		if (probe) await page.addInitScript(function (mode) {
+			if (window === parent) return
+			if (mode === "missing") {
+				Object.defineProperty(window, "RTCPeerConnection", { value: undefined })
+				return
+			}
+			// Interrupt setup without fabricating a successful isolation signal.
+			const original = RTCPeerConnection.prototype.setLocalDescription
+			RTCPeerConnection.prototype.setLocalDescription = function () {
+				if (mode === "interrupt") RTCPeerConnection.prototype.setLocalDescription = original
+				return Promise.reject(new DOMException("Local offer failed", "OperationError"))
+			}
+		}, probe)
 		await page.goto(desktop.origin + "/" + (first ? "#desktop=" + desktop.token : ""))
 		return page
 	}
@@ -330,8 +339,17 @@ try {
 	await page.getByText("Groceries", { exact: true }).first().waitFor()
 	await page.close()
 
+	// Only a fresh, successful check can recover a transient setup error.
+	page = await openItem(child.id, false, "interrupt")
+	await expectRows(page, "Milk")
+	await page.close()
+	page = await openItem(child.id, false, "reject")
+	await page.getByText(/Network isolation unavailable/).waitFor()
+	assert.equal(await page.locator("iframe").count(), 0)
+	await page.close()
+
 	// An engine without the isolation probe must not start generated code.
-	page = await openItem(child.id, false, true)
+	page = await openItem(child.id, false, "missing")
 	await page.getByText(/Network isolation unavailable/).waitFor()
 	assert.equal(await page.locator("iframe").count(), 0)
 	await phoneMenu(page)
