@@ -193,6 +193,36 @@
 	background: transparent;
 	color: var(--teal);
 }
+.draft-actions:has(> select) .attach {
+	margin-right: 0;
+}
+.draft-actions > select {
+	width: 10em;
+	max-width: 100%;
+	font-size: 14px;
+	color: var(--muted);
+	border: 0;
+	cursor: pointer;
+}
+.draft-actions > select ~ .submit {
+	margin-left: auto;
+}
+.conversation-advanced {
+	font-size: 14px;
+	color: var(--muted);
+}
+.conversation-advanced summary {
+	width: fit-content;
+	padding: 4px 0;
+}
+.conversation-advanced > .stack {
+	align-items: flex-start;
+	gap: 8px;
+	padding-top: 8px;
+}
+.conversation-advanced select {
+	max-width: 100%;
+}
 .draft-actions .model {
 	display: flex;
 	align-items: center;

@@ -8,7 +8,7 @@ import { ProviderDetails, useAI } from "./RemoteAI"
 import { useContext, useState, type ReactNode, type Ref } from "react"
 import {
 	ArrowUp, ArrowUpRight, Check, ChevronDown, ChevronsLeftRight, Circle, CircleCheck,
-	Globe, ImagePlus, MessagesSquare, Monitor, PanelsTopLeft, ShieldCheck, X,
+	Globe, ImagePlus, MessagesSquare, Monitor, Paperclip, PanelsTopLeft, ShieldCheck, X,
 } from "lucide-react"
 import type { Reference } from "../applications"
 import { canBind } from "../bindings"
@@ -177,7 +177,13 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 		picker, settings, connection, destination, model: selected, provider, available, canConnect, error: hostError, unavailable,
 	} = useAI(w, reload, task?.model ?? task?.grant, task?.executionHost ?? task?.grantHost, newDraft ?? (!task && !appMode ? localDraft : undefined))
 	const setPrompt = draft?.change ?? ((text: string) => content.change(text, destination))
-	const { controls, preview, contexts, blocked } = useAskContext(w, prompt, attached, reload)
+	const newConversation = !!newDraft && !createApp
+	const { controls, appPicker, preview, contexts, blocked } = useAskContext(w, prompt, attached, reload, newConversation)
+	const advanced = newConversation && available && !!provider
+	const providerSettings = <>
+		{settings}
+		<ProviderDetails provider={provider} editing={!!settings} />
+	</>
 	const [reviewAsk, setReviewAsk] = useState("")
 	const askScope = JSON.stringify([w.revision, contexts, provider?.target, prompt, images])
 	const online = isCloud(selected)
@@ -318,8 +324,9 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 				{!appMode && error && <p className="danger">{error}</p>}
 				<div className="row draft-actions">
 					{!appMode && !command && (
-						<label className="button attach">
-							<ImagePlus /> {loading ? "Reading images…" : images ? "Replace images" : "Attach two images"}
+						<label className="button attach" title="Choose exactly two images to compare">
+							{newConversation ? <Paperclip /> : <ImagePlus />}
+							{loading ? "Reading images…" : images ? "Replace images" : newConversation ? "Attach" : "Attach two images"}
 							<input
 								type="file"
 								hidden
@@ -332,7 +339,8 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 							/>
 						</label>
 					)}
-					{!command && available && (
+					{newConversation && appPicker}
+					{!command && available && !advanced && (
 						<div className="model">
 							{provider && (
 								<>
@@ -364,8 +372,15 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 					)}
 				</div>
 			</div>
-			{!command && settings}
-			{!command && <ProviderDetails provider={provider} editing={!!settings} />}
+			{!command && (advanced ? (
+				<details className="conversation-advanced">
+					<summary>Advanced</summary>
+					<div className="stack">
+						{picker}
+						{providerSettings}
+					</div>
+				</details>
+			) : providerSettings)}
 			{pause && <small>{pause}</small>}
 			{!offline && !canConnect && <small>Update the connected desktop to choose an AI provider.</small>}
 			{canConnect && !available && unavailable && <small>The selected AI provider is unavailable.</small>}

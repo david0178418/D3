@@ -6,7 +6,7 @@ import { isRoot } from "../resource-views"
 import type { Workspace } from "../shared"
 import type { RequestContext } from "../request-schema"
 
-export const useAskContext = function (w: Workspace, prompt: string, current: string[], reload: () => Promise<void>) {
+export const useAskContext = function (w: Workspace, prompt: string, current: string[], reload: () => Promise<void>, newConversation: boolean) {
 	const [extra, setExtra] = useState<string[]>([])
 	const [records, setRecords] = useState<Record<string, boolean>>({})
 	const [skip, setSkip] = useState<string[]>([])
@@ -41,8 +41,14 @@ export const useAskContext = function (w: Workspace, prompt: string, current: st
 		setSkip(skip.filter(i => i !== id))
 		setExtra([...extra, id])
 	}
+	const appPicker = !!available.length && selected.length < 6 && <select value="" onChange={event => attach(event.target.value)}>
+		<option value="">Include an app…</option>
+		{available.map(({ id, title }) => <option value={id} key={id}>
+			{title}{names.filter(other => other.title === title).length > 1 && " · " + id.slice(0, 6)}
+		</option>)}
+	</select>
 	const controls = <div className="ask-context">
-		{!selected.length && <small>{freshStart(prompt) ? "Starting fresh · no app attached" : "No app attached"}</small>}
+		{!newConversation && !selected.length && <small>{freshStart(prompt) ? "Starting fresh · no app attached" : "No app attached"}</small>}
 		{inputs.map(({ id, input, show }) => <div key={id} className="row">
 			<b className="grow">{input.title} · {input.view}</b>
 			<button className="plain" onClick={() => remove(id)}>Remove</button>
@@ -56,13 +62,8 @@ export const useAskContext = function (w: Workspace, prompt: string, current: st
 			<small>This app or view is unavailable. Reconnect or continue without it.</small>
 			<button onClick={() => remove(id)}>Remove</button>
 		</div>)}
-		{!!available.length && selected.length < 6 && <div className="row">
-			<select value="" onChange={event => attach(event.target.value)}>
-				<option value="">Include an app…</option>
-				{available.map(({ id, title }) => <option value={id} key={id}>
-					{title}{names.filter(other => other.title === title).length > 1 && " · " + id.slice(0, 6)}
-				</option>)}
-			</select>
+		{appPicker && (!newConversation || matches.length > 0) && <div className="row">
+			{!newConversation && appPicker}
 			{matches.slice(0, 2).map(({ id, title }) =>
 				<button key={id} onClick={() => attach(id)}>+ {title}</button>)}
 		</div>}
@@ -72,5 +73,5 @@ export const useAskContext = function (w: Workspace, prompt: string, current: st
 		<summary>{input.title} · {input.view} · {show && "records" in input ? input.records.length + " entries" : "no entries"}</summary>
 		<pre className="app-payload">{JSON.stringify(input, null, 2)}</pre>
 	</details>)
-	return { controls, preview, contexts, blocked: !!missing.length }
+	return { controls, appPicker, preview, contexts, blocked: !!missing.length }
 }
