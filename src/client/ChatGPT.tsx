@@ -3,7 +3,6 @@ import { useEffect, useRef, useState } from "react"
 import { z } from "zod"
 import type { AICatalog } from "../remote-ai-protocol"
 import { call, type Panel } from "./api"
-import { Modal } from "./Compose"
 import { ModelPicker, modelLabel } from "./ModelPicker"
 
 const ManageUsage = function () {
@@ -48,13 +47,12 @@ type Change =
 	| { action: "login"; method: "browser"; clientId?: string }
 	| { action: "logout" | "refresh" }
 
-const result = z.object({ welcome: z.boolean().optional(), warning: z.string().optional() })
+const result = z.object({ warning: z.string().optional() })
 
 export const ChatGPT = function ({ w, reload }: WorkspaceProps & { reload: () => Promise<void> }) {
 	const { account, selected, models, registrations } = w.chatgpt
 	const [registration, choose] = useState<string>()
 	const clientId = registration ?? registrations[0]?.clientId
-	const [welcome, setWelcome] = useState(false)
 	const [pending, setPending] = useState<Change["action"]>()
 	const [error, setError] = useState("")
 	const [attempt, setAttempt] = useState("")
@@ -75,8 +73,7 @@ export const ChatGPT = function ({ w, reload }: WorkspaceProps & { reload: () =>
 				{ provider: "ChatGPT", ...request, attempt: request.action === "login" ? id : undefined },
 				AbortSignal.any([controller.signal, AbortSignal.timeout(610000)]),
 			)
-			const { welcome, warning } = result.parse(response)
-			if (welcome) setWelcome(true)
+			const { warning } = result.parse(response)
 			if (warning) setError(warning)
 			choose(undefined)
 		} catch (e) {
@@ -87,9 +84,6 @@ export const ChatGPT = function ({ w, reload }: WorkspaceProps & { reload: () =>
 			running.current = undefined
 			setPending(undefined)
 		}
-	}
-	const close = function () {
-		setWelcome(false)
 	}
 	return (
 		<div className="stack">
@@ -150,19 +144,6 @@ export const ChatGPT = function ({ w, reload }: WorkspaceProps & { reload: () =>
 				</>
 			)}
 			{error && <p className="danger">{error}</p>}
-			{welcome && (
-				<Modal title="You’re using your ChatGPT plan" close={close}>
-					<p>
-						Check the model and effort beside your draft.
-						Requests you approve use your plan allowance or permitted credits.
-						Review limits and credit permissions in ChatGPT settings.
-					</p>
-					<div className="row between">
-						<ManageUsage />
-						<button className="primary" onClick={close}>Got it</button>
-					</div>
-				</Modal>
-			)}
 		</div>
 	)
 }
