@@ -1,7 +1,6 @@
 import { z } from "zod"
-import { fieldsSchema, programSchema } from "./applications"
+import { todoStarter } from "./todo-starter"
 import todo from "../skills/todo-list/SKILL.md" with { type: "text" }
-import starter from "../skills/todo-list/templates/starter.json" with { type: "text" }
 import dashboard from "../skills/dashboard/SKILL.md" with { type: "text" }
 import liveData from "../skills/dashboard/references/live-data.md" with { type: "text" }
 
@@ -11,17 +10,8 @@ const metadata = z.object({
 	description: z.string().trim().min(1).max(1024),
 })
 
-const readTemplate = function (text: string) {
-	try {
-		z.strictObject({ fields: fieldsSchema, rows: z.tuple([]), program: programSchema }).parse(JSON.parse(text))
-		return text
-	} catch {
-		return ""
-	}
-}
-
 const catalog = [
-	{ document: todo, template: readTemplate(starter), reference: "" },
+	{ document: todo, template: todoStarter.text, reference: "" },
 	{ document: dashboard, template: "", reference: liveData },
 ].flatMap(({ document, template, reference }) => {
 	const parts = /^---\r?\n([\s\S]+?)\r?\n---\r?\n([\s\S]+)$/.exec(document)

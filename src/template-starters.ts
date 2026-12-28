@@ -1,5 +1,4 @@
-import todo from "../skills/todo-list/templates/starter.json"
-import { fieldsSchema } from "./applications"
+import { todoStarter } from "./todo-starter"
 import type { SavedTemplate } from "./templates"
 import { groceryProgram } from "./template-groceries"
 
@@ -45,7 +44,7 @@ const tasks: SavedTemplate = {
 		title: "To-do List", icon: "ListChecks",
 		description: "Keep a short checklist and see at a glance what’s left.",
 		prompts: ["Group tasks by project", "Give each task a due date"],
-		fields: fieldsSchema.parse(todo.fields), views: [], program: todo.program,
+		fields: todoStarter.fields, views: [], program: todoStarter.program,
 	},
 	examples: ["Water the plants", "Pick up library books", "Call the bike shop"].map((task, i) =>
 		({ id: exampleId(10 + i), version: 1, values: { task, done: i === 2 } })),
