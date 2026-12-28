@@ -7,13 +7,20 @@ export class ChatGPTError extends Error {}
 
 export class PlanLimit extends ChatGPTError {}
 
+const requestId = function (response: Response) {
+	return response.headers.get("x-request-id") ?? response.headers.get("x-oai-request-id")
+}
+
+const requestReference = function (id?: string | null) {
+	return id && /^[a-zA-Z0-9_-]{1,128}$/.test(id) ? " Request ID " + id : ""
+}
+
 const failure = function (status: number, code?: string, id?: string | null) {
-	const reference = id && /^[a-zA-Z0-9_-]{1,128}$/.test(id) ? " Request ID " + id : ""
 	if (code === "subscription_sharing_usage_limit_exceeded")
 		return new PlanLimit("ChatGPT requests paused. Check app and plan limits in ChatGPT Settings → Usage, then select a model again on the desktop.")
 	if (status === 429) return new ChatGPTError("ChatGPT is rate limiting requests. Try again later.")
 	if (code === "subscription_sharing_invalid_user" || status === 401)
-		return new ChatGPTError("ChatGPT could not verify this session. Check the account and plan permission on the desktop." + reference)
+		return new ChatGPTError("ChatGPT could not verify this session. Check the account and plan permission on the desktop." + requestReference(id))
 	if (status === 403 || code === "subscription_sharing_user_not_eligible")
 		return new ChatGPTError("ChatGPT plan access denied. Check your account, workspace permissions and plan consent.")
 	if (status === 400 || status === 404 || code === "subscription_sharing_unsupported_capability")
@@ -33,7 +40,7 @@ export const request = async function (token: string, signal: AbortSignal, body?
 	}).catch(() => { throw failure(503) })
 	if (!response.ok) {
 		const result = z.object({ error: providerError }).safeParse(await response.json().catch(() => null))
-		throw failure(response.status, result.data?.error.code ?? undefined, response.headers.get("x-request-id"))
+		throw failure(response.status, result.data?.error.code ?? undefined, requestId(response))
 	}
 	return response
 }
@@ -57,8 +64,17 @@ const event = z.object({
 // Consume only the final snapshot. Deltas, including syntactically complete
 // JSON, must never commit a partial reply after cancellation or disconnection.
 export const readReply = async function (response: Response, signal: AbortSignal): Promise<unknown> {
-	if (!response.body || !response.headers.get("content-type")?.startsWith("text/event-stream"))
-		throw new ChatGPTError("ChatGPT did not return a response stream.")
+	const contentType = response.headers.get("content-type")
+	const mediaType = contentType?.split(";", 1)[0]?.trim().toLowerCase()
+	// Some plan responses omit Content-Type. Require the same completed SSE event below.
+	if (!response.body || (contentType !== null && mediaType !== "text/event-stream")) {
+		// Only known media types are safe to include in conversation history.
+		const type = !mediaType ? "missing" : [
+			"text/event-stream", "application/json", "application/problem+json", "text/html", "text/plain", "application/octet-stream",
+		].includes(mediaType) ? mediaType : "other"
+		const details = `HTTP ${response.status}, Content-Type ${type}, body ${response.body ? "present" : "missing"}`
+		throw new ChatGPTError(`ChatGPT did not return a response stream. ${details}.` + requestReference(requestId(response)))
+	}
 	let answer: string | undefined
 	const parser = createParser({
 		maxBufferSize: 4_000_000,
@@ -66,7 +82,7 @@ export const readReply = async function (response: Response, signal: AbortSignal
 			if (data === "[DONE]") return
 			const item = event.parse(JSON.parse(data))
 			if (item.type === "error" || item.type === "response.failed")
-				throw failure(0, item.response?.error?.code ?? item.code ?? undefined, response.headers.get("x-request-id"))
+				throw failure(0, item.response?.error?.code ?? item.code ?? undefined, requestId(response))
 			if (item.type === "response.incomplete" || item.type === "response.refusal.done")
 				throw new ChatGPTError("ChatGPT declined or could not complete the request. Revise it and try again.")
 			if (item.type !== "response.completed") return
