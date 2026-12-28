@@ -65,8 +65,9 @@ const event = z.object({
 // JSON, must never commit a partial reply after cancellation or disconnection.
 export const readReply = async function (response: Response, signal: AbortSignal): Promise<unknown> {
 	const contentType = response.headers.get("content-type")
-	if (!response.body || !contentType?.startsWith("text/event-stream")) {
-		const mediaType = contentType?.split(";", 1)[0]?.trim().toLowerCase()
+	const mediaType = contentType?.split(";", 1)[0]?.trim().toLowerCase()
+	// Some plan responses omit Content-Type. Require the same completed SSE event below.
+	if (!response.body || (contentType !== null && mediaType !== "text/event-stream")) {
 		// Only known media types are safe to include in conversation history.
 		const type = !mediaType ? "missing" : [
 			"text/event-stream", "application/json", "application/problem+json", "text/html", "text/plain", "application/octet-stream",

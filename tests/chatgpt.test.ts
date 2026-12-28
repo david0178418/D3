@@ -63,5 +63,11 @@ test("only the completed assistant answer can supply a ChatGPT result", async ()
 	]
 	const result = { type: "response.completed", response: { status: "completed", output } }
 	expect(await readReply(stream(delta, result), signal)).toEqual({ reply: "finished" })
+	// The ChatGPT plan endpoint can send SSE without a Content-Type.
+	const untyped = new Response(stream(delta, result).body)
+	expect(await readReply(untyped, signal)).toEqual({ reply: "finished" })
+	await expect(readReply(new Response(stream(delta).body), signal)).rejects.toThrow("stopped before completing")
+	const mislabeled = new Response(stream(result).body, { headers: { "Content-Type": "application/json" } })
+	await expect(readReply(mislabeled, signal)).rejects.toThrow("Content-Type application/json")
 	await expect(readReply(stream(result), AbortSignal.abort())).rejects.toThrow()
 })
