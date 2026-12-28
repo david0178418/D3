@@ -103,10 +103,11 @@ const expectRows = async function (page: Page, text: string, index = 0) {
 	await frame(page, index).getByText(text, { exact: true }).waitFor()
 }
 const clickInView = async function (page: Page, label: string, index = 0) {
-	// On a cold mobile launch Chromium can deliver a click to the frame
-	// element while scrolling. Bring the view on screen before clicking.
-	await page.locator('iframe[title="Generated application"]').nth(index).scrollIntoViewIfNeeded()
-	await frame(page, index).getByText(label, { exact: true }).click()
+	// A cold launch can replace the frame while scrolling. Let Playwright
+	// resolve the button in the live frame and scroll before the one real click.
+	const button = frame(page, index).getByRole("button", { name: label, exact: true })
+	await button.click({ trial: true })
+	await button.click()
 }
 try {
 	await owner.start()
