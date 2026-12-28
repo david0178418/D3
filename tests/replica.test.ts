@@ -456,9 +456,9 @@ test("only a confirmed ending clears a replica and its views, leaving independen
 			title: "Notes",
 			updated: 1,
 			life: { pinned: false },
-			kind: "resource" as const,
-			fixed: false,
-			history: [{ kind: "document" as const, text: "Independent" }],
+			kind: "application" as const,
+			bindings: [], disconnected: [],
+			history: [{ html: "<p>Independent</p>", css: "", js: "void 0" }],
 		}
 		recipient.items.push(independent, {
 			...app,

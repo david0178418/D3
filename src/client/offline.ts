@@ -1,18 +1,18 @@
 import { usedApp } from "../app-preferences"
+import { adoptDesign } from "../template-adoption"
 import { openDB, type DBSchema } from "idb"
 import { z } from "zod"
 import { reviewTarget } from "./reconciliation"
 import { validRows, type Values, withDefaults, rowSchema, type Mutation, type ViewPath } from "../applications"
-import { sourceRows } from "../bindings"
+import { records } from "../bindings"
 import { collectionOf } from "../layout-data"
 import { deliverySource, inputFields, ownerSource, replay } from "../delivery"
 import { resolvePath } from "../grants"
-import { latest, viewSchema, workspaceSchema, type Workspace, type Action, type Result } from "../shared"
+import { workspaceSchema, type Workspace, type Action, type Result } from "../shared"
 import {
 	ownerWriteSchema,
 	ownerReceiptSchema,
 	ownerActionSchema,
-	prepareCreation,
 	ownerActionBase,
 	projectOwnerAction,
 	isOwnerAction,
@@ -32,6 +32,7 @@ import {
 	cacheSchema,
 	cacheLayout,
 	mergeDownload,
+	pendingIds,
 	remember,
 	selectionFor,
 	trimCache,
@@ -112,7 +113,7 @@ const target = function (w: Workspace, source: string) {
 }
 export const sourceOf = function (r: Request) {
 	if ("source" in r) return r.source
-	if (r.action.op === "run") return r.action.task ?? r.operation
+	if (r.action.op === "useTemplate") return r.action.draft.trial
 	return "id" in r.action ? r.action.id : "settings"
 }
 export const currentRow = function (w: Workspace, e: Entry) {
@@ -120,7 +121,7 @@ export const currentRow = function (w: Workspace, e: Entry) {
 	if (!("mutation" in r) || r.mutation.op === "insert") return
 	const id = r.mutation.id
 	try {
-		return sourceRows(target(w, r.source)).find((row) => row.id === id)
+		return records(target(w, r.source)).find((row) => row.id === id)
 	} catch {
 		return
 	}
@@ -133,7 +134,7 @@ const apply = function (w: Workspace, e: Entry): Result {
 	if ("action" in r) return projectOwnerAction(w, r, e.time)
 	const item = validateBinding(w, r)
 	const { mutation: m } = replay(item, r)
-	const rows = sourceRows(item)
+	const rows = records(item)
 	const old = currentRow(w, e)
 	const collection = collectionOf(m.name)
 	if (m.op !== "insert" && (!old || old.collection !== collection)) throw Error("This record was deleted.")
@@ -142,6 +143,7 @@ const apply = function (w: Workspace, e: Entry): Result {
 		m.op === "remove"
 			? undefined
 			: {
+					...old,
 					id: old?.id ?? r.operation,
 					version: (old?.version ?? 0) + 1,
 					...(collection && { collection }),
@@ -153,26 +155,10 @@ const apply = function (w: Workspace, e: Entry): Result {
 			? rows.map((row) => (row.id === next.id ? next : row))
 			: [...rows, next]
 		: rows.filter((row) => row.id !== old?.id)
-	if (!validRows(item.kind === "data" ? item : { fields }, after))
-		throw Error("Check the record fields and linked entries.")
-	if (item.kind === "data")
-		item.history.push(next ? { rows: [next] } : { rows: [], removed: m.op === "remove" ? m.id : undefined })
-	else {
-		const values = after.map((row) => row.values)
-		const kind = latest(item).kind
-		item.history.push(
-			viewSchema.parse(
-				kind === "list"
-					? { kind, rows: values }
-					: kind === "chart"
-						? { kind, bars: values }
-						: { kind, ...values[0] },
-			),
-		)
-		item.rowHistory?.push(after.map(({ id, version }) => ({ id, version })))
-	}
+	if (!validRows(item, after)) throw Error("Check the record fields and linked entries.")
+	item.history.push(next ? { rows: [next] } : { rows: [], removed: m.op === "remove" ? m.id : undefined })
 	item.updated = e.time
-	usedApp(w, r.path?.at(-1)?.id ?? r.source, e.time)
+	usedApp(w, r.path.at(-1)?.id ?? r.source, e.time)
 	return {}
 }
 export const project = function (copy: Copy, online?: Workspace) {
@@ -402,27 +388,33 @@ const enqueue = async function (w: Workspace, intent: Request) {
 	window.dispatchEvent(new Event("d3-saved"))
 	return result
 }
-export const queueRow = async function (w: Workspace, source: string, mutation: Mutation, path?: ViewPath) {
-	const item = target(w, source)
-	const projected = path && resolvePath(w.items, path).find((input) => input.name === mutation.name)?.definition
+export const enqueueMutation = async function (w: Workspace, path: ViewPath, mutation: Mutation) {
+	const input = resolvePath(w.items, path).find((i) => i.name === mutation.name)
+	if (!input?.source) throw Error("Input unavailable.")
+	const { source, definition } = input
 	await enqueue(
 		w,
 		ownerWriteSchema.parse({
 			...identity(w),
 			operation: crypto.randomUUID(),
-			source,
-			fields: inputFields(item, mutation.name, projected),
-			definition: projected?.id ?? (item.kind === "data" ? item.definitions?.at(-1)?.id : undefined),
+			source: source.id,
+			fields: inputFields(source, mutation.name, definition),
+			definition: definition?.id ?? source.definitions?.at(-1)?.id,
 			mutation,
 			path,
 		}),
 	)
 }
-export const enqueueMutation = async function (w: Workspace, path: ViewPath, mutation: Mutation) {
-	const source = resolvePath(w.items, path).find((i) => i.name === mutation.name)?.source
-	if (!source) throw Error("Input unavailable.")
-	await queueRow(w, source.id, mutation, path)
+// Rebuild the dependency set from the same trial ID used by both online
+// adoption and local projection. The queue needs no separate ID allocation.
+const createdItems = function (action: Action) {
+	if (action.op !== "useTemplate") return []
+	const { design, entries, trial } = action.draft
+	const state: Pick<Workspace, "items"> = { items: [] }
+	adoptDesign(state, design, entries, 0, trial)
+	return state.items.map(item => item.id)
 }
+
 export const queueAction = async function (w: Workspace, action: Action) {
 	if (!isOwnerAction(action)) throw Error("Reconnect to the desktop to review and perform this action.")
 	return enqueue(
@@ -430,7 +422,6 @@ export const queueAction = async function (w: Workspace, action: Action) {
 		ownerActionSchema.parse({
 			...identity(w),
 			operation: crypto.randomUUID(),
-			...prepareCreation(action),
 			action,
 			base: ownerActionBase(w, action),
 		}),
@@ -598,16 +589,17 @@ export const refreshCopy = async function (
 	const block = function (request: Request) {
 		if ("mutation" in request)
 			blockedRows.add(request.mutation.op === "insert" ? request.operation : request.mutation.id)
-		else blocked.add(sourceOf(request))
+		else {
+			blocked.add(sourceOf(request))
+			for (const id of createdItems(request.action)) blocked.add(id)
+		}
 	}
 	for (const operation of copy.pending.map((p) => p.request.operation)) {
 		const e = copy.pending.find((p) => p.request.operation === operation)
 		if (!e) continue
 		const r = e.request
 		const source = sourceOf(r)
-		const blockedInput =
-			("mutation" in r && r.path?.some((view) => blocked.has(view.id))) ||
-			("action" in r && r.action.op === "run" && r.action.source && blocked.has(r.action.source))
+		const blockedInput = pendingIds(e).some((id) => blocked.has(id))
 		const dependent = "mutation" in r && ((r.mutation.op !== "insert" && blockedRows.has(r.mutation.id)) ||
 			(r.mutation.op !== "remove" && Object.values(r.mutation.values).some((v) => typeof v === "string" && blockedRows.has(v))))
 		if (e.error || blocked.has(source) || blockedInput || dependent) {
@@ -687,12 +679,12 @@ export const resolveEntry = async function (copy: Copy, e: Entry, decision: Deci
 			if (!current?.error || !same(entrySchema.parse(e), current)) throw Error("Review the updated queue.")
 			const r = current.request
 			const discard = function () {
+				const created = "action" in r && r.action.op === "useTemplate" && new Set(createdItems(r.action))
 				for (const dependent of c.pending.slice(index + 1)) {
 					const q = dependent.request
-					const versioned = "action" in q && ("version" in q.action || q.action.op === "run")
-					const usesView = "mutation" in q && q.path?.some((v) => v.id === sourceOf(r))
-					const usesSource = "action" in q && q.action.op === "run" && q.action.source === sourceOf(r)
-					if ((sourceOf(q) === sourceOf(r) && versioned) || usesView || usesSource) {
+					const usesView = "mutation" in q && q.path.some((v) => v.id === sourceOf(r))
+					const changed = sourceOf(q) === sourceOf(r) && "action" in q && "version" in q.action
+					if (changed || usesView || (created && pendingIds(dependent).some((id) => created.has(id)))) {
 						dependent.error =
 							"An earlier change was discarded. Review the current version and re-enter this action."
 						delete dependent.conflict
@@ -765,10 +757,8 @@ export const backup = function (copy: Copy): Copy {
 	const confirmed = portable(copy.confirmed)
 	const ids = new Set(confirmed.items.map((i) => i.id))
 	for (const { request: r } of copy.pending) {
-		if ("action" in r && r.action.op === "copy" && ids.has(r.action.id)) ids.add(r.operation)
-		if ("action" in r && r.creation) {
-			ids.add(r.creation.resource)
-			ids.add(r.operation)
+		if ("action" in r && r.action.op === "useTemplate") {
+			for (const id of createdItems(r.action)) ids.add(id)
 		}
 	}
 	return {
@@ -776,8 +766,6 @@ export const backup = function (copy: Copy): Copy {
 		confirmed: { ...confirmed, index: undefined, workspaces: undefined },
 		pending: copy.pending.filter(({ request: r, received }) => {
 			if (received) return false
-			if ("action" in r && r.action.op === "run")
-				return (!r.action.source || ids.has(r.action.source)) && (!r.action.task || ids.has(r.action.task))
 			return ids.has(sourceOf(r)) || sourceOf(r) === "settings"
 		}),
 	}

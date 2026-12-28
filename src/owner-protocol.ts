@@ -1,13 +1,13 @@
 import { restoreLayout } from "./app-history"
 import { z } from "zod"
 import { fieldsSchema, mutationSchema, pathSchema } from "./applications"
-import { Denied, legacyValues } from "./bindings"
+import { Denied } from "./bindings"
 import { isDefault, isRoot, resolveView, setHome } from "./resource-views"
 import { organizeConversation } from "./conversation"
-import { organizeApp, usedApp } from "./app-preferences"
-import { actionSchema, latest, sampleView, subjects, type Action, type Result, type Workspace } from "./shared"
-import { begin } from "./task-run"
-import { mutate } from "./view-edits"
+import { organizeApp } from "./app-preferences"
+import { actionSchema, subjects, type Action, type Result, type Workspace } from "./shared"
+import { adoptDesign } from "./template-adoption"
+import { validateTemplateDraft } from "./templates"
 
 const id = z.uuid()
 const version = z.int().positive()
@@ -19,7 +19,7 @@ export const ownerWriteSchema = envelope
 		definition: id.optional(),
 		destination: id.optional(),
 		mutation: mutationSchema,
-		path: pathSchema.optional(),
+		path: pathSchema,
 		bases: z
 			.array(z.strictObject({ field: z.string().max(40), version }))
 			.max(32)
@@ -41,18 +41,14 @@ export type OwnerReceipt = z.infer<typeof ownerReceiptSchema>
 
 export const isOwnerAction = function (action: Action) {
 	switch (action.op) {
-		case "run":
-			return action.request.via === "sample" || action.request.via === "reuse"
+		case "useTemplate":
+			return !action.task && !action.draft.author && !!action.draft.source
 		case "life":
 			return action.action !== "delete"
 		case "setHome":
 		case "favorite":
 		case "preferView":
 		case "options":
-		case "edit":
-		case "undo":
-		case "choose":
-		case "copy":
 			return true
 		case "restore":
 			return !action.snapshot
@@ -60,45 +56,20 @@ export const isOwnerAction = function (action: Action) {
 			return false
 	}
 }
-// Allocate identities once so edits made before the desktop acknowledges a
-// built-in example still refer to the same task, resource and individual rows.
-export const prepareCreation = function (action: Action) {
-	if (action.op !== "run" || !isOwnerAction(action)) return {}
-	const rows =
-		action.request.via === "sample" && action.request.example !== "compare"
-			? legacyValues(sampleView(action.request.example)).map(() => crypto.randomUUID())
-			: []
-	return { creation: { resource: crypto.randomUUID(), rows } }
-}
-export const ownerActionSchema = envelope
-	.extend({
-		action: actionSchema.refine(isOwnerAction),
-		creation: z.strictObject({ resource: id, rows: z.array(id).max(500) }).optional(),
-		base: z.string().min(1).max(2000),
-	})
-	.refine(({ action, creation }) => {
-		if (action.op !== "run") return !creation
-		if (!creation || new Set(creation.rows).size !== creation.rows.length) return false
-		if (action.request.via === "reuse") return !!action.source && !creation.rows.length
-		if (action.request.via !== "sample") return false
-		if (action.request.example === "compare") return !!action.images && !creation.rows.length
-		return creation.rows.length === legacyValues(sampleView(action.request.example)).length
-	})
+export const ownerActionSchema = envelope.extend({
+	action: actionSchema.refine(isOwnerAction),
+	base: z.string().min(1).max(2000),
+})
 export type OwnerAction = z.infer<typeof ownerActionSchema>
-type LocalState = Pick<Workspace, "items" | "home" | "policy" | "detailed" | "presets" | "shares" | "appPreferences">
+type LocalState = Pick<Workspace, "items" | "home" | "policy" | "detailed" | "presets" | "shares" | "appPreferences" | "templates">
 
 // Match only the parts of the workspace affected by the action. Content edits,
 // for example, don't invalidate a pin. Never use a transient server revision.
 export const ownerActionBase = function (state: LocalState, action: Action): string {
 	if (!isOwnerAction(action)) return ""
-	if (action.op === "run") {
-		const source = state.items.find((i) => i.id === action.source)
-		const task = state.items.find((i) => i.id === action.task)
-		if ((action.task && task?.kind !== "task") || (action.source && source?.kind !== "resource")) return ""
-		return JSON.stringify([
-			source?.kind === "resource" && source.history.length,
-			task?.kind === "task" && task.messages.length,
-		])
+	if (action.op === "useTemplate") {
+		validateTemplateDraft(state, action.draft)
+		return JSON.stringify([action.draft.trial, action.draft.source])
 	}
 	if (action.op === "options")
 		return JSON.stringify([
@@ -121,34 +92,30 @@ export const ownerActionBase = function (state: LocalState, action: Action): str
 			state.policy.deleteDays,
 		])
 	}
-	if (item.kind !== "resource" && item.kind !== "application") return ""
+	if (item.kind !== "application") return ""
 	if (action.op === "favorite") return JSON.stringify([!!state.appPreferences?.[item.id]?.favorite])
 	if (action.op === "setHome") return JSON.stringify([state.home])
 	if (action.op === "preferView") return JSON.stringify([item.preferredView])
 	// A queued private restore must never publish old code after promotion.
 	// Offline copies omit invitations, so shared defaults need online review.
-	if (action.op === "restore" && item.kind === "application" && isDefault(state.items, item)) {
+	if (action.op === "restore" && isDefault(state.items, item)) {
 		const root = item.personalFor ?? item.id
 		const shared = state.shares.some((share) => share.mode === "resource" && share.item === root)
 		if (shared || item.personalFor) return JSON.stringify([item.history.length, root, shared])
 	}
-	return JSON.stringify([
-		item.history.length,
-		item.kind === "resource" && item.choiceVersion,
-	])
+	// Keep the private layout base stable for restores already queued offline.
+	return JSON.stringify([item.history.length, false])
 }
 
 // Apply to a transaction draft on the desktop or a working copy in the browser.
 // Retention and external effects are always left to the desktop.
 export const projectOwnerAction = function (state: LocalState, request: OwnerAction, now: number): Result {
-	const { action, base, operation } = request
+	const { action, base } = request
 	if (!base || base !== ownerActionBase(state, action))
 		throw new Denied("The original version changed. Review this action on the latest copy.")
-	if (action.op === "run") {
-		if (!request.creation || (action.request.via !== "sample" && action.request.via !== "reuse"))
-			throw new Denied("Only built-in examples and reuse can run offline.")
-		const { open } = begin(state, action, now, { ...request.creation, task: operation })
-		return { open }
+	if (action.op === "useTemplate") {
+		const { draft } = action
+		return { open: adoptDesign(state, draft.design, draft.entries, now, draft.trial) }
 	}
 	if (action.op === "options") {
 		if (action.detailed !== undefined) state.detailed = action.detailed
@@ -208,41 +175,5 @@ export const projectOwnerAction = function (state: LocalState, request: OwnerAct
 		restoreLayout(state.items, item, action.from, now)
 		return {}
 	}
-	if (item.kind !== "resource" || !("version" in action) || item.history.length !== action.version)
-		throw new Denied("This item changed. Review the latest version.")
-	switch (action.op) {
-		case "edit":
-		case "choose":
-			mutate(state, item, action, now)
-			usedApp(state, item.id, now)
-			break
-		case "undo": {
-			const view = item.history.at(-2)
-			if (!view) throw new Denied("No earlier version.")
-			mutate(state, item, { op: "edit", view, version: action.version }, now)
-			usedApp(state, item.id, now)
-			break
-		}
-		case "copy": {
-			if (state.items.some((i) => i.id === operation))
-				throw new Denied("Cannot copy this item.")
-			const common = { id: operation, updated: now, title: action.title, life: { pinned: false } }
-			state.items.push(
-				action.live
-					? { ...common, kind: "live", source: item.id }
-					: {
-							...common,
-							kind: "resource",
-							history: [latest(item)],
-							fixed: true,
-							choice: item.choice,
-							choiceVersion: item.choice ? 1 : undefined,
-						},
-			)
-			return { open: operation }
-		}
-		default:
-			throw new Denied("Reconnect to perform this action.")
-	}
-	return {}
+	throw new Denied("This item changed. Review the latest version.")
 }

@@ -7,7 +7,7 @@ import { inputFields } from "../delivery"
 import { collectionOf, layoutDefinition } from "../layout-data"
 import { isRoot, resolveView, viewRevision } from "../resource-views"
 import type { Replica } from "../resource-protocol"
-import type { Application, Resource } from "../shared"
+import type { Application } from "../shared"
 import { date, type Panel } from "./api"
 import { Modal } from "./Compose"
 import { Runtime } from "./Runtime"
@@ -66,7 +66,7 @@ export const ReceiveResource = function ({ w, send }: Panel) {
 						/>
 					</label>
 					<p>
-						D3 saves the owner’s default view and all records here for offline use. Your personal views and
+						D3 saves the owner’s default view, records and attached files here for offline use. Your personal views and
 						provider choices stay here. Edits sync back when the owner is reachable.
 					</p>
 					<small>
@@ -232,16 +232,14 @@ type EditorProps = {
 	input: AppInput
 	inputs: AppInput[]
 	mutate: (change: Mutation) => Promise<void>
-	builtin?: Replica["builtin"]
 }
 
 // Use the original row version and only changed fields. Runtime owns the
 // operation ID, retry and conflict flow, just as it does for generated views.
-export const Records = function ({ fields, input, inputs, mutate, builtin }: EditorProps) {
+export const Records = function ({ fields, input, inputs, mutate }: EditorProps) {
 	const [draft, setDraft] = useState<AppRow | "new">()
 	const [busy, setBusy] = useState(false)
-	const single = builtin === "document"
-	const labeled = builtin === "list" || builtin === "chart"
+	const files = input.rows.some(row => row.file)
 	const choices = new Map(fields.flatMap(({ references }) => {
 		if (!references) return []
 		const rows = inputs.find((i) => i.name === references)?.rows ?? []
@@ -289,6 +287,7 @@ export const Records = function ({ fields, input, inputs, mutate, builtin }: Edi
 					void submit(new FormData(event.currentTarget))
 				}}
 			>
+				{before?.file && <small>Attached file · {before.file.name}</small>}
 				{fields.map(({ name, type, optional, default: initial, references }) => (
 					<label key={name}>
 						{name}{" "}
@@ -317,9 +316,8 @@ export const Records = function ({ fields, input, inputs, mutate, builtin }: Edi
 						) : (
 							<textarea
 								name={"field_" + name}
-								maxLength={labeled ? 200 : 100_000}
-								required={labeled && name === "label"}
-								rows={single ? 10 : 2}
+								maxLength={100_000}
+								rows={2}
 								defaultValue={String((before ? before.values[name] : initial) ?? "")}
 							/>
 						)}
@@ -332,7 +330,7 @@ export const Records = function ({ fields, input, inputs, mutate, builtin }: Edi
 					<button type="button" disabled={busy} onClick={() => setDraft(undefined)}>
 						Cancel
 					</button>
-					{before && !single && (
+					{before && (
 						<button
 							className="danger"
 							type="button"
@@ -355,7 +353,7 @@ export const Records = function ({ fields, input, inputs, mutate, builtin }: Edi
 				<small>
 					{input.rows.length} {input.rows.length === 1 ? "record" : "records"}
 				</small>
-				{input.writable && !single && (
+				{input.writable && (
 					<button disabled={input.rows.length >= 500} onClick={() => setDraft("new")}>
 						Add record
 					</button>
@@ -366,6 +364,7 @@ export const Records = function ({ fields, input, inputs, mutate, builtin }: Edi
 					<thead>
 						<tr>
 							{input.writable && <th />}
+							{files && <th>Attached file</th>}
 							{fields.map((f) => (
 								<th key={f.name}>{f.name}</th>
 							))}
@@ -379,6 +378,7 @@ export const Records = function ({ fields, input, inputs, mutate, builtin }: Edi
 										<button onClick={() => setDraft(row)}>Edit</button>
 									</td>
 								)}
+								{files && <td>{row.file?.name}</td>}
 								{fields.map((f) => (
 									<td key={f.name}>{f.references
 										? choices.get(f.references)?.get(String(row.values[f.name])) ?? "Unknown"
@@ -393,13 +393,11 @@ export const Records = function ({ fields, input, inputs, mutate, builtin }: Edi
 	)
 }
 
-type Shareable = Application | Resource
-
-export const ShareItem = function ({ w, send, busy, item, view }: Panel & { busy: boolean; item: Shareable; view?: Shareable }) {
+export const ShareItem = function ({ w, send, busy, item, view }: Panel & { busy: boolean; item: Application; view?: Application }) {
 	const [open, setOpen] = useState(false)
 	const offline = useContext(OfflineContext)
 	const root = isRoot(item) ? item : w.items.find((candidate) => candidate.id === item.personalFor)
-	if (!isRoot(root) || (root.kind === "application" && root.received)) return null
+	if (!isRoot(root) || root.received) return null
 	const current = resolveView(w.items, {
 		resourceId: root.id,
 		viewId: view?.id ?? item.defaultView ?? item.id,
@@ -418,21 +416,20 @@ export const ShareItem = function ({ w, send, busy, item, view }: Panel & { busy
 	</>
 }
 
-type SharingProps = Panel & { item: Shareable; reload: () => Promise<void> }
+type SharingProps = Panel & { item: Application; reload: () => Promise<void> }
 
 export const ResourceSharing = function ({ w, send, item, reload }: SharingProps) {
 	const [dialog, setDialog] = useState(false)
 	const close = function () {
 		setDialog(false)
 	}
-	if (item.kind !== "application" || item.personalFor) return null
+	if (item.personalFor) return null
 	const data = w.items.find((i) => i.id === item.data)
 	if (data?.kind !== "data" || (item.received && !data.replica)) return null
 	const view = item.defaultView
 		? w.items.find((i) => i.id === item.defaultView && i.kind === "application")
 		: item
-	if (view?.kind !== "resource" && view?.kind !== "application") return null
-	const replica = data.replica
+	if (view?.kind !== "application") return null
 	return (
 		<>
 			<button onClick={() => setDialog(true)}>
@@ -450,8 +447,8 @@ export const ResourceSharing = function ({ w, send, item, reload }: SharingProps
 								<div key={input.name}>
 									{input.name !== "self" && <h3>{input.name}</h3>}
 									<Records fields={inputFields(data, input.name,
-										view.kind === "application" ? layoutDefinition(view, data, "self") : undefined)}
-										input={input} inputs={inputs} mutate={mutate} builtin={replica?.builtin} />
+										layoutDefinition(view, data, "self"))}
+										input={input} inputs={inputs} mutate={mutate} />
 								</div>
 							)}
 					/>

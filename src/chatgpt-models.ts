@@ -12,6 +12,7 @@ const visible = z.object({
 	slug: modelSlug,
 	display_name: z.string().min(1),
 	visibility: z.literal("list"),
+	input_modalities: z.array(z.string()).nullish(),
 	supported_reasoning_levels: z.array(z.unknown()).nullish(),
 })
 const level = z.union([effortSchema, z.object({ effort: effortSchema }).transform(entry => entry.effort)])
@@ -31,7 +32,7 @@ export const planModels = function (entries: unknown[]): ModelOption[] {
 			const parsed = level.safeParse(value)
 			return parsed.success ? [parsed.data] : []
 		}) ?? knownLevels(slug)
-		return [{ slug, name: display_name, efforts }]
+		return [{ slug, name: display_name, efforts, vision: item.data.input_modalities?.includes("image") }]
 	})
 }
 

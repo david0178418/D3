@@ -1,17 +1,15 @@
 import { z } from "zod"
 import { appRequestSchema } from "./applications"
-import { Denied, legacyValues, publicFields, records, sourceFields } from "./bindings"
-import { latest, type DataResource, type Resource } from "./shared"
+import { publicFields, records } from "./bindings"
+import type { DataResource } from "./shared"
 
 // Review and inference share this projection. Record numbers identify positions
 // in this snapshot only. Neither storage IDs nor old versions leave D3.
-export const recordInput = function (source: DataResource | Resource, prompt: string) {
-	if (source.kind === "resource" && latest(source).kind === "compare")
-		throw new Denied("Choose a list, chart, document or app.")
-	const values = source.kind === "data" ? records(source).filter((r) => !r.collection).map((r) => r.values) : legacyValues(latest(source))
+export const recordInput = function (source: DataResource, prompt: string) {
+	const values = records(source).filter((r) => !r.collection).map((r) => r.values)
 	return {
 		request: prompt,
-		fields: publicFields(sourceFields(source)),
+		fields: publicFields(source.fields),
 		records: values.map((values, index) => ({ record: index + 1, values })),
 	}
 }

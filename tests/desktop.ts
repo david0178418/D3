@@ -126,12 +126,37 @@ progress("Second instance exited, checking the restored window")
 await expectVisible(true)
 assert.equal(await prompt.inputValue(), "Unsent draft")
 
+const showSidebar = async function () {
+	if (await page.locator("aside").isVisible()) return
+	const menu = page.locator("header").getByRole("button", { name: "D3", exact: true })
+	await menu.scrollIntoViewIfNeeded()
+	await menu.click()
+}
+
 // The next keystrokes after a shortcut must not go to the main task, which
 // could have a remembered model grant. No model is required for this check.
 progress("Checking side chat focus")
-await page.getByRole("button", { name: /Chart a budget/ }).click()
+// Start a conversation with a deliberately absent local model. Discovery
+// rejects the name before inference, even on a machine with Ollama running.
+const opened: unknown = await page.evaluate(async () => {
+	const response = await fetch("/action", {
+		method: "POST",
+		headers: { Authorization: "Bearer " + localStorage.getItem("desktop"), "Content-Type": "application/json" },
+		body: JSON.stringify({
+			op: "run", prompt: "Focus check",
+			request: { via: "ollama", model: crypto.randomUUID(), permission: "once" },
+		}),
+	})
+	return response.json()
+})
+z.object({ open: z.uuid() }).parse(opened)
+// Use the restored window's normal refresh and wait for the composer to
+// recognize the command before exercising the keyboard shortcut.
+await showSidebar()
+await page.locator("aside").getByTitle("Focus check", { exact: true }).click()
 const mainDraft = page.getByPlaceholder("Continue this conversation…")
 await mainDraft.fill("/side")
+await page.locator(".composer").getByRole("button", { name: "Side chat", disabled: false }).waitFor()
 await mainDraft.press("Control+Enter")
 const sideDraft = page.getByPlaceholder("Ask a side question…")
 await sideDraft.waitFor()
@@ -140,12 +165,6 @@ assert.equal(await sideDraft.inputValue(), "Private question")
 assert.equal(await mainDraft.inputValue(), "")
 await page.getByTitle("Close side chat").click()
 
-const showSidebar = async function () {
-	if (await page.locator("aside").isVisible()) return
-	const menu = page.locator("header").getByRole("button", { name: "D3", exact: true })
-	await menu.scrollIntoViewIfNeeded()
-	await menu.click()
-}
 const settings = page.getByRole("button", { name: "Settings" })
 progress("Creating a second workspace")
 await showSidebar()

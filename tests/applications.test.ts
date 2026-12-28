@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { beginBuild, finishBuild, manageApp } from "../src/app-domain"
 import type { AppOutput, Mutation, Reference } from "../src/applications"
+import { saveFiles } from "../src/attachments"
 import { catalog, modelContext, records } from "../src/bindings"
 import { change, guestGrant, maintain, sharedView } from "../src/domain"
 import { readInputs, writeRecord } from "../src/records"
@@ -165,32 +166,26 @@ test("discovery, generation and live access keep independent scopes and withhold
 	const state = empty()
 	const { data } = build(state)
 	const other = build(state, { ...output, title: "Private", records: [{ asset: "Private notes", pages: 4 }] })
-	const images: [string, string] = ["data:image/png;base64,AAAA", "data:image/png;base64,BBBB"]
-	change(
-		state,
-		{ op: "run", prompt: "Check two pictures", request: { via: "sample", example: "compare" }, images },
-		1,
-		true,
-		"",
-		"r",
-	)
-	const pair = state.items.find((i) => i.kind === "resource")
-	if (!pair) throw Error("Missing comparison")
+	const image = { name: "selected.png", url: "data:image/png;base64,AAAA" }
+	const [selected] = saveFiles(state, [image, { name: "Private.png", url: "data:image/png;base64,BBBB" }], 1)
+	if (!selected) throw Error("Missing attachment")
 	expect(catalog(state.items, [data.id])).toEqual([
 		{ number: 1, title: data.title, kind: "data", fields: data.fields },
 	])
 	const inputs: Reference[] = [
 		{ name: "source1", id: data.id, access: "model" },
-		{ name: "source2", id: pair.id, access: "read" },
+		{ name: "source2", id: selected.data, access: "read" },
 	]
 	const { sources } = modelContext(state.items, inputs)
-	expect(sources.map((s) => s.records)).toEqual([output.records, []])
+	expect(sources[0]?.records).toEqual(output.records)
+	expect(sources[1]?.hasFiles).toBeTrue()
 	expect(JSON.stringify(sources)).not.toContain("Private")
 	expect(JSON.stringify(sources)).not.toContain("data:image")
 	const { app } = build(state, { ...output, records: [] }, inputs)
 	const live = readInputs(state.items, pathOf(app))
 	expect(live.map((input) => input.name)).toEqual(["self", "source2"])
-	expect(live[1]?.rows.map((row) => row.values.image)).toEqual(images)
+	expect(live[1]?.rows.map((row) => row.file)).toEqual([image])
+	expect(JSON.stringify(live)).not.toContain("Private.png")
 	expect(live[1]?.writable).toBe(false)
 	expect(JSON.stringify(live)).not.toContain(other.data.id)
 	expect(JSON.stringify(live)).not.toContain("Chapters")
@@ -230,23 +225,6 @@ test("nested grants never inherit more access than their parents, including afte
 		change(state, { op: "life", id: data.id, action: "delete", revision: "r" }, 5, true, "", "r"),
 	).toThrow("dependent")
 	expect([inner, data]).toEqual(sources)
-})
-
-test("undoing a generated deletion in the original list preserves identities and rejects stale edits", () => {
-	const state = empty()
-	change(state, { op: "run", prompt: "List", request: { via: "sample", example: "list" } }, 1, true, "", "r")
-	const list = state.items.find((i) => i.kind === "resource")
-	if (!list) throw Error("Missing list")
-	const { app } = build(state, output, [{ id: list.id, access: "edit", name: "source1" }])
-	const original = readInputs(state.items, pathOf(app))[1]?.rows
-	const first = original?.[0]
-	if (!first) throw Error("Missing list item")
-	const remove = { op: "remove", name: "source1", version: first.version, id: first.id } as const
-	writeRecord(state.items, write(remove, app), 3)
-	change(state, { op: "undo", id: list.id, version: 2 }, 4, true, "", "r")
-	const restored = readInputs(state.items, pathOf(app))[1]?.rows
-	expect(restored?.map((r) => r.id)).toEqual(original?.map((r) => r.id))
-	expect(() => writeRecord(state.items, write(remove, app), 5)).toThrow("Conflict")
 })
 
 test("overlapping edits conflict while disjoint field patches preserve both changes", () => {

@@ -2,8 +2,8 @@ import type { z } from "zod"
 import { fieldsFor, type Mutation, type Values } from "./applications"
 import { recordStamp } from "./revision-review"
 import { usedApp } from "./app-preferences"
-import { canBind, canEdit, Denied, resourceSource, sourceFields, sourceRows } from "./bindings"
-import { indexView, writeSource } from "./records"
+import { canBind, canEdit, Denied, records, resourceSource } from "./bindings"
+import { writeSource } from "./records"
 import { referenceTo } from "./resource-views"
 import { requestView, type AppContext } from "./request-context"
 import type { recordChange, RequestContext, RequestStep, suggestedStep } from "./request-schema"
@@ -24,13 +24,12 @@ const prepareEdits = function (
 	if (!step.target || !changes.length) throw new Denied("No edits proposed. Ask again with the entries to change.")
 	const source = resourceSource(items, step.target)
 	if (!canBind(source) || !canEdit(source)) throw new Denied("This app is read-only.")
-	if (source.kind === "resource" && !source.rowHistory) indexView(source)
-	const snapshot = sourceRows(source)
+	const snapshot = records(source)
 	const links = snapshot.map(row => ({ id: row.id, collection: row.collection ?? "self" }))
 	const used = new Set<number>()
 	const preview = structuredClone(source)
 	const root = items.find(i => i.id === step.target)
-	if (root?.kind !== "application" && root?.kind !== "resource") throw new Denied("App unavailable.")
+	if (root?.kind !== "application") throw new Denied("App unavailable.")
 	step.recordVersion = source.history.length
 	step.recordStamp = recordStamp({ items }, root)
 	step.edits = changes.map(({ op: proposed, record, collection, cells }) => {
@@ -41,7 +40,7 @@ const prepareEdits = function (
 		if (op !== "insert" && (!record || !row || used.has(record))) throw new Denied("Check the proposed entry numbers.")
 		if (op !== "insert" && record) used.add(record)
 		const name = collection ?? row?.collection ?? "self"
-		const fields = source.kind === "data" ? fieldsFor(source, name) : name === "self" ? sourceFields(source) : undefined
+		const fields = fieldsFor(source, name)
 		if (!fields || /^source[0-9]+$/.test(name)) throw new Denied("Choose a collection in this app.")
 		const values: Values = {}
 		for (const { field, value } of cells) {
@@ -127,7 +126,7 @@ export const decideStep = function (state: State, taskId: string, stepId: string
 		const source = resourceSource(state.items, step.target)
 		const root = state.items.find(i => i.id === step.target)
 		if (!canBind(source) || !canEdit(source) || source.history.length !== step.recordVersion ||
-			(root?.kind !== "application" && root?.kind !== "resource") || recordStamp(state, root) !== step.recordStamp)
+			root?.kind !== "application" || recordStamp(state, root) !== step.recordStamp)
 			throw new Denied("The entries or access changed. Ask again using the latest data.")
 		for (const { operation, mutation } of step.edits) writeSource(source, operation, mutation, now, "ask")
 		usedApp(state, step.target, now)

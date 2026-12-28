@@ -93,7 +93,7 @@ const start = function () {
 			icon: join(root, "public/icon-512.png"),
 			webPreferences: { session: partition, sandbox: true, contextIsolation: true, nodeIntegration: false },
 		})
-		const frames = new Set(["/frame.html", "/isolated.html", "/offline-frame.html", "/offline-isolated.html"]
+		const frames = new Set(["/isolated.html", "/offline-isolated.html"]
 			.map(path => origin + path))
 		window.webContents.on("will-frame-navigate", (event) => {
 			// A workspace switch may reload the trusted shell at its root.

@@ -1,19 +1,12 @@
 import { z } from "zod"
-import { todoStarter } from "./todo-starter"
-import todo from "../skills/todo-list/SKILL.md" with { type: "text" }
-import dashboard from "../skills/dashboard/SKILL.md" with { type: "text" }
-import liveData from "../skills/dashboard/references/live-data.md" with { type: "text" }
+import { bundledSkills } from "../skills/catalog"
 
-// Static text imports embed the allowlist in the host. A model never supplies a path.
 const metadata = z.object({
 	name: z.string().max(64).regex(/^[a-z0-9]+(-[a-z0-9]+)*$/),
 	description: z.string().trim().min(1).max(1024),
 })
 
-const catalog = [
-	{ document: todo, template: todoStarter.text, reference: "" },
-	{ document: dashboard, template: "", reference: liveData },
-].flatMap(({ document, template, reference }) => {
+const catalog = bundledSkills.flatMap(({ document, template, reference }) => {
 	const parts = /^---\r?\n([\s\S]+?)\r?\n---\r?\n([\s\S]+)$/.exec(document)
 	if (!parts?.[1] || !parts[2]?.trim()) return []
 	try {

@@ -5,7 +5,7 @@ import { accessToken, account, activeClientId, ChatGPTAuthError, registrations, 
 import { ChatGPTError, PlanLimit, readReply, request } from "./chatgpt-responses"
 import { planCatalog, planModels, restorePlan, updatePlan } from "./chatgpt-models"
 import { providerHome } from "./provider-cli"
-import { modelSelection, visibleMenu, type Effort } from "./providers"
+import { modelSelection, selectedModel, visibleMenu, type Effort } from "./providers"
 
 const cache = join(providerHome("ChatGPT"), "models.json")
 type Catalog = z.infer<typeof planCatalog>
@@ -85,15 +85,21 @@ const pauseOnLimit = function (error: unknown): never {
 	throw error
 }
 
-export const chatgptInfer = async function (instructions: string, content: string, signal: AbortSignal) {
-	const { selected: model, effort } = chatgptStatus(false)
+export const chatgptInfer = async function (instructions: string, content: string, signal: AbortSignal, images: string[] = []) {
+	const menu = chatgptStatus(false)
+	const { selected: model, effort } = menu
+	if (images.length && !selectedModel(menu)?.vision)
+		throw new ChatGPTError("Refresh ChatGPT models and select a model with image input.")
 	if (!model) throw new ChatGPTError("Choose a ChatGPT model on the desktop first.")
 	const token = await accessToken(signal)
 	try {
 		const response = await request(token, signal, {
 			model, instructions, store: false, stream: true,
 			reasoning: effort && { effort },
-			input: [{ role: "user", content }],
+			input: [{ role: "user", content: images.length ? [
+				{ type: "input_text", text: content },
+				...images.map(image_url => ({ type: "input_image", image_url, detail: "auto" })),
+			] : content }],
 		})
 		return await readReply(response, signal)
 	} catch (error) {

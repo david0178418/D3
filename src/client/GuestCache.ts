@@ -1,5 +1,6 @@
 import { openDB, type DBSchema } from "idb"
 import { withDefaults, type Mutation, type Program } from "../applications"
+import { storedView } from "../resource-views"
 import { collectionOf } from "../layout-data"
 import { visitResult, type EditDelivery, type GuestEdit, type GuestWrite, type Visit } from "../guest-protocol"
 import { guestCall, MissingHistory, RequestDenied } from "./api"
@@ -53,7 +54,8 @@ const prune = function (copy: GuestCache) {
 	copy.pending = copy.pending.filter((write) => readable.has(write.key))
 	copy.edits = (copy.edits ?? []).filter(({ action }) => action.op === "editTemplate"
 		? readable.has("template:" + action.id)
-		: copy.workspace.readUntil > now && (action.op === "create" || copy.catalog.some((item) => item.id === action.id)))
+		: copy.workspace.readUntil > now && (action.op === "create" || action.op === "useTemplate" ||
+			copy.catalog.some((item) => item.id === action.id)))
 	for (const edit of copy.edits) {
 		const access = edit.action.op === "editTemplate" ? readable.get("template:" + edit.action.id) : copy.workspace
 		if (!access || access.editUntil <= now) edit.error = "Editing is no longer allowed."
@@ -266,17 +268,22 @@ export const discardGuest = async function (id: string, operation: string) {
 	})
 }
 
-export const neededGuest = function (copy: GuestCache) {
+export const neededGuest = function (copy: GuestCache, projected = copy.pending.length ? projectGuest(copy) : copy) {
 	const needed = new Set([copy.last, ...copy.pending.map((p) => p.key), ...copy.pins].filter(Boolean))
+	const allowed = new Map(copy.catalog.map(entry => [entry.key, entry]))
+	// Keep both the confirmed placement and any pending replacement. A
+	// rejected offline edit can still revert to the last confirmed child.
+	const contents = projected === copy ? copy.contents : [...copy.contents, ...projected.contents]
 	for (const key of needed) {
-		const entry = copy.catalog.find((e) => e.key === key)
+		const entry = allowed.get(key)
 		for (const alias of entry?.aliases ?? []) needed.add("view:" + alias.target.viewId)
-		for (const input of copy.contents.find((c) => c.key === key)?.inputs ?? [])
-			for (const { values } of input.rows)
-				if ("viewId" in values && typeof values.viewId === "string" && typeof values.resourceId === "string")
-					needed.add("view:" + values.viewId)
+		for (const input of contents.flatMap(c => c.key === key ? c.inputs : []))
+			for (const { values } of input.rows) {
+				const ref = storedView(values, input.fields)
+				if (ref && allowed.get("view:" + ref.viewId)?.resource === ref.resourceId)
+					needed.add("view:" + ref.viewId)
+			}
 	}
-	const allowed = new Set(copy.catalog.map((entry) => entry.key))
 	return [...needed].filter((key) => allowed.has(key))
 }
 const merge = function (cache: GuestCache, reply: Visit) {
@@ -339,10 +346,12 @@ const merge = function (cache: GuestCache, reply: Visit) {
 
 const exchange = async function (cache: GuestCache, invite: string, options: {
 	code?: string; write?: GuestWrite; edit?: EditDelivery
-}) {
+}, requested?: string) {
 	const account = managedAccount()
 	const present = new Set(cache.contents.map((content) => content.key))
-	const reads = neededGuest(cache).sort((a, b) => Number(present.has(a)) - Number(present.has(b))).slice(0, 64).map((key) => ({
+	const missingFirst = neededGuest(cache).sort((a, b) => Number(present.has(a)) - Number(present.has(b)))
+	const keys = requested ? [requested, ...missingFirst.filter(key => key !== requested)] : missingFirst
+	const reads = keys.slice(0, 64).map((key) => ({
 		key, known: cache.contents.find((content) => content.key === key)?.tag,
 	}))
 	const result = visitResult.parse(await guestCall(cache.id, invite, {
@@ -359,7 +368,7 @@ const exchange = async function (cache: GuestCache, invite: string, options: {
 	}, cache.device)
 }
 
-export const syncGuest = async function (id: string, invite: string, code?: string) {
+export const syncGuest = async function (id: string, invite: string, code?: string, requested?: string) {
 	if (!navigator.locks) throw Error("Guest sync needs Web Locks. Open D3 in a current browser over HTTPS.")
 	return navigator.locks.request("d3-guest/" + id, async () => {
 		let cache = await readGuest(id) ?? await update(id, () => {})
@@ -372,7 +381,7 @@ export const syncGuest = async function (id: string, invite: string, code?: stri
 				copy.associating = copy.access.length > 0
 			}, cache.device)
 		// Always revalidate the complete set before delivering any intent.
-		let current = await exchange(cache, invite, { code })
+		let current = await exchange(cache, invite, { code }, requested)
 		// Each response can reveal another level of embedded references.
 		for (let depth = 0; depth < 6; depth++) {
 			if (!neededGuest(current).some((key) => !current.contents.some((c) => c.key === key))) break

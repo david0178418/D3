@@ -5,18 +5,18 @@ import { join } from "node:path"
 import { beginBuild, createApplication, finishBuild, manageApp } from "../src/app-domain"
 import { stage } from "../src/app-evolution"
 import { historyView } from "../src/app-history"
-import { records, sourceRows } from "../src/bindings"
+import { records, resourceSource } from "../src/bindings"
 import { readInputs } from "../src/grants"
 import { combineWorkspaces } from "../src/peer-join"
 import { restoreOwner } from "../src/recovery"
-import { resource } from "../src/task-run"
+import { resolveView, storedViews } from "../src/resource-views"
+import { saveFiles } from "../src/attachments"
 import { maintain } from "../src/domain"
 import { applyData, capture, checksum, conflicts, reconcile, type Snapshot } from "../src/peer-state"
 import { createPeers, type PeerWorkspace } from "../src/peers"
 import { writeSource } from "../src/records"
 import { initializeHome } from "../src/starter"
-import { type State } from "../src/shared"
-import { indexMissingViews } from "../src/view-edits"
+import { stateSchema, type State } from "../src/shared"
 import { workspaces, type Store } from "../src/workspaces"
 
 const open = function (store: Store, name: string, desktop: string, initial?: State) {
@@ -25,7 +25,6 @@ const open = function (store: Store, name: string, desktop: string, initial?: St
 		const draft = structuredClone(state)
 		const result = fn(draft)
 		maintain(draft, Date.now())
-		indexMissingViews(draft)
 		store.save(draft)
 		store.committed(() => { state = draft })
 		return result
@@ -85,12 +84,19 @@ const network = function () {
 	}
 }
 
+const shopping = function (draft: State) {
+	return createApplication(draft, {
+		title: "Groceries", fields: [
+			{ name: "label", type: "string" }, { name: "group", type: "string" }, { name: "done", type: "boolean" },
+		],
+		records: [{ label: "Milk", group: "Dairy", done: false }],
+		program: { html: "", css: "", js: "d3.read('self')" },
+	}, 1)
+}
+
 const groceries = function (workspace: PeerWorkspace) {
 	return workspace.commit((draft) => {
-		const list = resource("Groceries", {
-			kind: "list", rows: [{ label: "Milk", group: "Dairy", done: false }],
-		}, 1)
-		draft.items.push(list)
+		const list = shopping(draft)
 		draft.home = { resourceId: list.id, viewId: list.id }
 		draft.detailed = true
 		draft.devices.push({
@@ -101,9 +107,9 @@ const groceries = function (workspace: PeerWorkspace) {
 	})
 }
 const first = function (state: State, id: string) {
-	const list = state.items.find((i) => i.id === id)
-	if (list?.kind !== "resource" && list?.kind !== "data") throw Error("Missing list")
-	const row = sourceRows(list)[0]
+	const source = state.items.find((i) => i.id === id)
+	const list = source?.kind === "data" ? source : resourceSource(state.items, id)
+	const row = records(list)[0]
 	if (!row) throw Error("Missing record")
 	return { list, row }
 }
@@ -186,7 +192,10 @@ test("interrupted joins, offline hops, independent changes, conflicts, stale ret
 		await b.tick()
 		expect(first(origin.state, id).row.values.label).toBe("Soy milk")
 		expect((await a.status()).local[0]?.conflicts).toEqual([])
-		origin.commit((draft) => { draft.items = draft.items.filter((i) => i.id !== id) })
+		origin.commit((draft) => {
+			const source = resourceSource(draft.items, id)
+			draft.items = draft.items.filter((i) => i.id !== id && i !== source)
+		})
 		b.replay()
 		await b.tick()
 		c.links.add(b.desktopId)
@@ -231,7 +240,7 @@ test("two independent copies require review and preserve colliding records, refe
 			if (item.kind !== "application" || !item.data) continue
 			const data = origin.state.items.find((entry) => entry.id === item.data)
 			if (data?.kind !== "data") throw Error("Broken reference")
-			expect(records(data)).toEqual([])
+			expect(records(data)).toHaveLength(1)
 		}
 		const synced = (await b.status()).local.find((w) => w.id === origin.id)
 		if (!synced) throw Error("No copy")
@@ -342,6 +351,60 @@ test.each(["recovery", "join"])("%s preserves owned and connected fields pinned 
 	expect(inputs.map((input) => input.rows[0]?.values)).toEqual([{ label: "Today" }, { label: "Milk" }, { label: "Eggs" }])
 })
 
+test.each(["recovery", "join"])("%s keeps embedded files inside their copy and missing views unavailable", (path) => {
+	const source: State = { items: [], devices: [], shares: [], presets: [], detailed: false, policy: { archiveDays: 0 } }
+	const [saved] = saveFiles(source, [{ name: "Map.txt", url: "data:text/plain;base64,TWFw" }], 1)
+	if (!saved) throw Error("Missing shared file")
+	const target = structuredClone(source)
+	const [unavailable] = saveFiles(target, [{ name: "Private.txt", url: "data:text/plain;base64,Tm8=" }], 1)
+	if (!unavailable) throw Error("Missing private file")
+	createApplication(source, {
+		title: "Placements", program: { html: "", css: "", js: "void 0" },
+		fields: [{ name: "resourceId", type: "string" }, { name: "viewId", type: "string" }],
+		records: [saved.app, unavailable.app].map(id => ({ resourceId: id, viewId: id })),
+	}, 2)
+	const linked = createApplication(source, {
+		title: "Links", program: { html: "", css: "", js: "void 0" },
+		fields: [
+			{ name: "resourceId", type: "string", references: "nodes" },
+			{ name: "viewId", type: "string", references: "nodes" },
+		],
+		records: [{ resourceId: "@1", viewId: "@1" }],
+		collections: [{ name: "nodes", fields: [{ name: "name", type: "string" }], records: [{ name: "A" }] }],
+	}, 2)
+	const linkedData = resourceSource(source.items, linked.id)
+	// Force an identity collision with a record, independently of app IDs.
+	const node = records(linkedData).find(row => row.collection === "nodes")
+	if (!node) throw Error("Missing related entry")
+	target.items.push({ ...linked, id: node.id, data: undefined, title: "Unrelated" })
+	source.items.push({
+		kind: "task", title: "Files", id: crypto.randomUUID(), status: "finished", activity: [], updated: 2,
+		life: { pinned: false }, messages: [{ role: "you", text: "Map", attachments: [saved.data] }],
+	})
+	if (path === "join") combineWorkspaces(target, source)
+	else restoreOwner(target, {
+		...source, workspaceId: crypto.randomUUID(), checkpoint: crypto.randomUUID(), settings: false, revision: "reviewed",
+	})
+	const placements = target.items.find(item => item.kind === "application" && item.title === "Placements")
+	const task = target.items.find(item => item.kind === "task")
+	const links = target.items.find(item => item.kind === "application" && item.title === "Links")
+	if (!links) throw Error("Missing linked app")
+	const data = resourceSource(target.items, links.id)
+	expect(storedViews(data)).toEqual([])
+	expect(records(data)[0]?.values).toEqual({ resourceId: node.id, viewId: node.id })
+	expect(stateSchema.safeParse(target).success).toBeTrue()
+	if (!placements || task?.kind !== "task") throw Error("Missing copied graph")
+	const [copied, missing] = storedViews(resourceSource(target.items, placements.id))
+	if (!copied || !missing) throw Error("Missing saved selections")
+	const file = resolveView(target.items, copied)
+	if (!file?.data) throw Error("Missing copied file")
+	expect(file.title).toBe("Map.txt")
+	expect(file.id).not.toBe(saved.app)
+	expect(file.data).not.toBe(saved.data)
+	expect(task.messages[0]?.attachments).toEqual([file.data])
+	expect(resolveView(target.items, missing)).toBeUndefined()
+})
+
 test("an interrupted attachment transfer never publishes a partial copy and resumes on reconnect", async () => {
 	const net = network()
 	try {
@@ -350,19 +413,18 @@ test("an interrupted attachment transfer never publishes a partial copy and resu
 		groceries(a.current())
 		b.links.add(a.desktopId)
 		await b.tick()
-		const image = "data:image/png;base64," + "AAAA".repeat(400_000)
-		const comparison = resource("Two photos", { kind: "compare", images: [image, image] }, 1)
-		b.current().commit((draft) => { draft.items.push(comparison) })
+		const file = { name: "scan.bin", url: "data:application/octet-stream;base64," + "AAAA".repeat(400_000) }
+		const [saved] = b.current().commit((draft) => saveFiles(draft, [file], 1))
+		if (!saved) throw Error("Missing attachment")
 		b.interrupt(true)
 		await b.tick()
-		expect(a.current().state.items.some((item) => item.id === comparison.id)).toBe(false)
+		expect(a.current().state.items.some((item) => item.id === saved.app)).toBe(false)
 		b.interrupt(false)
 		await b.tick()
 		a.stop()
 		const restored = net.start("a").current()
-		const item = restored.state.items.find((entry) => entry.id === comparison.id)
-		if (item?.kind !== "resource") throw Error("Attachment transfer failed")
-		expect(item.history).toEqual(comparison.history)
+		const data = resourceSource(restored.state.items, saved.app)
+		expect(records(data)[0]?.file).toEqual(file)
 	} finally { net.close() }
 })
 
@@ -496,9 +558,8 @@ const branchFixture = function () {
 	const a = crypto.randomUUID()
 	const b = crypto.randomUUID()
 	const c = crypto.randomUUID()
-	const list = resource("Shopping", { kind: "list", rows: [{ label: "Milk", group: "Dairy", done: false }] }, 1)
-	const state: State = { items: [list], shares: [], devices: [], detailed: false, presets: [], policy: { archiveDays: 0 } }
-	indexMissingViews(state)
+	const state: State = { items: [], shares: [], devices: [], detailed: false, presets: [], policy: { archiveDays: 0 } }
+	const list = shopping(state)
 	const start = capture(state, {}, a)
 	const read = function (snapshot: Snapshot) {
 		const draft = structuredClone(state)
@@ -540,7 +601,7 @@ test("a later field restoration or deletion survives relaying an independently m
 	const inserted = capture(more, start.ledger, b)
 	const removed = update(tea, c, "remove")
 	const result = reconcile(reconcile(tea, inserted), removed)
-	expect(sourceRows(first(read(result), id).list).map((row) => row.values.label)).toEqual(["Toast"])
+	expect(records(first(read(result), id).list).map((row) => row.values.label)).toEqual(["Toast"])
 	expect(conflicts(result)).toEqual([])
 })
 

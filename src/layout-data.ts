@@ -1,6 +1,6 @@
 import { fieldsFor, type Definition, type Field, type Mutation, type Values } from "./applications"
-import { Denied, sourceRows } from "./bindings"
-import type { Application, DataResource, Resource } from "./shared"
+import { Denied, records } from "./bindings"
+import type { Application, DataResource } from "./shared"
 
 export const definitionAt = function (data: DataResource, at = data.history.length): Definition {
 	return data.definitions?.findLast((schema) => schema.from <= at) ??
@@ -49,9 +49,9 @@ export const acceptsForm = function (data: DataResource, definition: Definition,
 			(old.id ? old.id === field.id : old.name === field.name) && !old.optional))
 }
 
-export const projectRows = function (source: Resource | DataResource, name: string, definition?: Definition) {
-	const rows = sourceRows(source).filter((row) => row.collection === collectionOf(name))
-	if (!definition || source.kind === "resource") return rows
+export const projectRows = function (source: DataResource, name: string, definition?: Definition) {
+	const rows = records(source).filter((row) => row.collection === collectionOf(name))
+	if (!definition) return rows
 	const fields = fieldsFor(definition, name)
 	if (!fields || !compatible(source, definition, name)) throw new Denied(repair)
 	return rows.map((row) => {

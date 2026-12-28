@@ -9,8 +9,7 @@ type Organize = Extract<Action, { op: "favorite" | "identify" | "visit" }>
 // A guest edit, remote sync or embedded frame read cannot reorder Recent.
 export const usedApp = function (state: Owner, view: string | undefined, now: number) {
 	const item = state.items.find((i) => i.id === view)
-	const id = item?.kind === "application" ? item.personalFor ?? item.id :
-		item?.kind === "resource" ? item.id : undefined
+	const id = item?.kind === "application" ? item.personalFor ?? item.id : undefined
 	if (!id) return
 	const preferences = state.appPreferences ??= {}
 	const current = preferences[id] ??= {}
@@ -26,12 +25,12 @@ export const organizeApp = function (state: Owner, action: Organize, now: number
 		preferences[app.id] = { ...preferences[app.id], favorite: action.favorite, starredAt: now }
 		return
 	}
-	if (app.kind === "application" && app.received)
+	if (app.received)
 		throw new Denied("Only the owner can rename this app or change its icon.")
 	app.title = action.title
 	app.icon = action.icon
 	app.updated = now
-	if (app.kind === "application" && app.data) {
+	if (app.data) {
 		const data = state.items.find((i) => i.id === app.data)
 		if (data?.kind === "data" && !data.replica) data.title = action.title + " · data"
 	}

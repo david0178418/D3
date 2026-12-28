@@ -1,5 +1,5 @@
 import { decideStep, type ApprovedApp } from "./request-steps"
-import { begin, record, resource, requireItem, current } from "./task-run"
+import { begin, record, requireItem } from "./task-run"
 import { randomBytes } from "node:crypto"
 import { validateTemplateDraft } from "./templates"
 import { manageTemplate } from "./template-domain"
@@ -15,30 +15,25 @@ import {
 	setHome,
 } from "./resource-views"
 import { organizeConversation, type History } from "./conversation"
-import { organizeApp, usedApp } from "./app-preferences"
+import { organizeApp } from "./app-preferences"
 import { endShare, grantResource } from "./resource-host"
 import { forgetViews, removeReplica } from "./replica"
 import { directFrame, currentGrant, guestFrames, reviewGrant } from "./grants"
-import { mutate } from "./view-edits"
+import { saveFiles } from "./attachments"
+import type { Attachment } from "./files"
 import { askSide, manageSide, type SideJob } from "./side-chat"
 import { digest } from "./storage"
 import { reopen, refresh, section, settle, type Policy } from "./lifecycle"
 import {
 	covers,
-	latest,
-	pending,
 	subjects,
-	template,
 	type Action,
 	type Guest,
-	type GuestAction,
 	type Item,
-	type Resource,
 	type Result,
 	type Share,
 	type State,
 	type Task,
-	type View,
 } from "./shared"
 
 export { Denied }
@@ -51,7 +46,7 @@ const conflict = "This has changed. Review the latest version and try again."
 const removeItems = function (state: State, removed: Set<string>) {
 	for (const grant of state.invitations ?? []) if (grant.target && removed.has(grant.target)) grant.revoked = true
 	for (const share of state.shares) if (removed.has(share.item)) endShare(state, share, "deleted")
-	state.shares = state.shares.filter((s) => !Array.from(removed).some((id) => covers(state.items, s, id)))
+	state.shares = state.shares.filter((s) => !Array.from(removed).some((id) => covers(s, id)))
 	state.items = state.items.filter((item) => !removed.has(item.id))
 	forgetViews(state, removed)
 }
@@ -114,8 +109,7 @@ export type Job =
 			createApp?: boolean
 			templateDraft?: Task["templateDraft"]
 			revisionTarget?: string
-			images?: [string, string]
-			source?: View
+			attachments?: Attachment[]
 	  }
 export const guestGrant = function (state: State, id: string, code: string, now: number) {
 	const share = state.shares.find((s) => s.id === id && s.expires > now && s.codeHash === digest(code))
@@ -127,32 +121,13 @@ export const guestGrant = function (state: State, id: string, code: string, now:
 export const sharedView = function (state: State, share: Share): Guest {
 	const item = requireItem(state, share.item)
 	const { mode, expires, version, snapshot } = share
-	const base = { mode, expires, version, stale: false }
+	const base = { mode, expires, version }
 	if (mode === "resource") return { ...base, title: item.title, frames: [directFrame(state.items, share)] }
 	if (mode === "application") {
 		if (item.kind !== "application") throw new Denied("App unavailable.")
 		return { ...base, title: item.title, frames: guestFrames(state.items, item, share) }
 	}
-	if (mode === "conversation") return { ...base, title: "Selected messages", snapshot }
-	if (item.kind !== "resource") throw new Denied("This item is unavailable.")
-	if (mode === "template")
-		return { ...base, title: "Reusable " + latest(item).kind, view: template(latest(item)) }
-	if (mode === "decision")
-		return {
-			...base,
-			title: item.title,
-			view: item.history[version - 1],
-			stale: version !== item.history.length || (!!item.choice && item.decisionShare !== share.id),
-			choice: item.decisionShare === share.id && item.choiceVersion === version ? item.choice : undefined,
-		}
-	return { ...base, title: item.title, view: latest(item), version: item.history.length }
-}
-
-export const respond = function (state: State, share: Share, a: GuestAction, now: number) {
-	if (share.expires <= now || !state.shares.includes(share)) throw new Denied("Link expired or revoked.")
-	if (a.op === "choose" ? share.mode !== "decision" || a.version !== share.version : share.mode !== "edit")
-		throw new Denied("This action is outside the invitation.")
-	mutate(state, current(requireItem(state, share.item), a.version), a, now, share.id)
+	return { ...base, title: "Selected messages", snapshot }
 }
 
 const createShare = function (state: State, a: Extract<Action, { op: "share" }>, now: number, base: string) {
@@ -189,16 +164,6 @@ const createShare = function (state: State, a: Extract<Action, { op: "share" }>,
 			.filter((_, i) => a.selected.includes(i))
 			.map(({ role, text }) => ({ role, text }))
 		if (!share.snapshot.length) throw new Denied("Select messages to include.")
-	} else {
-		const r = current(item, version)
-		if (r.defaultView) throw new Denied("The original view is no longer available.")
-		if (
-			mode === "decision" &&
-			(!pending(state.items, r) || !r.task || !state.items.some((i) => i.id === r.task))
-		)
-			throw new Denied("Choose an undecided comparison in its original conversation.")
-		if (mode === "edit" && (r.fixed || latest(r).kind !== "list"))
-			throw new Denied("This view cannot be edited.")
 	}
 	state.shares.push(share)
 	return { link: base + "/#guest=" + share.id, code }
@@ -248,7 +213,7 @@ export const change = function (
 		case "deleteSide": {
 			const task = requireItem(state, a.task)
 			if (task.kind !== "task") throw new Denied("Choose a conversation.")
-			if (a.op === "askSide") return askSide(state.items, task, a)
+			if (a.op === "askSide") return askSide(task, a)
 			manageSide(task, a)
 			break
 		}
@@ -264,7 +229,7 @@ export const change = function (
 			return { open: manageApp(state, a, now) }
 		case "replaceDefault": {
 			const root = requireItem(state, a.id)
-			if (!isRoot(root) || (root.kind === "application" && root.received))
+			if (!isRoot(root) || root.received)
 				throw new Denied("Only the owner can replace an app’s original view.")
 			const current = defaultView(state.items, root)
 			const next = resolveView(state.items, { resourceId: root.id, viewId: a.replacement })
@@ -284,11 +249,9 @@ export const change = function (
 			if (current.id === root.id) {
 				// The original resource ID still owns the data. Retire the code
 				// and aliases, without assigning the old view ID to its successor.
-				if (root.kind === "application") {
-					root.history = []
-					root.bindings = []
-					root.disconnected = []
-				}
+				root.history = []
+				root.bindings = []
+				root.disconnected = []
 			} else removeItems(state, new Set([current.id]))
 			root.defaultView = next.id
 			if (root.preferredView === next.id) delete root.preferredView
@@ -313,46 +276,21 @@ export const change = function (
 			}
 			break
 		}
-		case "choose":
-		case "edit":
-			mutate(state, current(requireItem(state, a.id), a.version), a, now)
-			usedApp(state, a.id, now)
-			break
-		case "undo": {
-			const r = current(requireItem(state, a.id), a.version)
-			const previous = r.history.at(-2)
-			if (!previous) throw new Denied("No earlier version.")
-			mutate(state, r, { op: "edit", view: previous, version: a.version }, now)
-			usedApp(state, a.id, now)
-			break
-		}
+		case "saveFiles":
+			return { open: saveFiles(state, a.files, now)[0]?.app }
 		case "copy": {
 			const original = requireItem(state, a.id)
-			if (original.kind === "application" && !original.received && !a.live) {
-				if (original.history.length !== a.version || original.personalFor || original.defaultView)
-					throw new Denied(conflict)
-				const data = viewSource(state.items, original.id)
-				if (data && data.kind !== "data") throw new Denied(conflict)
-				const dataset = data && independentData(data, a.title, now)
-				const copy: Item = {
-					...record(a.title, now), kind: "application", data: dataset?.id,
-					history: [currentProgram(original)], bindings: structuredClone(original.bindings),
-					disconnected: [...original.disconnected],
-				}
-				copyAliases(original, data, copy, dataset)
-				if (dataset) state.items.push(dataset)
-				state.items.push(copy)
-				return { open: copy.id }
+			if (original.kind !== "application" || original.received || original.personalFor ||
+				original.defaultView || original.history.length !== a.version) throw new Denied(conflict)
+			const data = viewSource(state.items, original.id)
+			const dataset = data && independentData(data, a.title, now)
+			const copy: Item = {
+				...record(a.title, now), kind: "application", data: dataset?.id,
+				history: [currentProgram(original)], bindings: structuredClone(original.bindings),
+				disconnected: [...original.disconnected],
 			}
-			const r = current(original, a.version)
-			const copy: Item = a.live
-				? { ...record(a.title, now), kind: "live", source: r.id }
-				: {
-						...resource(a.title, latest(r), now),
-						fixed: true,
-						choice: r.choice,
-						choiceVersion: r.choice ? 1 : undefined,
-					}
+			copyAliases(original, data, copy, dataset)
+			if (dataset) state.items.push(dataset)
 			state.items.push(copy)
 			return { open: copy.id }
 		}

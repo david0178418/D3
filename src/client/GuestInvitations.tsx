@@ -5,12 +5,10 @@ import { projectRows } from "../layout-data"
 import { guestInputs } from "../grants"
 import { invitationList, type InvitationList, type InvitationRequest } from "../guest-protocol"
 import { viewRevision } from "../resource-views"
-import { latest, type Application, type Invitation, type Resource, type Workspace } from "../shared"
+import type { Application, Invitation, Workspace } from "../shared"
 import { call, date } from "./api"
 import { Code } from "./Applications"
 import { CopyField } from "./CopyField"
-import { Tool } from "./Tool"
-import { itemNoun } from "./item-labels"
 import { useSharingPause } from "./connection"
 
 const message = function (error: unknown) {
@@ -60,7 +58,7 @@ const scopes = { workspace: "Entire workspace", resource: "All data and related 
 
 // Use the same input resolution as the host. A layout does not forward a
 // replica, an unsaved input, or permission to open a separate embedded view.
-const inputsFor = function (w: Workspace, item: Application | Resource, scope: Subject["scope"]) {
+const inputsFor = function (w: Workspace, item: Application, scope: Subject["scope"]) {
 	try {
 		return guestInputs(w.items, item.id, scope === "view" ? viewRevision(item).version : undefined)
 	} catch (error) {
@@ -69,29 +67,26 @@ const inputsFor = function (w: Workspace, item: Application | Resource, scope: S
 	}
 }
 
-export const editableView = function (w: Workspace, item: Application | Resource, inputs = inputsFor(w, item, "view")) {
-	// The other built-in layouts have no guest editing controls. Their data
-	// can still be shared for editing separately.
-	if (item.kind === "resource" && latest(item).kind !== "list") return false
+export const editableView = function (w: Workspace, item: Application, inputs = inputsFor(w, item, "view")) {
 	return inputs?.some((input) => input.writable)
 }
 
 const Review = function ({ inputs, item, scope, edit }: {
 	inputs: NonNullable<ReturnType<typeof inputsFor>>
-	item: Application | Resource
+	item: Application
 	scope: Subject["scope"]
 	edit: boolean
 }) {
 	return <div className="share-review">
-		{scope === "view" && item.kind === "application" && <>
+		{scope === "view" && <>
 			<Code program={currentProgram(item)} />
 			<small>Check the code for private details. Embedded items need separate access.</small>
 		</>}
 		{inputs.map(({ name, source, writable, definition }) => {
 			return <details key={name}>
 				<summary>Review {source.title}{name !== "self" && " · " + name} · {edit && writable ? "Edit" : "View only"}</summary>
-				{source.kind === "resource" ? <Tool view={latest(source)} /> :
-					<pre className="app-payload">{JSON.stringify(projectRows(source, name, definition).map((row) => row.values), null, 2)}</pre>}
+				<pre className="app-payload">{JSON.stringify(projectRows(source, name, definition).map(({ values, file }) =>
+					file ? { values, attachment: file.name } : values), null, 2)}</pre>
 			</details>
 		})}
 	</div>
@@ -145,7 +140,7 @@ export const GuestInvitations = function ({ w, subject }: {
 	const selected = options.find((item) => item.id === target)
 	const changed = (scope === "workspace" || !!selected) && reviewed !== w.revision
 	const item = w.items.find((item) => item.id === target)
-	const current = item?.kind === "resource" || item?.kind === "application" ? item : undefined
+	const current = item?.kind === "application" ? item : undefined
 	const template = scope === "template" && w.templates?.find((t) => t.id === target)
 	const inputs = current && scope !== "workspace" && scope !== "template" ? inputsFor(w, current, scope) : undefined
 	const writable = scope === "workspace" || scope === "template" || (scope === "view"
@@ -184,8 +179,8 @@ export const GuestInvitations = function ({ w, subject }: {
 					</button>)}
 			</div>}
 			{scope === "workspace" ? <>
-				<p>Includes current and future apps, permitted views and saved templates. Editors can create and change content.</p>
-				<label><input type="checkbox" checked={conversations} onChange={(e) => setConversations(e.target.checked)} /> Also share conversations and attached images. Template drafts stay private.</label>
+				<p>Includes current and future apps, files, permitted views and saved templates. Editors can create and change content.</p>
+				<label><input type="checkbox" checked={conversations} onChange={(e) => setConversations(e.target.checked)} /> Also share conversation text. Template drafts stay private.</label>
 			</> : <>
 				{subject ? <b>{selected ? subjectName : list ? "Unavailable" : "Loading…"}</b> :
 				<select value={target} onChange={(e) => { setReviewed(w.revision); setTarget(e.target.value); setEdit(false) }}>
@@ -200,10 +195,8 @@ export const GuestInvitations = function ({ w, subject }: {
 					</details>}
 				</div> : <div>
 					<p>{scope === "resource"
-						? "They get every record, including hidden entries and future changes. They can open any views they have all the data for."
-						: current?.kind === "resource"
-							? `They can see the whole ${itemNoun(current)}, including hidden entries and future changes.`
-							: "They get this view, its code and the data it uses, including hidden entries and future changes."}</p>
+						? "They get every record, including files, hidden entries and future changes. They can open any views they have all the data for."
+						: "They get this view, its code and the data it uses, including files, hidden entries and future changes."}</p>
 					{editing && <p>Editors can add, change or delete data wherever editing is allowed. Changes affect everyone.</p>}
 					{selected && current && inputs && <Review inputs={inputs} item={current} scope={scope} edit={editing} />}
 					{selected && !inputs && <small>Open the app from Apps or search to load its contents before sharing.</small>}

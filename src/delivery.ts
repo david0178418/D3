@@ -1,20 +1,18 @@
 import { fieldsFor, type Definition, type Field, type Mutation } from "./applications"
-import { canEdit, Denied, records, sourceFields } from "./bindings"
+import { canEdit, Denied, records } from "./bindings"
 import { resolvePath } from "./grants"
 import { collectionOf, currentField, projectMutation } from "./layout-data"
 import type { OwnerWrite } from "./owner-protocol"
 import type { Delivery } from "./resource-protocol"
-import type { DataResource, Item, Resource } from "./shared"
+import type { DataResource, Item } from "./shared"
 
-type Source = DataResource | Resource
 type Intent = {
 	mutation: Mutation
 	definition?: string
 	bases?: Delivery["bases"]
 	destination?: string
 }
-export const inputFields = function (source: Source, name: string, definition?: Definition) {
-	if (source.kind === "resource") return sourceFields(source)
+export const inputFields = function (source: DataResource, name: string, definition?: Definition) {
 	const fields = fieldsFor(definition ?? source, name)
 	if (!fields) throw new Denied("This collection changed. Review the original records.")
 	return fields
@@ -22,29 +20,21 @@ export const inputFields = function (source: Source, name: string, definition?: 
 
 // Old queues predate stable field IDs. Only the first definition can describe
 // those names. Never match against a later field that reused an old name.
-export const originalDefinition = function (source: Source, id?: string) {
-	if (!id) return source.kind === "data" ? source.definitions?.[0] : undefined
-	if (source.kind === "data" && source.replica?.layout?.id === id) return source.replica.layout
-	const original = source.kind === "data" && source.definitions?.find((d) => d.id === id)
+export const originalDefinition = function (source: DataResource, id?: string) {
+	if (!id) return source.definitions?.[0]
+	if (source.replica?.layout?.id === id) return source.replica.layout
+	const original = source.definitions?.find((d) => d.id === id)
 	if (!original) throw new Denied("This desktop does not have the original fields. Review the change.")
 	return original
 }
 
-export const structureChanged = function (source: Source, definition?: string) {
-	return source.kind === "data" && !!source.definitions?.length &&
+export const structureChanged = function (source: DataResource, definition?: string) {
+	return !!source.definitions?.length &&
 		originalDefinition(source, definition)?.id !== source.definitions.at(-1)?.id
 }
 
-export const sameSource = function (item: Source, id: string) {
-	return item.id === id || (item.kind === "data" && item.convertedFrom === id)
-}
-
 export const deliverySource = function (items: Item[], id: string) {
-	const item = items.find((i) => i.id === id)
-	if (item?.kind === "resource" || item?.kind === "data") return item
-	if (item?.kind === "application" && !item.personalFor && !item.received)
-		return items.find((i): i is DataResource =>
-			i.id === item.data && i.kind === "data" && i.convertedFrom === id)
+	return items.find((i): i is DataResource => i.id === id && i.kind === "data")
 }
 
 const sameFields = function (expected: Field[], fields: Field[], legacy: boolean) {
@@ -63,24 +53,20 @@ export const ownerSource = function (items: Item[], request: OwnerWrite, now: nu
 	const { path, source, mutation, fields, definition } = request
 	const item = deliverySource(items, source)
 	if (!item || !canEdit(item)) throw new Denied("This item is missing or no longer editable.")
-	if (item.kind === "data" && item.replica && item.replica.expires <= now)
+	if (item.replica && item.replica.expires <= now)
 		throw new Denied("This invitation has expired.")
 	const original = originalDefinition(item, definition)
 	const expected = inputFields(item, mutation.name, original)
 	if (!sameFields(expected, fields, !definition))
 		throw new Denied("The field definitions changed. Review the latest records.")
-	if (path) {
-		const current = structureChanged(item, definition) ? path.map((part) => {
-			const app = items.find((i) => i.id === part.id)
-			return app?.kind === "application" && part.version < app.history.length
-				? { ...part, version: app.history.length } : part
-		}) : path
-		const binding = resolvePath(items, current).find((b) => b.name === mutation.name)
-		if (!binding?.writable || binding.source !== item)
-			throw new Denied("View access changed. Check the original input.")
-	} else if (mutation.name !== "self" || (item.kind === "data" && item.convertedFrom !== source)) {
-		throw new Denied("Open this record through its app.")
-	}
+	const current = structureChanged(item, definition) ? path.map((part) => {
+		const app = items.find((i) => i.id === part.id)
+		return app?.kind === "application" && part.version < app.history.length
+			? { ...part, version: app.history.length } : part
+	}) : path
+	const binding = resolvePath(items, current, undefined, now).find((b) => b.name === mutation.name)
+	if (!binding?.writable || binding.source !== item)
+		throw new Denied("View access changed. Check the original input.")
 	return item
 }
 
@@ -118,10 +104,10 @@ const placeInsert = function (
 
 // Translate at delivery, never by replacing the queued intent. The original
 // remains the receipt key through another revision, restart or lost response.
-export const replay = function (source: Source, request: Intent) {
+export const replay = function (source: DataResource, request: Intent) {
 	const { mutation, definition, bases = [], destination } = request
 	const original = originalDefinition(source, definition)
-	if (source.kind !== "data" || !original || !structureChanged(source, definition))
+	if (!original || !structureChanged(source, definition))
 		return { mutation, bases }
 	const name = collectionOf(mutation.name)
 	if (name && source.collections?.find((c) => c.name === name)?.id !==

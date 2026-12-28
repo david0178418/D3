@@ -1,26 +1,25 @@
 import {
-	fieldsFor, fieldsSchema, validRows, withDefaults, type AppOutput, type AppRow,
+	fieldsFor, fieldsSchema, fitsHistory, validRows, withDefaults, type AppOutput, type AppRow,
 	type Collection, type Definition, type Field, type Values,
 } from "./applications"
-import { canEdit, Denied, legacyValues, records, sourceFields } from "./bindings"
-import { builtinProgram } from "./builtin-program"
+import { Denied, records } from "./bindings"
 import { acceptsForm, compatible, definitionAt, layoutDefinition, layoutStamp, projectRows } from "./layout-data"
-import { latest, type Application, type DataResource, type Item, type Resource, type Task } from "./shared"
+import type { Application, DataResource, Item, Task } from "./shared"
 
 type Proposal = NonNullable<Task["proposal"]>
 type Plan = NonNullable<Proposal["plan"]>
-const id = function () { return crypto.randomUUID() }
-const identify = function (fields: Field[]) {
-	return fields.map((field) => ({ ...field, id: field.id ?? id() }))
+const id = function (): string { return crypto.randomUUID() }
+const identify = function (fields: Field[], makeId = id) {
+	return fields.map((field) => ({ ...field, id: field.id ?? makeId() }))
 }
 
-export const seedCollections = function (seeds: AppOutput["collections"]) {
+export const seedCollections = function (seeds: AppOutput["collections"], makeId = id) {
 	const rows: AppRow[] = []
 	const collections = seeds?.map(({ name, fields, records }): Collection => {
 		for (const values of records) rows.push({
-			id: id(), version: 1, collection: name, values: withDefaults(fields, values),
+			id: makeId(), version: 1, collection: name, values: withDefaults(fields, values),
 		})
-		return { id: id(), name, fields: identify(fields) }
+		return { id: makeId(), name, fields: identify(fields, makeId) }
 	})
 	return { rows, collections }
 }
@@ -141,7 +140,7 @@ const migrate = function (data: DataResource, proposal: Proposal, plan: Plan, no
 		definitions: [...data.definitions ?? [previous], next],
 		history: [...data.history, { reset: true, rows: all }],
 	}
-	if (JSON.stringify(updated).length > 16_000_000)
+	if (!fitsHistory(updated))
 		throw new Denied("This change would exceed the local history limit. Export your work in Settings.")
 	return { updated, previous, next, descriptions }
 }
@@ -153,31 +152,7 @@ export const pin = function (app: Application, name: string, version: number, de
 	app.schemas.sort((a, b) => a.version - b.version)
 }
 
-const fromList = function (resource: Resource, now: number): { app: Application; data: DataResource } {
-	if (!canEdit(resource) || latest(resource).kind !== "list" || resource.defaultView)
-		throw new Denied("Only an editable checklist can become an app.")
-	const { title, life, task, icon, preferredView } = resource
-	const data: DataResource = {
-		id: id(), kind: "data", life: { pinned: false }, updated: now, convertedFrom: resource.id,
-		title: title + " · data", fields: sourceFields(resource), receipts: resource.receipts ?? [],
-		history: resource.history.map((view, index) => {
-			const indexed = resource.rowHistory?.at(index - resource.history.length)
-			return {
-				reset: true,
-				rows: legacyValues(view).map((values, i) => ({
-					...(indexed?.[i] ?? { id: id(), version: index + 1 }), values,
-				})),
-			}
-		}),
-	}
-	return { data, app: {
-		id: resource.id, kind: "application", data: data.id, title, life, task, icon, preferredView,
-		history: [builtinProgram(resource, true, "restored")], updated: now, bindings: [], disconnected: [],
-	} }
-}
-
-const owner = function (items: Item[], root: Application | Resource, now: number) {
-	if (root.kind === "resource") return fromList(root, now)
+const owner = function (items: Item[], root: Application) {
 	const data = items.find((item) => item.id === root.data)
 	if (root.personalFor || root.received || root.defaultView || data?.kind !== "data" || data.replica)
 		throw new Denied("Only the owner can change this app’s records.")
@@ -233,14 +208,14 @@ export const copyAliases = function (original: Application, source: DataResource
 export const stage = function (items: Item[], proposal: Proposal, now: number) {
 	const { plan } = proposal
 	const root = items.find((item) => item.id === proposal.app)
-	if (!plan || (root?.kind !== "resource" && root?.kind !== "application") || root.history.length !== proposal.version)
+	if (!plan || root?.kind !== "application" || root.history.length !== proposal.version)
 		throw new Denied("This app changed. Discard the proposal and try again.")
-	const { app, data } = owner(items, root, now)
+	const { app, data } = owner(items, root)
 	const { updated, previous, next, descriptions } = migrate(data, proposal, plan, now)
 	app.bindings = [...app.bindings, ...proposal.additions ?? []]
 	if (plan.change.mode === "copy") {
 		const copy = independentData(updated, plan.title, now)
-		if (root.kind === "application" && root.bindings.length)
+		if (root.bindings.length)
 			descriptions.push("Existing connections stay with " + root.title + ".")
 		for (const collection of previous.collections ?? [])
 			descriptions.push("Include a copy of " + collection.name + " and all its fields.")
@@ -252,19 +227,14 @@ export const stage = function (items: Item[], proposal: Proposal, now: number) {
 	}
 
 	for (const { name, id } of app.bindings) bindVersion(items, app, name, id)
-	const oldId = root.kind === "resource" ? root.id : data.id
-	if (items.some((i) => i.kind === "live" && i.source === root.id))
-		throw new Denied("This list has a live shortcut. Remove the shortcut or request a separate app first.")
 	const projected = items.map((item): Item => {
 		if (item === root) return app
 		if (item === data) return updated
 		if (item.kind !== "application") return item
-		const aliases = item.bindings.filter((b) => b.id === oldId && b.access !== "view").map((b) => b.name)
-		if (item.data === oldId) aliases.push("self")
+		const aliases = item.bindings.filter((b) => b.id === data.id && b.access !== "view").map((b) => b.name)
+		if (item.data === data.id) aliases.push("self")
 		if (!aliases.length) return item
 		const consumer = structuredClone(item)
-		if (consumer.data === oldId) consumer.data = data.id
-		for (const ref of consumer.bindings) if (ref.id === oldId && ref.access !== "view") ref.id = data.id
 		for (const name of aliases) {
 			if (!layoutStamp(consumer, name, 1)) pin(consumer, name, 1, previous.id, data.history.length)
 			const schema = updated.definitions?.find((s) => s.id === layoutStamp(consumer, name)?.definition)
@@ -275,7 +245,6 @@ export const stage = function (items: Item[], proposal: Proposal, now: number) {
 		descriptions.push(item.title + " keeps using its existing fields.")
 		return consumer
 	})
-	if (root.kind === "resource") projected.push(updated)
 	// Keep each earlier view associated with the definition it actually used.
 	if (!layoutStamp(app, "self", 1)) pin(app, "self", 1, previous.id, data.history.length)
 	const prior = layoutStamp(app)

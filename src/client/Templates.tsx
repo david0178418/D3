@@ -2,9 +2,9 @@ import { ArrowLeft, ChevronRight, LockKeyhole, Plus, Share2, Trash2 } from "luci
 import { useContext, useEffect, useState } from "react"
 import { fieldsFor, type AppRow } from "../applications"
 import { currentProgram } from "../bindings"
-import type { Application, Resource, Task } from "../shared"
+import type { Application, Task } from "../shared"
 import { draftFromApp } from "../template-author"
-import { starterTemplates } from "../template-starters"
+import { Starters } from "./StarterHome"
 import {
 	currentTemplate, sameDraft, templateDraftSchema, templateStructure, trialFor, type SavedTemplate, type TemplateDraft,
 } from "../templates"
@@ -18,11 +18,6 @@ import { Example, TemplateFields, type OriginalProgram } from "./TemplateTrial"
 
 type Props = Panel & { reload: () => Promise<void>; busy: boolean }
 type Open = (id: string, page?: string) => void
-const summary = function (row: AppRow) {
-	const values = Object.values(row.values).filter((v) => !!v && typeof v !== "boolean" &&
-		(typeof v !== "string" || !/^[\da-f-]{36}$/i.test(v)))
-	return values.join(" · ") || "Entry"
-}
 
 // Explicitly choosing an addition may require keeping its parent. Show
 // all such parents before adoption. No siblings or other samples follow.
@@ -119,8 +114,9 @@ const Trial = function ({ initial, task, close, ...props }: Props & {
 	const [error, setError] = useState("")
 	const offline = useContext(OfflineContext)
 	const { design, author, source } = draft
+	const needsConnection = offline && (author || !!task)
 	const root = draft.original && w.items.find((item) => item.id === draft.original?.id)
-	const originals: OriginalProgram[] = !root || (root.kind !== "application" && root.kind !== "resource") ? [] :
+	const originals: OriginalProgram[] = root?.kind !== "application" ? [] :
 		w.items.flatMap((item) => item.kind === "application" && item.history.length && !item.received &&
 			(item.id === (root.defaultView ?? root.id) || item.personalFor === root.id)
 			? [{ title: item.title, primary: item.id === (root.defaultView ?? root.id), program: currentProgram(item) }] : [])
@@ -130,6 +126,14 @@ const Trial = function ({ initial, task, close, ...props }: Props & {
 	const shared = author && source && w.sharedIds?.includes(source.id)
 	const additions = draft.examples.filter((r) => draft.exampleChanges?.includes(r.id))
 	const include = chosenEntries(draft, chosen)
+	const schema = templateStructure(design)
+	const summary = function (row: AppRow) {
+		const fields = fieldsFor(schema, row.collection) ?? []
+		return fields.flatMap(({ name, references }) => {
+			const value = row.values[name]
+			return references || value === "" || value === undefined ? [] : [name + " · " + value]
+		}).join(", ") || row.collection || "Entry"
+	}
 	const change = function (next: TemplateDraft) {
 		setLocal({ base: initial, draft: next })
 		approve(undefined)
@@ -148,7 +152,7 @@ const Trial = function ({ initial, task, close, ...props }: Props & {
 			design: { ...design, prompts: design.prompts.filter((p) => p.trim()) },
 			exampleChanges: undefined,
 			// Drop all fictional rows together, including unselected children
-			// of an example list deliberately carried into the new app.
+			// of a parent record deliberately carried into the new app.
 			examples: author ? draft.examples : [],
 			entries: [...draft.entries, ...include],
 		})
@@ -213,8 +217,9 @@ const Trial = function ({ initial, task, close, ...props }: Props & {
 					{shared && <small>Anyone invited directly to this template will also see your changes.</small>}
 					{(audience || !shared) && <small>{audience ? "Workspace guests · " + audience :
 						w.workspaceGuests ? "Visible to workspace guests." : "Only you have workspace access."}</small>}
-					{offline && <small>Reconnect to publish this draft.</small>}
-					<button className="primary" disabled={props.busy || offline || running || (author && !approved)}
+					{needsConnection ? <small>Reconnect to publish this draft.</small> :
+						offline && <small>Saved here until the desktop reconnects.</small>}
+					<button className="primary" disabled={props.busy || needsConnection || running || (author && !approved)}
 						onClick={publish}>
 						<Plus />{author ? "Save template" : "Use this app"}
 					</button>
@@ -238,7 +243,7 @@ export const TemplateConversation = function ({ task, open, ...props }: Props & 
 }
 
 export const CreateTemplate = function ({ app, origin, ...props }: Props & {
-	app: Application | Resource; origin?: TemplateDraft["origin"]
+	app: Application; origin?: TemplateDraft["origin"]
 }) {
 	const [draft, setDraft] = useState<TemplateDraft>()
 	const [error, setError] = useState("")
@@ -250,7 +255,7 @@ export const CreateTemplate = function ({ app, origin, ...props }: Props & {
 			setError("Open the original app with all its views available to prepare a template.")
 		}
 	}
-	if (app.kind === "application" && (app.received || app.personalFor)) return null
+	if (app.received || app.personalFor) return null
 	const close = () => setDraft(undefined)
 	return <>
 		<button onClick={create} disabled={props.busy}>Create template</button>
@@ -261,9 +266,9 @@ export const CreateTemplate = function ({ app, origin, ...props }: Props & {
 	</>
 }
 
-export const TemplateGallery = function ({ open, ...props }: Props & { open: Open }) {
+export const TemplateGallery = function ({ open, initial, ...props }: Props & { open: Open; initial?: SavedTemplate }) {
 	const { w, send } = props
-	const [draft, setDraft] = useState<TemplateDraft>()
+	const [draft, setDraft] = useState<TemplateDraft | undefined>(() => initial && trialFor(initial))
 	const [sharing, setSharing] = useState("")
 	const [removing, setRemoving] = useState<SavedTemplate>()
 	const [notice, setNotice] = useState("")
@@ -271,7 +276,7 @@ export const TemplateGallery = function ({ open, ...props }: Props & { open: Ope
 		setDraft(trialFor(template, author))
 		setNotice("")
 	}
-	const card = function (template: SavedTemplate, workspace = false) {
+	const card = function (template: SavedTemplate) {
 		const { id, design } = template
 		return <section className="template-card" key={id}>
 			<button className="open-template" onClick={() => show(template)}>
@@ -279,11 +284,11 @@ export const TemplateGallery = function ({ open, ...props }: Props & { open: Ope
 				<span className="grow"><b>{design.title}</b><small>{design.description}</small></span>
 				<ChevronRight />
 			</button>
-			{workspace && <div className="row controls">
+			<div className="row controls">
 				<button onClick={() => show(template, true)}>Edit template</button>
 				<button onClick={() => setSharing(id)}><Share2 /> Share</button>
 				<button className="danger" onClick={() => setRemoving(template)}><Trash2 /> Delete</button>
-			</div>}
+			</div>
 		</section>
 	}
 	const close = () => setDraft(undefined)
@@ -299,11 +304,11 @@ export const TemplateGallery = function ({ open, ...props }: Props & { open: Ope
 		{notice && <p>{notice}</p>}
 		<section className="stack">
 			<h2>Starter templates</h2>
-			<div className="template-grid">{starterTemplates.map((t) => card(t))}</div>
+			<Starters choose={show} />
 		</section>
 		<section className="stack">
 			<h2>Workspace templates</h2>
-			{w.templates?.length ? <div className="template-grid">{w.templates.map((t) => card(t, true))}</div> :
+			{w.templates?.length ? <div className="template-grid">{w.templates.map(card)}</div> :
 				<p className="muted">Open an app and choose Manage app → Create template to add your own.</p>}
 		</section>
 		<div><button onClick={() => open("", "New app")}>Describe what you want <ChevronRight /></button></div>

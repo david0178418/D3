@@ -1,6 +1,7 @@
-import { type Item, type State } from "./shared"
+import { stateSchema, type Item, type State } from "./shared"
 import { project, applyData } from "./peer-state"
-import { remapImplicitDefinitions } from "./recovery"
+import { remapImplicitDefinitions, remapStoredViews } from "./recovery"
+import { visitStoredViews } from "./resource-views"
 import { starterTemplates } from "./template-starters"
 
 const isStarter = (id: string) => starterTemplates.some((starter) => starter.id === id)
@@ -24,7 +25,7 @@ const replacements = function (taken: string[], incoming: string[]) {
 	}
 }
 
-const remapItem = function (item: Item, id: (key: string) => string, grant: (key: string) => string) {
+const remapItem = function (item: Item, id: (key: string) => string) {
 	item.id = id(item.id)
 	switch (item.kind) {
 		case "task":
@@ -42,6 +43,7 @@ const remapItem = function (item: Item, id: (key: string) => string, grant: (key
 			for (const step of item.steps ?? []) if (step.target) step.target = id(step.target)
 			for (const message of item.messages) {
 				if (message.contexts) message.contexts = message.contexts.map(id)
+				if (message.attachments) message.attachments = message.attachments.map(id)
 				if (message.resource) message.resource = id(message.resource)
 				if (message.recover) message.recover = id(message.recover)
 				if (message.appSuggestion?.revise) message.appSuggestion.revise = id(message.appSuggestion.revise)
@@ -51,12 +53,6 @@ const remapItem = function (item: Item, id: (key: string) => string, grant: (key
 				for (const ref of item.proposal.additions ?? []) ref.id = id(ref.id)
 			}
 			break
-		case "resource":
-			if (item.task) item.task = id(item.task)
-			if (item.defaultView) item.defaultView = id(item.defaultView)
-			if (item.preferredView) item.preferredView = id(item.preferredView)
-			if (item.decisionShare) item.decisionShare = grant(item.decisionShare)
-			break
 		case "application":
 			if (item.task) item.task = id(item.task)
 			if (item.defaultView) item.defaultView = id(item.defaultView)
@@ -65,20 +61,8 @@ const remapItem = function (item: Item, id: (key: string) => string, grant: (key
 			if (item.data) item.data = id(item.data)
 			for (const ref of item.bindings) ref.id = id(ref.id)
 			break
-		case "live":
-			item.source = id(item.source)
-			break
 		case "data":
-			if (item.replica) break
-			if (item.convertedFrom) item.convertedFrom = id(item.convertedFrom)
-			for (const revision of item.history) {
-				for (const { values } of revision.rows) {
-					if (typeof values.resourceId === "string" && typeof values.viewId === "string") {
-						values.resourceId = id(values.resourceId)
-						values.viewId = id(values.viewId)
-					}
-				}
-			}
+			if (!item.replica) remapStoredViews(item, id)
 	}
 }
 
@@ -91,6 +75,8 @@ const grantIds = function (state: State) {
 const identities = function (state: State) {
 	const ids = [...state.items, ...state.templates ?? []].map((item) => item.id)
 	for (const item of state.items) {
+		if (item.kind === "data" && !item.replica)
+			visitStoredViews(item, ref => ids.push(ref.resourceId, ref.viewId))
 		if (item.kind !== "task") continue
 		for (const draft of [item.templateDraft, item.previousDraft]) {
 			if (!draft) continue
@@ -105,6 +91,7 @@ const identities = function (state: State) {
 		for (const step of item.steps ?? []) if (step.target) ids.push(step.target)
 		for (const message of item.messages) {
 			if (message.contexts) ids.push(...message.contexts)
+			if (message.attachments) ids.push(...message.attachments)
 			if (message.resource) ids.push(message.resource)
 			if (message.recover) ids.push(message.recover)
 			if (message.appSuggestion?.revise) ids.push(message.appSuggestion.revise)
@@ -119,7 +106,8 @@ export const combineWorkspaces = function (target: State, source: State) {
 	const id = replacements(identities(target), identities(imported))
 	const grant = replacements(grantIds(target), grantIds(imported))
 	remapImplicitDefinitions(imported.items, id)
-	for (const item of imported.items) remapItem(item, id, grant)
+	for (const item of imported.items) remapItem(item, id)
+	stateSchema.shape.items.parse(imported.items)
 	for (const share of imported.shares) {
 		share.id = grant(share.id)
 		share.item = id(share.item)

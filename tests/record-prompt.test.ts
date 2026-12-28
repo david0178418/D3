@@ -1,45 +1,53 @@
 import { expect, spyOn, test } from "bun:test"
 import * as agent from "../src/agent"
-import { sourceRows } from "../src/bindings"
+import { createApplication } from "../src/app-domain"
+import { records, resourceSource } from "../src/bindings"
 import { applyRecordPrompt, recordPrompt } from "../src/record-prompt"
 import { promptResult } from "../src/record-selection"
 import { writeSource } from "../src/records"
-import { sampleView, type Resource, type State } from "../src/shared"
+import type { State } from "../src/shared"
 
 const workspace = function () {
-	const list: Resource = {
-		id: crypto.randomUUID(),
-		title: "List",
-		kind: "resource",
-		history: [sampleView("list")],
-		fixed: false,
-		updated: 1,
-		life: { pinned: false },
-	}
 	const state: State = {
-		items: [list],
+		items: [],
 		shares: [],
 		devices: [],
 		presets: [],
 		detailed: false,
 		policy: { archiveDays: 0 },
 	}
+	const app = createApplication(state, {
+		title: "Groceries", program: { html: "", css: "", js: "d3.read('self')" },
+		fields: [{ name: "label", type: "string" }, { name: "group", type: "string" }, { name: "done", type: "boolean" }],
+		records: [
+			{ label: "Milk", group: "Dairy", done: false },
+			{ label: "Butter", group: "Dairy", done: false },
+			{ label: "Pears", group: "Produce", done: false },
+			{ label: "Coffee", group: "", done: false },
+		],
+	}, 1)
+	const list = resourceSource(state.items, app.id)
+	const readOnly = function (enabled: boolean) {
+		app.received = enabled ? true : undefined
+		list.replica = enabled ? {
+			access: "read", online: true, expires: Date.now() + 60_000, pending: [], versions: [], clock: 1,
+		} : undefined
+	}
 	const host = {
 		revision: "initial",
 		providerSession: crypto.randomUUID(),
 		current: () => state,
-		commit: <T>(change: (draft: State) => T) => change(state),
 		signal: new AbortController().signal,
 	}
 	const request = {
-		id: list.id,
+		id: app.id,
 		prompt: "Mark dairy items done.",
 		model: "local",
 		mode: "edit",
 		revision: host.revision,
 		providerSession: host.providerSession,
 	}
-	return { host, request, state, list }
+	return { host, request, state, list, readOnly }
 }
 const answer = {
 	reply: "Two dairy items.",
@@ -58,11 +66,11 @@ const answer = {
 }
 
 test("late matches stay untouched across approved bulk edits, independent edits and lost confirmations", async () => {
-	const { host, request, state, list } = workspace()
+	const { host, request, state, list, readOnly } = workspace()
 	using model = spyOn(agent, "askModel").mockResolvedValue(answer)
 	const { selection } = promptResult.parse(await recordPrompt(request, host))
 	if (!selection) throw Error("Missing proposal")
-	const [milk] = sourceRows(list)
+	const [milk] = records(list)
 	if (!milk) throw Error("Missing item")
 	writeSource(
 		list,
@@ -79,22 +87,21 @@ test("late matches stay untouched across approved bulk edits, independent edits 
 	writeSource(list, crypto.randomUUID(), { ...target, values: { label: "Whole milk" } }, 3, "manual")
 
 	const competing = structuredClone(state)
-	const other = competing.items[0]
-	if (other?.kind !== "resource") throw Error("Missing list")
+	const other = resourceSource(competing.items, request.id)
 	writeSource(other, crypto.randomUUID(), { ...target, values: { done: true } }, 4, "manual")
 	expect(() => applyRecordPrompt(competing, selection, Date.now())).toThrow("changed")
 	expect(() =>
 		applyRecordPrompt(state, { ...selection, edits: selection.edits.slice(1) }, Date.now()),
 	).toThrow()
-	list.fixed = true
+	readOnly(true)
 	expect(() => applyRecordPrompt(state, selection, Date.now())).toThrow("read-only")
-	list.fixed = false
+	readOnly(false)
 
 	applyRecordPrompt(state, selection, Date.now())
 	const after = structuredClone(state)
 	applyRecordPrompt(state, selection, Date.now() + 3_600_000)
 	expect(state).toEqual(after)
-	expect(sourceRows(list).map(({ values }) => [values.label, values.done])).toEqual([
+	expect(records(list).map(({ values }) => [values.label, values.done])).toEqual([
 		["Whole milk", true],
 		["Butter", true],
 		["Pears", false],
@@ -105,17 +112,17 @@ test("late matches stay untouched across approved bulk edits, independent edits 
 })
 
 test("stale approvals never reach inference, queries reject writes, and edits reject invented fields and types", async () => {
-	const { host, request, list } = workspace()
+	const { host, request, list, readOnly } = workspace()
 	using model = spyOn(agent, "askModel").mockResolvedValue(answer)
 	await expect(recordPrompt({ ...request, providerSession: crypto.randomUUID() }, host)).rejects.toThrow(
 		"Review",
 	)
-	list.fixed = true
+	readOnly(true)
 	await expect(recordPrompt(request, host)).rejects.toThrow("read-only")
 	expect(model).not.toHaveBeenCalled()
 	await expect(recordPrompt({ ...request, mode: "query" }, host)).rejects.toThrow("read-only")
-	expect(list.rowHistory).toBeUndefined()
-	list.fixed = false
+	expect(list.receipts).toHaveLength(0)
+	readOnly(false)
 	for (const change of [
 		{ field: "extra", value: true },
 		{ field: "done", value: 1 },

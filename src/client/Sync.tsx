@@ -1,5 +1,6 @@
 import { itemType } from "./item-labels"
 import type { Workspace } from "../shared"
+import { isPicture, parseRecovery, stringifyRecovery } from "../files"
 import { restoreSchema } from "../recovery"
 import { z } from "zod"
 import type { Values } from "../applications"
@@ -15,7 +16,7 @@ const checksum = async function (payload: string) {
 	return Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, "0")).join("")
 }
 const saveFile = async function (copy: Copy) {
-	const payload = JSON.stringify(backup(copy))
+	const payload = stringifyRecovery(backup(copy))
 	download("D3-recovery.json", JSON.stringify({ payload, checksum: await checksum(payload) }))
 }
 type Props = { copy: Copy; reload: () => Promise<void> }
@@ -50,7 +51,7 @@ export const Sync = function ({ copy, reload, offline }: { offline: boolean } & 
 					await reload()
 				}
 				return (
-					<div key={r.operation + JSON.stringify(target)} className="stack">
+					<div key={r.operation + JSON.stringify(target && { ...target, row: row && [row.id, row.version, row.values] })} className="stack">
 						<b>
 							{copy.confirmed.items.find((i) => i.id === sourceOf(r))?.title ?? "Workspace"} · {e.error}
 						</b>
@@ -179,17 +180,9 @@ export const Sync = function ({ copy, reload, offline }: { offline: boolean } & 
 const validateImages = async function (copy: Copy) {
 	const images = new Set<string>()
 	for (const item of copy.confirmed.items) {
-		if (item.kind === "task")
-			for (const msg of item.messages) for (const image of msg.images ?? []) images.add(image)
-		if (item.kind === "resource")
-			for (const view of item.history)
-				if (view.kind === "compare") for (const image of view.images) images.add(image)
-	}
-	for (const { request } of copy.pending) {
-		if (!("action" in request)) continue
-		const a = request.action
-		if (a.op === "run") for (const image of a.images ?? []) images.add(image)
-		if (a.op === "edit" && a.view.kind === "compare") for (const image of a.view.images) images.add(image)
+		if (item.kind !== "data") continue
+		for (const { rows } of item.history)
+			for (const { file } of rows) if (file && isPicture(file)) images.add(file.url)
 	}
 	for (const src of images) {
 		const image = new Image()
@@ -216,7 +209,7 @@ export const Recovery = function ({ copy, reload, live }: Props & { live: Worksp
 				.strictObject({ payload: z.string(), checksum: z.string() })
 				.parse(JSON.parse(await file.text()))
 			if ((await checksum(envelope.payload)) !== envelope.checksum) throw Error("Damaged file")
-			const incoming = copySchema.parse(JSON.parse(envelope.payload))
+			const incoming = copySchema.parse(parseRecovery(envelope.payload))
 			const ids = incoming.pending.map((e) => e.request.operation)
 			if (
 				new Set(ids).size !== ids.length ||
@@ -281,29 +274,28 @@ export const Recovery = function ({ copy, reload, live }: Props & { live: Worksp
 									{i.title} · {itemType(i)}
 								</summary>
 								<button onClick={() => download("D3-item-" + i.id + ".json", JSON.stringify(i))}>
-									Extract item with attachments
+									Extract item
 								</button>
 								{i.kind === "task"
-									? i.messages.map((m, n) => (
-											<p key={n}>
-												{m.text}
-												{m.images?.map((image, j) => (
-													<img key={j} style={{ maxWidth: "100%" }} src={image} />
-												))}
-											</p>
-										))
-									: "history" in i
-										? i.history.map((v, n) => (
-												<details key={n}>
-													<summary>Version {n + 1}</summary>
-													{"kind" in v && v.kind === "compare"
-														? v.images.map((image, j) => (
-																<img key={j} style={{ maxWidth: "100%" }} src={image} />
-															))
-														: JSON.stringify(v)}
-												</details>
-											))
-										: i.source}
+									? i.messages.map((m, n) => <p key={n}>
+										{m.text}
+										{m.attachments?.map((id, index) => <small key={index}>
+											{stage.confirmed.items.find(item => item.id === id)?.title ?? "Attachment unavailable"}
+										</small>)}
+									</p>)
+									: i.history.map((v, n) => (
+										<details key={n}>
+											<summary>Version {n + 1}</summary>
+											{"reset" in v && v.reset && <p>Replaced all records</p>}
+											{"rows" in v ? v.rows.map(({ file, ...row }) =>
+												<div key={row.id}>
+													{JSON.stringify(row)}
+													{file && <p><a href={file.url} download={file.name}>{file.name}</a>{isPicture(file) &&
+														<img style={{ maxWidth: "100%" }} src={file.url} />}</p>}
+												</div>) : JSON.stringify(v)}
+											{"removed" in v && v.removed && <p>Removed {v.removed}</p>}
+										</details>
+									))}
 							</details>
 						))}
 					</details>

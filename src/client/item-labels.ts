@@ -1,4 +1,4 @@
-import { latest, type Application, type Item, type Resource, type Workspace } from "../shared"
+import type { Application, Item, Workspace } from "../shared"
 
 export type Entry = Item | NonNullable<Workspace["index"]>[number]
 
@@ -7,24 +7,17 @@ export const itemNoun = function (item?: Entry) {
 		case "task": return "conversation"
 		case "data": return "dataset"
 		case "application": return "app"
-		case "live":
-		case "resource": {
-			const kind = "history" in item ? latest(item).kind : "contentKind" in item && item.contentKind
-			if (!kind) return "item"
-			return kind === "compare" ? "comparison" : kind
-		}
 		default: return "item"
 	}
 }
 
 export const itemType = function (item?: Entry) {
 	const noun = itemNoun(item)
-	return noun === "list" ? "Checklist" : noun === "comparison" ? "Image comparison" : noun.charAt(0).toUpperCase() + noun.slice(1)
+	return noun.charAt(0).toUpperCase() + noun.slice(1)
 }
 
-export const viewName = function (view: Application | Resource) {
-	if (view.kind === "application") return view.personalFor ? view.title : "Default view"
-	return { list: "List", document: "Document", compare: "Comparison", chart: "Chart" }[latest(view).kind]
+export const viewName = function (view: Application) {
+	return view.personalFor ? view.title : "Default view"
 }
 
 // The selective index may include apps not downloaded yet. The live item

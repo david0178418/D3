@@ -85,13 +85,11 @@ const object = (env: Environment) => env.COORDINATION.getByName("d3-phase-3")
 const shell = new Set(["/", "/pair", "/invite", "/index.html"])
 const staticHeaders = function (path: string) {
 	if (path === "/isolated.html") return isolationHeaders
-	const frame = path === "/frame.html"
 	return {
 		...noStore, "Referrer-Policy": "no-referrer", "Cross-Origin-Opener-Policy": "same-origin",
 		"Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
-			"img-src 'self' data:; form-action 'none'; base-uri 'none'; " + (frame
-				? "sandbox allow-scripts; frame-ancestors 'self'"
-				: "worker-src 'self'; manifest-src 'self'; frame-src 'self'; connect-src 'self' https:; frame-ancestors 'none'"),
+			"img-src 'self' data:; form-action 'none'; base-uri 'none'; " +
+			"worker-src 'self'; manifest-src 'self'; frame-src 'self'; connect-src 'self' https:; frame-ancestors 'none'",
 		...(path === "/worker.js" && { "Service-Worker-Allowed": "/" }),
 	}
 }

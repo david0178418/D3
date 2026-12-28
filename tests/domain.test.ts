@@ -3,17 +3,17 @@ import { expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { change, Denied, finish, maintain, requireItem, respond, sharedView } from "../src/domain"
+import { change, Denied, finish, maintain, requireItem, sharedView } from "../src/domain"
 import {
 	actionSchema,
-	latest,
+	dataSchema,
 	type Action,
-	type GuestAction,
-	type Resource,
-	type ShareKind,
 	type State,
 	type Task,
 } from "../src/shared"
+import { records } from "../src/bindings"
+import { modelFiles, parseRecovery, stringifyRecovery } from "../src/files"
+import { writeSource } from "../src/records"
 import { storage } from "../src/storage"
 import { section } from "../src/lifecycle"
 import { finishSide, sideContext } from "../src/side-chat"
@@ -25,8 +25,9 @@ const icon = function (size: number) {
 	const bytes = readFileSync(new URL(`../public/icon-${size}.png`, import.meta.url))
 	return "data:image/png;base64," + bytes.toString("base64")
 }
-const images: [string, string] = [icon(192), icon(512)]
-const decision = { op: "choose", version: 1, choice: { index: 1, note: "Private response" } } as const
+const images = [icon(192), icon(512)]
+const attachments = images.map((url, i) => ({ name: "Input " + i, url }))
+const request = { via: "ollama", model: "local", permission: "once" } as const
 
 const workspace = function (): State {
 	return { items: [], shares: [], devices: [], policy: { archiveDays: 0 }, presets: [], detailed: false }
@@ -38,189 +39,112 @@ const owner = function (state: State, action: Action) {
 	return result
 }
 
-const sample = function (example: "compare" | "list") {
+const conversation = function () {
 	const state = workspace()
-	owner(state, {
-		op: "run",
-		request: { via: "sample", example },
-		prompt: "Test request",
-		images: example === "compare" ? images : undefined,
-	})
-	const task = state.items.find((i) => i.kind === "task")
-	const resource = state.items.find((i) => i.kind === "resource")
-	if (!task || !resource) throw Error("Sample did not produce a task and resource")
-	return { state, task, resource }
+	const { job } = owner(state, { op: "run", request, prompt: "Test request", attachments, revision })
+	const task = state.items.find(i => i.kind === "task")
+	const resource = state.items.find(i => i.kind === "application")
+	if (!task || !resource || !job || !("requestIndex" in job)) throw Error("Missing request")
+	finish(state, task, { answer: true, title: "Result", reply: "Reply" }, now)
+	maintain(state, now)
+	return { state, task, resource, job }
 }
 
-const invite = function (state: State, item: Task | Resource, mode: ShareKind) {
-	const version = item.kind === "task" ? item.messages.length : item.history.length
-	owner(state, { op: "share", id: item.id, version, mode, hours: 1, selected: [0], revision })
+const invite = function (state: State, task: Task) {
+	owner(state, { op: "share", id: task.id, version: task.messages.length, mode: "conversation",
+		hours: 1, selected: [0], revision })
 	const link = state.shares.at(-1)
 	if (!link) throw Error("Missing invitation")
 	return link
 }
 
-test("only the responding invitation sees its decision note and the task receives it once", () => {
-	const { state, task, resource } = sample("compare")
-	const first = invite(state, resource, "decision")
-	const second = invite(state, resource, "decision")
-	respond(state, first, decision, now)
-	expect(() => respond(state, first, decision, now)).toThrow(Denied)
-	expect(() => respond(state, second, decision, now)).toThrow(Denied)
-	expect(task.messages.filter((m) => m.role === "guest")).toHaveLength(1)
-	expect(task.messages.at(-1)?.text).toContain(decision.choice.note)
-	expect(sharedView(state, first).choice).toEqual(decision.choice)
-	expect(sharedView(state, second).choice).toBeUndefined()
-	expect(sharedView(state, second).stale).toBe(true)
-})
-
-test("a private owner decision never publishes a note to a guest", () => {
-	const { state, resource } = sample("compare")
-	const link = invite(state, resource, "decision")
-	owner(state, { ...decision, id: resource.id })
-	expect(sharedView(state, link).choice).toBeUndefined()
-	expect(() => respond(state, link, decision, now)).toThrow(Denied)
-})
-
-test("a decision invitation cannot vote for a changed pair or retrieve its replacement", () => {
-	const { state, resource } = sample("compare")
-	const link = invite(state, resource, "decision")
-	owner(state, {
-		op: "edit",
-		id: resource.id,
-		version: 1,
-		view: { kind: "compare", images: [images[1], images[0]] },
-	})
-	const guest = sharedView(state, link)
-	expect(guest.stale).toBe(true)
-	expect(guest.view).toEqual({ kind: "compare", images })
-	for (const version of [1, 2])
-		expect(() => respond(state, link, { ...decision, version }, now)).toThrow(Denied)
-	expect(resource.choice).toBeUndefined()
-})
-
-test("deleting the origin closes decision links while retaining the independent resource", () => {
-	const { state, task, resource } = sample("compare")
-	const link = invite(state, resource, "decision")
-	owner(state, { op: "life", action: "delete", id: task.id, revision })
-	expect(() => respond(state, link, decision, now)).toThrow(Denied)
-	expect(state.shares.some((s) => s.id === link.id)).toBe(false)
-	expect(requireItem(state, resource.id)).toEqual(resource)
-})
-
-test("guest edits enforce scope, expiry, revocation and optimistic concurrency", () => {
-	const { state, resource } = sample("list")
-	const before = latest(resource)
-	if (before.kind !== "list") throw Error("Expected a checklist")
-	const read = invite(state, resource, "read")
-	const edit = invite(state, resource, "edit")
-	const row = { label: "Rice", group: "Pantry", done: false }
-	const add: GuestAction = { op: "edit", version: 1, view: { kind: "list", rows: [...before.rows, row] } }
-	expect(() => respond(state, read, add, now)).toThrow(Denied)
-	expect(() => respond(state, edit, add, edit.expires)).toThrow(Denied)
-	expect(() => respond(state, edit, { ...add, view: { kind: "list", rows: [] } }, now)).toThrow(Denied)
-	respond(state, edit, add, now)
-	expect(() => respond(state, edit, add, now)).toThrow(Denied)
-	expect(sharedView(state, read).view).toEqual(add.view)
-	owner(state, { op: "revoke", id: edit.id })
-	expect(() =>
-		respond(
-			state,
-			edit,
-			{
-				...add,
-				version: 2,
-				view: {
-					kind: "list",
-					rows: [...before.rows, { ...row, done: true }],
-				},
-			},
-			now,
-		),
-	).toThrow(Denied)
-	expect(latest(resource)).toEqual(add.view)
-	owner(state, { op: "undo", id: resource.id, version: 2 })
-	expect(sharedView(state, read).view).toEqual(before)
-	expect(sharedView(state, read).version).toBe(3)
-})
-
-test("reviewed messages and reusable views exclude attachments, later choices and private identifiers", () => {
-	const { state, task, resource } = sample("compare")
-	const messages = invite(state, task, "conversation")
-	const copy = invite(state, resource, "template")
-	owner(state, { ...decision, id: resource.id })
-	const snapshot = sharedView(state, messages)
+test("conversation links omit attachment contents, IDs and later answers", () => {
+	const { state, task, resource } = conversation()
+	const snapshot = sharedView(state, invite(state, task))
 	expect(snapshot.snapshot).toEqual([{ role: "you", text: "Test request" }])
-	for (const guest of [snapshot, sharedView(state, copy)]) {
-		const serialized = JSON.stringify(guest)
-		for (const privateData of [task.id, resource.id, ...images, decision.choice.note]) {
-			expect(serialized).not.toContain(privateData)
-		}
-	}
+	for (const secret of [task.id, resource.id, ...images, ...task.messages[0]?.attachments ?? []])
+		expect(JSON.stringify(snapshot)).not.toContain(secret)
+})
+
+test("sending a saved attachment requires fresh approval and forwards only that file", () => {
+	const { state, task, job } = conversation()
+	expect(modelFiles(job.attachments ?? []).images).toEqual(images)
+	const data = state.items.find(i => i.id === task.messages[0]?.attachments?.[1])
+	if (data?.kind !== "data") throw Error("Missing saved file")
+	const row = records(data)[0]
+	if (!row) throw Error("Missing file row")
+	const selected = { data: data.id, row: row.id, version: row.version }
+	const action = {
+		op: "run", prompt: "Read only this file", task: task.id, revision, attachments: [selected],
+		request: { ...request, historyThrough: task.messages.length },
+	} as const
+	const retry = { ...action, attachments: [selected] }
+	expect(() => owner(state, { ...retry, request: { ...request, permission: "remember" } })).toThrow(Denied)
+	expect(() => owner(state, { ...retry, attachments: [{ ...selected, version: 2 }] })).toThrow(Denied)
+	const next = owner(state, retry).job
+	if (!next || !("requestIndex" in next)) throw Error("Missing request")
+	expect(modelFiles(next.attachments ?? []).images).toEqual(images.slice(1))
+	expect(JSON.stringify(next)).not.toContain(icon(192))
+	expect(state.items.filter(i => i.kind === "data")).toHaveLength(2)
+})
+
+test("oversize escaped text is rejected before creating a conversation or saving files", () => {
+	const state = workspace()
+	const file = { name: "indent.txt", url: "data:text/plain;base64," + btoa("\t".repeat(16_000)) }
+	expect(() => owner(state, { op: "run", prompt: "Review", request, attachments: [file], revision }))
+		.toThrow("exceed 32 KB")
+	expect(state.items).toEqual([])
+})
+
+test("a large immutable attachment remains editable and recoverable across metadata changes", () => {
+	const state = workspace()
+	const file = { name: "archive.bin", url: "data:application/octet-stream;base64," + "AAAA".repeat(2_100_000) }
+	owner(state, { op: "saveFiles", files: [file], revision })
+	const source = state.items.find(item => item.kind === "data")
+	const row = source && records(source)[0]
+	if (!row || !source) throw Error("Missing saved file")
+	// Sixteen inline copies would exceed the desktop's entire recovery request limit.
+	for (let version = 1; version <= 15; version++) writeSource(source, crypto.randomUUID(), {
+		op: "update", name: "self", id: row.id, version, values: { filename: "Catalogue " + version },
+	}, now, "owner")
+	const payload = stringifyRecovery(source)
+	expect(payload.length).toBeLessThan(10_000_000)
+	const copy = dataSchema.parse(parseRecovery(payload))
+	expect(records(copy)[0]?.values.filename).toBe("Catalogue 15")
+	expect(copy.history.every(change => change.rows[0]?.file?.url === file.url)).toBeTrue()
 })
 
 const askSide = function (
 	state: State,
 	task: Task,
 	prompt: string,
-	target: Extract<Action, { op: "askSide" }>["target"] = { context: sideContext(state.items, task) },
+	target: Extract<Action, { op: "askSide" }>["target"] = { context: sideContext(task) },
 ) {
 	const { job } = owner(state, { op: "askSide", task: task.id, model: "local", prompt, target })
 	if (!job || !("parent" in job)) throw Error("Expected a side chat")
 	return job
 }
 
-test("an app suggestion keeps the approved prompt across guest replies without creating a resource", () => {
-	const { state, task, resource } = sample("compare")
-	const link = invite(state, resource, "decision")
-	const prompt = "Build a voting dashboard"
-	const { job } = owner(state, {
-		op: "run",
-		task: task.id,
-		prompt,
-		request: { via: "ollama", model: "local", permission: "remember", historyThrough: task.messages.length },
-	})
-	if (!job || "parent" in job || "references" in job) throw Error("Missing conversation request")
-	respond(state, link, decision, now)
-	finish(state, task, {
-		title: "Dashboard",
-		reply: "I can build a dashboard.",
-		appSuggestion: { requestIndex: job.requestIndex },
-	}, now)
-	const suggestion = task.messages.at(-1)?.appSuggestion
-	if (!suggestion) throw Error("Missing app suggestion")
-	expect(task.messages[suggestion.requestIndex]?.text).toBe(prompt)
-	expect(task.status).toBe("finished")
-	expect(state.items).toHaveLength(2)
-	expect(task.buildingWith).toBeUndefined()
-})
-
-test("follow-ups use only the reviewed conversation text and reject a guest reply added during review", () => {
-	const { state, task, resource } = sample("compare")
+test("follow-ups send only reviewed text and reject changes during review", () => {
+	const { state, task } = conversation()
 	finishSide(state, askSide(state, task, "Private question"), { reply: "Private answer" })
-	owner(state, { op: "run", prompt: "Unrelated task", request: { via: "sample", example: "list" } })
 	const followUp = function (historyThrough: number) {
 		return owner(state, {
-			op: "run",
-			task: task.id,
-			prompt: "Which one did they pick?",
-			request: { via: "ollama", model: "local", permission: "once", historyThrough },
+			op: "run", task: task.id, prompt: "Continue",
+			request: { ...request, historyThrough },
 		})
 	}
 	const reviewed = task.messages.length
-	respond(state, invite(state, resource, "decision"), decision, now)
+	task.messages.push({ role: "assistant", text: "A later message" })
 	expect(() => followUp(reviewed)).toThrow(Denied)
-	expect(task.messages).toHaveLength(reviewed + 1)
-	const [, reply, guest] = task.messages
-	if (!reply || !guest) throw Error("Missing comparison or guest response")
 	const { job } = followUp(task.messages.length)
-	if (!job || "parent" in job || "references" in job) throw Error("Missing main request")
+	if (!job || !("requestIndex" in job)) throw Error("Missing main request")
+	expect(job.attachments).toBeUndefined()
 	expect(job.history?.messages).toEqual([
 		{ role: "you", text: "Test request" },
-		{ role: "assistant", text: reply.text },
-		{ role: "guest", text: guest.text },
+		{ role: "assistant", text: "Reply" },
+		{ role: "assistant", text: "A later message" },
 	])
-	expect(job.prompt).toBe("Which one did they pick?")
 })
 
 test("online requests cannot reuse remembered local approval or masquerade as Ollama", () => {
@@ -239,7 +163,7 @@ test("online requests cannot reuse remembered local approval or masquerade as Ol
 })
 
 test("an old model approval cannot send history until the owner explicitly remembers the new scope", () => {
-	const { state, task } = sample("list")
+	const { state, task } = conversation()
 	const ask = function (
 		permission: "once" | "remember" | "granted",
 		historyThrough?: number,
@@ -275,40 +199,29 @@ test("an old model approval cannot send history until the owner explicitly remem
 })
 
 test("side chats keep the reviewed parent version and private history separate across changes", () => {
-	const { state, task, resource } = sample("list")
+	const { state, task, resource } = conversation()
 	const original = structuredClone(task.messages)
 	const first = askSide(state, task, "A private question")
 	finishSide(state, first, { reply: "A private answer" })
 	expect(task.messages).toEqual(original)
-	expect(state.items).toHaveLength(2)
-	expect(first.input.resource?.text).toContain("Coffee")
-	owner(state, { op: "edit", id: resource.id, version: 1, view: { kind: "list", rows: [] } })
-	owner(state, {
-		op: "run",
-		task: task.id,
-		prompt: "A later request",
-		source: resource.id,
-		version: 2,
-		request: { via: "reuse" },
-	})
+	for (const id of [resource.id, ...images]) expect(JSON.stringify(first.input)).not.toContain(id)
+	owner(state, { op: "run", task: task.id, prompt: "A later request", request })
 	const second = askSide(state, task, "Different question")
-	expect(second.input.resource?.text).toBe("")
 	expect(second.input.parent.messages.some((m) => m.text === "A later request")).toBe(true)
 	expect(second.input.history.messages).toEqual([])
 	const followUp = askSide(state, task, "Explain", { chat: first.id, version: 1 })
-	expect(followUp.input.resource).toEqual(first.input.resource)
 	expect(followUp.input.parent).toEqual(first.input.parent)
 	expect(followUp.input.history.messages.map((m) => m.text)).toEqual([
 		"A private question",
 		"A private answer",
 	])
-	const link = invite(state, task, "conversation")
+	const link = invite(state, task)
 	expect(JSON.stringify(sharedView(state, link))).not.toContain("private")
 	expect(JSON.stringify(second.input)).not.toContain("private")
 })
 
 test("stopping a side chat cannot stop its parent or let a late reply overwrite a new turn", () => {
-	const { state, task } = sample("compare")
+	const { state, task } = conversation()
 	owner(state, {
 		op: "run",
 		task: task.id,
@@ -338,7 +251,7 @@ test("stopping a side chat cannot stop its parent or let a late reply overwrite 
 })
 
 test("a fulfilled answer stays readable until a reply reopens it, with no timer until explicit archive", () => {
-	const { state, task, resource } = sample("list")
+	const { state, task, resource } = conversation()
 	state.policy = { deleteDays: 7 }
 	const reply = function () {
 		owner(state, {
@@ -365,11 +278,12 @@ test("a fulfilled answer stays readable until a reply reopens it, with no timer 
 	owner(state, { op: "life", action: "archive", id: task.id })
 	expect(section(task.life, now)).toBe("archive")
 	maintain(state, now + 7 * day)
-	expect(state.items.map(item => item.id)).toEqual([resource.id])
+	expect(state.items).not.toContain(task)
+	expect(state.items).toContain(resource)
 })
 
 test("an older completion waiting on a side chat cannot settle a later request", () => {
-	const { state, task } = sample("list")
+	const { state, task } = conversation()
 	state.policy = {}
 	const ask = function () {
 		owner(state, {
@@ -389,35 +303,16 @@ test("an older completion waiting on a side chat cannot settle a later request",
 	expect(section(task.life, now)).toBe("active")
 })
 
-test("a decision can finish a pending answer but a reply based on the earlier conversation cannot settle it", () => {
-	for (const beforeReply of [true, false]) {
-		const { state, task, resource } = sample("compare")
-		state.policy = {}
-		owner(state, {
-			op: "run", task: task.id, prompt: "Describe these choices.",
-			request: { via: "ollama", model: "local", permission: "once", historyThrough: task.messages.length },
-		})
-		const choose = function () { owner(state, { ...decision, id: resource.id }) }
-		if (beforeReply) choose()
-		finish(state, task, { title: "Colors", reply: "Green and orange.", answer: true, fulfilled: true }, now)
-		maintain(state, now)
-		expect(section(task.life, now)).toBe("active")
-		if (!beforeReply) {
-			choose()
-			expect(section(task.life, now)).toBe("settled")
-		}
-	}
-})
-
 test("an app survives automatic deletion of its conversation and old retention deadlines", () => {
-	const { state, task, resource } = sample("list")
+	const { state, task, resource } = conversation()
 	owner(state, { op: "policy", policy: { archiveDays: 0, deleteDays: 1 }, existing: false, revision })
 	resource.life = { pinned: false, settledAt: now, archiveAt: now, deleteAt: now + day, deleteDays: 1 }
 	owner(state, { op: "life", action: "settle", id: task.id })
 	expect(resource.life.settledAt).toBeUndefined()
 	expect(resource.life.deleteAt).toBeUndefined()
 	maintain(state, now + day)
-	expect(state.items.map((i) => i.id)).toEqual([resource.id])
+	expect(state.items).not.toContain(task)
+	expect(state.items).toContain(resource)
 	maintain(state, now + 10 * day, state.policy)
 	expect(requireItem(state, resource.id).life.deleteAt).toBeUndefined()
 })
@@ -431,6 +326,28 @@ const onDisk = function (run: (dir: string) => void) {
 	}
 }
 
+test("opening an unsupported workspace fails without overwriting its snapshot or retaining the database lock", () => {
+	onDisk(dir => {
+		storage(dir).close()
+		const path = join(dir, "workspace.sqlite")
+		for (const content of [
+			JSON.stringify({ ...workspace(), dataVersion: 999 }),
+			JSON.stringify({ ...workspace(), items: [{ kind: "resource", history: [{ kind: "document", text: "Private" }] }] }),
+		]) {
+			const db = new Database(path)
+			db.run("INSERT OR REPLACE INTO workspace VALUES(1, ?)", [content])
+			db.close()
+			expect(() => storage(dir)).toThrow("Incompatible")
+			const check = new Database(path)
+			try {
+				expect(check.query("SELECT content FROM workspace WHERE id=1").get()).toEqual({ content })
+			} finally {
+				check.close()
+			}
+		}
+	})
+})
+
 test("saving never sweeps unrelated files or directories with workspace-shaped names", () => {
 	onDisk((dir) => {
 		const other = join(dir, "workspaces", crypto.randomUUID())
@@ -440,7 +357,7 @@ test("saving never sweeps unrelated files or directories with workspace-shaped n
 		for (const file of files) writeFileSync(file, "unrelated")
 		const store = storage(dir)
 		try {
-			store.save(sample("compare").state)
+			store.save(conversation().state)
 			store.save(workspace())
 			for (const file of files) expect(readFileSync(file, "utf8")).toBe("unrelated")
 		} finally {
@@ -457,8 +374,8 @@ test("an interrupted save preserves the last committed task and its private pend
 			owner(state, {
 				op: "run",
 				request: { via: "ollama", model: "local", permission: "once" },
-				prompt: "Compare",
-				images,
+				prompt: "Describe",
+				attachments, revision,
 			})
 			store.save(state)
 		} finally {
@@ -484,7 +401,12 @@ test("an interrupted save preserves the last committed task and its private pend
 		const reopened = storage(dir)
 		try {
 			const task = reopened.state.items.find((i) => i.kind === "task")
-			expect(task?.messages[0]).toMatchObject({ text: "Compare", images })
+			expect(task?.messages[0]?.text).toBe("Describe")
+			const files = task?.messages[0]?.attachments?.map(id => {
+				const data = reopened.state.items.find(item => item.id === id)
+				return data?.kind === "data" && records(data)[0]?.file
+			})
+			expect(files).toEqual(attachments)
 		} finally {
 			reopened.close()
 		}
@@ -494,7 +416,7 @@ test("an interrupted save preserves the last committed task and its private pend
 test("a failed receipt write rolls back the workspace and leaves the last sync checkpoint usable", () => {
 	onDisk((dir) => {
 		const store = storage(dir)
-		const first = sample("list")
+		const first = conversation()
 		const receipt = { operation: crypto.randomUUID(), digest: "original", result: "{}" }
 		const identity = store.workspaceId
 		try {

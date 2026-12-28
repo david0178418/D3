@@ -4,9 +4,11 @@ import { readFileSync } from "node:fs"
 import { z } from "zod"
 import { type Page } from "playwright-core"
 import { browserHost, launchChromium, phoneDestination } from "./browser-host"
-import { latest } from "../src/shared"
+import { saveFiles } from "../src/attachments"
+import { records, resourceSource } from "../src/bindings"
+import { starterTemplates } from "../src/template-starters"
+import { adoptDesign } from "../src/template-domain"
 
-const host = browserHost(Number(process.env.D3_RECOVERY_PORT ?? 52063))
 const browser = await launchChromium()
 const settings = async function (page: Page) {
 	await phoneDestination(page, "Settings")
@@ -15,18 +17,28 @@ const settings = async function (page: Page) {
 const image =
 	"data:image/png;base64," +
 	readFileSync(new URL("../public/icon-192.png", import.meta.url)).toString("base64")
+const host = browserHost(Number(process.env.D3_RECOVERY_PORT ?? 52063), (state) => {
+	const now = Date.now()
+	const starter = starterTemplates.find((t) => t.design.title === "To-do List")
+	assert(starter)
+	const list = adoptDesign(state, starter.design, [
+		{ id: crypto.randomUUID(), version: 1, values: { task: "Milk", done: false } },
+	], now, crypto.randomUUID())
+	const [saved] = saveFiles(state, [{ name: "Photo.png", url: image }], now)
+	assert(saved)
+	const id = crypto.randomUUID()
+	state.items.push({
+		id, kind: "task", title: "Groceries", life: { pinned: false }, updated: now, status: "finished",
+		messages: [{ role: "you", text: "Groceries", attachments: [saved.data] },
+			{ role: "assistant", text: "Created", resource: list }],
+		apps: [list, saved.app], activity: [],
+	})
+})
 try {
 	await host.start()
-	await host.action({ op: "run", prompt: "Groceries", request: { via: "sample", example: "list" } })
-	await host.action({
-		op: "run",
-		prompt: "Compare",
-		images: [image, image],
-		request: { via: "sample", example: "compare" },
-	})
 	const w = await host.workspace()
-	const list = w.items.find((i) => i.kind === "resource" && latest(i).kind === "list")
-	assert(list?.kind === "resource" && w.deviceId && w.workspaceId && w.checkpoint)
+	const list = w.items.find((i) => i.kind === "application" && i.title === "To-do List")
+	assert(list?.kind === "application" && w.deviceId && w.workspaceId && w.checkpoint)
 	const { workspaceId, checkpoint, revision, items, detailed, presets, policy } = w
 	const restore = { workspaceId, checkpoint, revision, items, detailed, presets, policy, settings: false }
 	await assert.rejects(
@@ -47,8 +59,8 @@ try {
 		},
 		{ id: list.id, token: host.token },
 	)
-	// Recovery covers only the downloaded graph. Open and pin the two
-	// conversations with their resources, including the original attachment.
+	// Recovery covers only the downloaded graph. Open and pin the
+	// conversation and its resources, including the original attachment.
 	for (const item of items.filter((item) => item.kind === "task")) {
 		await page.evaluate((id) => sessionStorage.setItem("item", id), item.id)
 		await page.reload()
@@ -86,13 +98,14 @@ try {
 		}
 	})
 	await page.locator("iframe").first().scrollIntoViewIfNeeded()
-	await frame.getByPlaceholder("New item").fill("Jam")
-	await frame.getByText("Add", { exact: true }).click()
+	const draft = frame.getByPlaceholder("New task")
+	await draft.fill("Jam")
 	for (let attempt = 0; attempt < 2; attempt++) {
-		await page.getByText(/Not saved.*QuotaExceededError/).click()
-		await page.getByText("Try saving again").scrollIntoViewIfNeeded()
-		await page.getByText("Try saving again").click()
+		await frame.getByText("Add", { exact: true }).click()
+		await frame.getByText("Storage full", { exact: true }).waitFor()
+		assert.equal(await draft.inputValue(), "Jam")
 	}
+	await frame.getByText("Add", { exact: true }).click()
 	await page.getByText(/1 pending on this device/).waitFor()
 	await settings(page)
 	const download = page.waitForEvent("download")
@@ -190,11 +203,8 @@ try {
 	await desktop.getByText("Restore 1 pending edits").waitFor({ state: "hidden" })
 	await desktop.getByText(/pending on this device/).waitFor({ state: "hidden" })
 	await desktop.getByText("Synced with desktop").waitFor({ state: "attached" })
-	const current = (await host.workspace()).items.find((i) => i.id === list.id)
-	assert(current?.kind === "resource")
-	const v = latest(current)
-	assert(v.kind === "list")
-	assert.equal(v.rows.filter((r) => r.label === "Jam").length, 1)
+	const current = resourceSource((await host.workspace()).items, list.id)
+	assert.equal(records(current).filter((r) => r.values.task === "Jam").length, 1)
 	await desktop.locator('input[accept=".json"]:enabled').waitFor()
 	await input.setInputFiles({ name: "D3.json", mimeType: "application/json", buffer: Buffer.from(raw) })
 
@@ -203,14 +213,13 @@ try {
 	const after = await host.workspace()
 	assert.equal(after.items.length, items.length * 2)
 	const restored = after.items.filter((i) => !w.items.some((original) => original.id === i.id))
-	const task = restored.find((i) => i.kind === "task" && i.messages.some((m) => m.images))
+	const task = restored.find((i) => i.kind === "task")
 	assert(task?.kind === "task")
-	assert.equal(task.messages[0]?.images?.[0], image)
-	assert(
-		restored.some(
-			(i) => i.kind === "resource" && i.task === task.id && task.messages.some((m) => m.resource === i.id),
-		),
-	)
+	const attachment = restored.find((i) => i.id === task.messages[0]?.attachments?.[0])
+	assert(attachment?.kind === "data")
+	assert.equal(records(attachment)[0]?.file?.url, image)
+	assert(restored.some((i) => i.kind === "application" && i.data === attachment.id && task.apps?.includes(i.id)))
+	assert(restored.some((i) => i.kind === "application" && task.messages.some((m) => m.resource === i.id)))
 	await desktop.locator('input[accept=".json"]:enabled').waitFor()
 	await input.setInputFiles({ name: "D3.json", mimeType: "application/json", buffer: Buffer.from(raw) })
 

@@ -279,10 +279,6 @@ main,
 .guest {
 	max-width: 690px;
 }
-.welcome {
-	color: var(--muted);
-	max-width: 650px;
-}
 .rows {
 	padding: 0;
 	overflow: hidden;
@@ -804,13 +800,6 @@ main:has(.with-side) {
 .view-choices {
 	max-height: 54dvh;
 	overflow: auto;
-}
-.add-label {
-	display: inline-flex;
-	align-items: center;
-	white-space: nowrap;
-	gap: 5px;
-	color: var(--teal);
 }
 .picker-note {
 	padding-top: 12px;

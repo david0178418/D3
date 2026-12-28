@@ -1,183 +1,53 @@
-import { useState, type ReactNode } from "react"
-import { AppWindow, ArrowUpRight, CheckSquare, ChevronRight, Ellipsis, Home, Plus, Square } from "lucide-react"
-import type { Mutation } from "../applications"
-import { dashboardCard, dashboardFields, isDashboardProgram } from "../dashboard/program"
+import { ArrowUpRight, ChevronRight, Home } from "lucide-react"
 import { section } from "../lifecycle"
-import { isRoot, resolveView, viewRevision, type ViewRef } from "../resource-views"
-import { latest, type Application, type Item, type Resource, type Workspace } from "../shared"
+import { starterCatalog } from "../template-starters"
+import type { SavedTemplate } from "../templates"
 import type { Panel } from "./api"
-import { ResourcePicker } from "./Composition"
-import { itemNoun } from "./item-labels"
-import { Runtime } from "./Runtime"
+import { AppIcon, iconName } from "./AppIcons"
+import type { Open } from "./Apps"
+import { catalog } from "./item-labels"
 
-export const isDashboard = function (app: Application) {
-	return isDashboardProgram(app.history.at(-1))
+export const Starters = function ({ choose }: { choose: (template: SavedTemplate) => void }) {
+	return <div className="starter-gallery">
+		{starterCatalog.map(({ template, art }) => (
+			<button className="starter-tile" key={template.id} onClick={() => choose(template)}>
+				<img src={art} />
+				<span>
+					<b>{template.design.title} <ArrowUpRight /></b>
+					<small>{template.design.description}</small>
+				</span>
+			</button>
+		))}
+	</div>
 }
 
-export const isEmptyDashboard = function (items: Item[], app: Application) {
-	if (app.personalFor || app.received || app.bindings.length || app.history.length !== 1 ||
-		app.title !== "Dashboard" || !isDashboard(app)) return false
-	const data = items.find((item) => item.id === app.data)
-	return data?.kind === "data" && !data.replica && data.history.length === 1 &&
-		data.history[0]?.rows.length === 0 && JSON.stringify(data.fields) === JSON.stringify(dashboardFields)
-}
-
-type Props = Panel & {
-	dashboard: Application
-	openHome: () => void
-	open: (id: string, page?: string) => void
-	reload: () => Promise<void>
-	busy: boolean
-	children: ReactNode
-}
-
-// A suggestion never executes an app or exposes the catalog to its code.
-// Only the selected pair of IDs is written, through the normal frame path.
-const recentItems = function (w: Workspace, dashboard: Application) {
-	const catalog = w.index ?? w.items
-	const now = Date.now()
-	const active = new Set(catalog.filter(i => section(i.life, now) === "active" &&
-		!("expires" in i && i.expires && i.expires <= now)).map(i => i.id))
-	return w.items.filter(isRoot).sort((a, b) => (w.appPreferences?.[b.id]?.recent ?? 0) - (w.appPreferences?.[a.id]?.recent ?? 0)).flatMap(item => {
-		if (item.id === dashboard.id || !active.has(item.id)) return []
-		const ref = { resourceId: item.id, viewId: item.preferredView ?? item.defaultView ?? item.id }
-		const view = resolveView(w.items, ref)
-		if (!view || view.id === dashboard.id) return []
-		return [{ item, ref }]
-	})
-}
-
-const Preview = function ({ item }: { item: Resource | Application }) {
-	if (item.kind === "application") return <div className="recent-preview app-preview"><AppWindow /></div>
-	const view = latest(item)
-	if (view.kind === "compare") return (
-		<div className="recent-preview compare-preview">
-			{view.images.map((src, n) => <img key={n} src={src} />)}
-		</div>
-	)
-	if (view.kind === "chart") {
-		const bars = view.bars.slice(0, 6)
-		const max = Math.max(...bars.map(bar => Math.abs(bar.value))) || 1
-		return <div className="recent-preview chart-preview">
-			{bars.map(({ value }, i) => <span key={i} style={{ height: Math.abs(value) / max * 100 + "%" }} />)}
-		</div>
-	}
-	return (
-		<div className="recent-preview">
-			<div className="sample-sheet">
-				<b>{item.title}</b>
-				{view.kind === "document" ? <p>{view.text.slice(0, 280)}</p> :
-					view.rows.slice(0, 4).map(({ done, label }, i) =>
-						<div key={i}>{done ? <CheckSquare /> : <Square />}<span>{label}</span></div>)}
+export const StarterHome = function ({ w, send, busy, now, open }: Panel & { busy: boolean; now: number; open: Open }) {
+	const recent = catalog(w, now)
+		.filter(item => item.kind === "application" && !item.personalFor && section(item.life, now) === "active")
+		.sort((a, b) => (w.appPreferences?.[b.id]?.recent ?? b.updated) - (w.appPreferences?.[a.id]?.recent ?? a.updated))
+		.slice(0, 3)
+	return <section className="stack intro">
+		<small className="eyebrow">Home</small>
+		{recent.length ? <>
+			<h1>Pick up where you left off</h1>
+			<p>Choose any app or view as Home to open it first on this device.</p>
+			<div className="rows">
+				{recent.map(entry => {
+					const app = w.items.find(item => item.id === entry.id)
+					return <div className="library-entry" key={entry.id}>
+						<button className="grow" onClick={() => open(entry.id)}>
+							<AppIcon icon={iconName(entry)} />
+							<span className="grow">{entry.title}</span><ChevronRight />
+						</button>
+						{app?.kind === "application" && <button disabled={busy} onClick={() => send({
+							op: "setHome", id: app.id, view: app.preferredView ?? app.defaultView ?? app.id,
+						})}><Home /> Set as Home</button>}
+					</div>
+				})}
 			</div>
-		</div>
-	)
-}
-
-const Empty = function ({
-	w, send, busy, dashboard, reload, open, openHome, children, mutate,
-}: Props & { mutate: (mutation: Mutation) => Promise<void> }) {
-	const [picking, setPicking] = useState(false)
-	const [adding, setAdding] = useState(false)
-	const [trying, setTrying] = useState(false)
-	const recent = recentItems(w, dashboard)
-	const suggestion = trying ? undefined : recent[0]
-	const views = suggestion && (w.index ?? w.items).some(i =>
-		i.kind === "application" && i.personalFor === suggestion.item.id && i.id !== suggestion.item.defaultView)
-	const more = views || recent.length > (suggestion ? 1 : 0) || w.index?.some(i =>
-		(i.kind === "application" || i.kind === "resource") && i.id !== dashboard.id && i.id !== suggestion?.item.id)
-	const add = async function (ref: ViewRef | null) {
-		setPicking(false)
-		if (!ref || adding || busy) return
-		setAdding(true)
-		try {
-			await mutate({ op: "insert", name: "self", values: dashboardCard(ref, 0) })
-		} catch {
-			// Runtime owns the error, conflict review and retry state.
-		} finally {
-			setAdding(false)
-		}
-	}
-	const noun = itemNoun(suggestion?.item)
-	return (
-		<>
-			<div className="intro">
-				<div className="row between">
-					<small className="eyebrow">Home{!suggestion && <><span> / </span>Dashboard</>}</small>
-					<button className="plain" onClick={openHome}><Ellipsis /> Dashboard options</button>
-				</div>
-				<h1>{suggestion ? "Dashboard" : "What would you like to make?"}</h1>
-				<p>{suggestion ? "Keep the tools you use together in one place." :
-					"Try an example. You’ll find it in Apps when you come back."}</p>
-			</div>
-			{suggestion ? (
-				<>
-					<section className="recent-card">
-						<Preview item={suggestion.item} />
-						<div className="stack">
-							<div>
-								<small className="eyebrow">In Apps</small>
-								<h2>{suggestion.item.title}</h2>
-							</div>
-							<p>Show this {noun} on your dashboard. Changes will appear in both places.</p>
-							<div className="row">
-								<button className="primary" disabled={busy || adding} onClick={() => add(suggestion.ref)}>
-									<Plus />Add to dashboard
-								</button>
-								<button className="plain" onClick={() => open(suggestion.item.id)}>
-									Open {suggestion.item.title}<ArrowUpRight />
-								</button>
-							</div>
-						</div>
-					</section>
-					<section className="stack">
-						<h2>More options</h2>
-						<div className="rows home-actions">
-							<button disabled={busy || adding} onClick={() => send({ op: "setHome", id: suggestion.ref.resourceId, view: suggestion.ref.viewId })}>
-								<span className="tile task"><Home /></span>
-								<span className="grow"><b>Use this {noun} as Home</b>
-									<small>Open it first on this device. Your dashboard stays in Apps.</small>
-								</span>
-								<ChevronRight />
-							</button>
-							{more && <button onClick={() => setPicking(true)}>
-								<span className="tile task"><Plus /></span><span className="grow">Choose another app{views && " or view"}</span><ChevronRight />
-							</button>}
-							<button onClick={() => setTrying(true)}>
-								<span className="tile"><Plus /></span>
-								<span className="grow"><b>Start another example</b><small>Make a list, chart or comparison without connecting AI.</small></span>
-								<ChevronRight />
-							</button>
-						</div>
-					</section>
-				</>
-			) : (
-				<>
-					{more && <div className="row">
-						{trying && <button onClick={() => setTrying(false)}>Back to dashboard</button>}
-						<button onClick={() => setPicking(true)}><Plus /> Add to dashboard</button>
-					</div>}
-					{children}
-				</>
-			)}
-			{picking && <ResourcePicker parent={dashboard} ancestors={[dashboard.id]} items={w.items} index={w.index} choose={add} reload={reload} />}
-		</>
-	)
-}
-
-export const StarterHome = function (props: Props) {
-	return (
-		<Runtime
-			key={props.dashboard.id}
-			workspace={props.w}
-			path={[viewRevision(props.dashboard)]}
-			reload={props.reload}
-			render={(inputs, mutate) => {
-				const self = inputs.find(i => i.name === "self")
-				if (!self?.writable) return <button onClick={props.openHome}>Open dashboard</button>
-				if (self.rows.length) return <small>Opening dashboard…</small>
-				return <Empty {...props} mutate={mutate} />
-			}}
-		/>
-	)
+		</> : <>
+			<h1>What would you like to make?</h1>
+			<p>Try an example privately or describe your idea. You’ll find saved apps in Apps.</p>
+		</>}
+	</section>
 }

@@ -1,12 +1,14 @@
-import { canBind, canEdit, Denied, legacyValues, records, sourceFields, viewSource } from "./bindings"
+import { canBind, canEdit, Denied, records, viewSource } from "./bindings"
 import { referenceTo, resolveView } from "./resource-views"
-import { latest, type Item, type Task } from "./shared"
+import type { Item, Task } from "./shared"
 import type { RequestContext } from "./request-schema"
 import type { Field, Values } from "./applications"
+import type { History } from "./conversation"
+import { modelFiles, type Attachment } from "./files"
 
 export const requestView = function (items: Item[], id?: string) {
 	const item = items.find((i) => i.id === id)
-	if (item?.kind !== "resource" && item?.kind !== "application") return
+	if (item?.kind !== "application") return
 	return resolveView(items, referenceTo(item))
 }
 
@@ -33,17 +35,15 @@ export const contextData = function (items: Item[], ref: RequestContext) {
 	const source = viewSource(items, id)
 	if (source && !canBind(source)) throw new Denied("Access to this app ended.")
 	const title = root?.title
-	const kind = view.kind === "resource" ? latest(view).kind : undefined
 	const base = {
-		title, view: view.id !== id ? view.title : kind ? kind.charAt(0).toUpperCase() + kind.slice(1) : "Default view",
+		title, view: view.id !== id ? view.title : "Default view",
 		editable: !!source && canEdit(source),
-		canRevise: view.kind === "resource" ? latest(view).kind === "list" && canEdit(view) : !view.received,
+		canRevise: !view.received,
 	}
-	if (!source || !ref.records || (source.kind === "resource" && latest(source).kind === "compare")) return base
-	const groups = [{ name: "self", fields: sourceFields(source) }, ...source.kind === "data" ? source.collections ?? [] : []]
+	if (!source || !ref.records) return base
+	const groups = [{ name: "self", fields: source.fields }, ...source.collections ?? []]
 	const shape = (fields: Field[]) => fields.map(({ name, type, optional, references }) => ({ name, type, optional, references }))
-	const rows: { id?: string; collection?: string; values: Values }[] = source.kind === "data" ?
-		records(source) : legacyValues(latest(source)).map(values => ({ values }))
+	const rows = records(source)
 	const numbers = new Map(rows.map((row, i) => [row.id, i + 1]))
 	const identities = new Set(items.map(item => item.id))
 	return {
@@ -63,3 +63,26 @@ export const contextData = function (items: Item[], ref: RequestContext) {
 	}
 }
 export type AppContext = ReturnType<typeof contextData>
+export type ConversationInput = {
+	prompt: string
+	apps?: { input: AppContext }[]
+	history?: History
+	createApp?: boolean
+	revisionTarget?: string
+}
+
+// The review and the host measure the same serialized text, including JSON
+// escaping. Image bytes travel separately and have their own upload limit.
+export const conversationPayload = function (
+	{ prompt, apps = [], history, createApp, revisionTarget }: ConversationInput, attachments?: Attachment[],
+) {
+	const files = attachments && modelFiles(attachments)
+	const content = JSON.stringify({
+		history, revisionAvailable: !!revisionTarget, createApp,
+		apps: apps.map(({ input }, i) => ({ number: i + 1, ...input })),
+		attachments: files?.attachments, request: prompt,
+	})
+	if (new TextEncoder().encode(content).length > 32_000)
+		throw new Denied("The request and its context exceed 32 KB. Include fewer entries or text files, or start a new conversation.")
+	return { content, images: files?.images }
+}

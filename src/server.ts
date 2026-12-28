@@ -24,7 +24,7 @@ import { loginLink, openLogin } from "./browser-login"
 import { ChatGPTAuthError, onInvalidated } from "./chatgpt-auth"
 import { chatgptStatus, clearModels, connectChatGPT, onPlanLimit, refreshModels, selectModel } from "./chatgpt"
 import { ChatGPTError } from "./chatgpt-responses"
-import { clouds, effortSchema, isCloud, modelSlug, otherProviders, type Cloud } from "./providers"
+import { clouds, effortSchema, isCloud, modelSlug, otherProviders, selectedModel, type Cloud } from "./providers"
 import { chooseModel, menusFor } from "./provider-models"
 import { claudeStatus, refreshClaude } from "./claude"
 import { refreshGrok } from "./grok"
@@ -42,23 +42,23 @@ import { catalog } from "./bindings"
 import { discover, generateApp } from "./generation"
 import { finishBuild } from "./app-domain"
 import { answerSide, generate, localModels } from "./agent"
+import { isPicture, parseRecovery, stringifyRecovery } from "./files"
+import { selectedFile } from "./attachments"
 import { finishSide } from "./side-chat"
 import { sandboxStatus } from "./sandbox"
 import { MissingHistory, saveOwnerChange } from "./owner-host"
-import { indexMissingViews } from "./view-edits"
 import { digest, type OwnerCommit } from "./storage"
 import {
 	modelAction,
 	resultSchema,
 	submissionSchema,
 	actionSchema,
-	guestActionSchema,
 	runningTurn,
 	type State,
 	type Task,
 	type Workspace,
 } from "./shared"
-import { guestGrant, change, Denied, finish, maintain, respond, secret, sharedView, type Job } from "./domain"
+import { guestGrant, change, Denied, finish, maintain, secret, sharedView, type Job } from "./domain"
 
 if (process.platform !== "win32") process.umask(0o077)
 const env = process.env
@@ -120,7 +120,11 @@ const providerAction = z.union([
 		apiKey: z.string().trim().min(1).max(4096).regex(/^\S+$/),
 	}),
 ])
-let models = await localModels()
+let localCatalog = await localModels()
+const imageModels = function () {
+	return selectedModel(chatgptStatus(false))?.vision
+		? [...localCatalog.visionModels, "ChatGPT"] : localCatalog.visionModels
+}
 await refreshGrok()
 const updateClaude = async function () {
 	if (!connecting.has("Claude") && await refreshClaude(shutdown.signal)) providerChanged()
@@ -128,17 +132,14 @@ const updateClaude = async function () {
 const sandbox = await sandboxStatus()
 const csp =
 	"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; form-action 'none'; base-uri 'none'; "
-const headers = function (frame = false) {
+const headers = function () {
 	return {
 		"Cache-Control": "no-store",
 		"Referrer-Policy": "no-referrer",
 		"X-Content-Type-Options": "nosniff",
 		"Cross-Origin-Opener-Policy": "same-origin",
 		"Content-Security-Policy":
-			csp +
-			(frame
-				? "sandbox allow-scripts; frame-ancestors 'self'"
-				: "worker-src 'self'; manifest-src 'self'; frame-src 'self'; connect-src 'self'; frame-ancestors 'none'"),
+			csp + "worker-src 'self'; manifest-src 'self'; frame-src 'self'; connect-src 'self'; frame-ancestors 'none'",
 	}
 }
 const json = function (data: unknown, status = 200) {
@@ -148,7 +149,6 @@ const guestInput = z.object({
 	revision: z.string().max(100).optional(),
 	id: z.uuid(),
 	code: z.string().max(64),
-	action: guestActionSchema.optional(),
 })
 const pairing = z.object({ invitation: z.string().max(100), name: z.string().trim().min(1).max(60) })
 const search = z.strictObject({
@@ -184,7 +184,6 @@ const openWorkspace = function (store: Store, name: string, desktopId: string, i
 		const copy = structuredClone(state)
 		const result = fn(copy)
 		maintain(copy, Date.now())
-		indexMissingViews(copy)
 		store.save(copy, owner && { ...owner, result: JSON.stringify(result) })
 		store.committed(() => {
 			state = copy
@@ -334,17 +333,15 @@ const openWorkspace = function (store: Store, name: string, desktopId: string, i
 			return json(readInputs(state.items, request.path, grant(state)))
 		}
 		if (path === "/guest") {
-			const { id, code, action, revision: seen } = guestInput.parse(body)
+			const { id, code, revision: seen } = guestInput.strict().parse(body)
 			const find = function (s: State) {
 				const grant = s.shares.find((g) => g.id === id && g.expires > now && digest(code) === g.codeHash)
 				if (!grant) throw new Denied("Wrong code, expired link or access revoked.")
 				return grant
 			}
-			find(state)
-			if (action) commit((draft) => respond(draft, find(draft), action, now))
 			const view = sharedView(state, find(state))
-			const version = digest(JSON.stringify([id, view.version, view.stale, view.choice, view.frames]))
-			if (!action && seen === version) return new Response(null, { status: 204, headers: headers() })
+			const version = digest(JSON.stringify([id, view.version, view.frames]))
+			if (seen === version) return new Response(null, { status: 204, headers: headers() })
 			const result = json(view)
 			result.headers.set("x-d3-revision", version)
 			return result
@@ -447,7 +444,7 @@ const openWorkspace = function (store: Store, name: string, desktopId: string, i
 						initializeHome(draft, now)
 						return result
 					},
-					{ operation, digest: digest(JSON.stringify(request)) },
+					{ operation, digest: digest(stringifyRecovery(request)) },
 				),
 			)
 		}
@@ -477,7 +474,7 @@ const openWorkspace = function (store: Store, name: string, desktopId: string, i
 			return response
 		}
 		if (path === "/record-prompt") return json(await recordPrompt(body, {
-			revision, providerSession, commit, signal: AbortSignal.any([signal, shutdown.signal]),
+			revision, providerSession, signal: AbortSignal.any([signal, shutdown.signal]),
 			current: () => {
 				if (!desktop && !principal && !paired())
 					throw new Denied("Device access revoked.")
@@ -617,7 +614,7 @@ const openWorkspace = function (store: Store, name: string, desktopId: string, i
 				...(supportsClaude && claudeStatus()),
 				loginLinks: desktop ? Object.fromEntries(loginLinks) : undefined,
 				deviceCode: desktop ? deviceCode : undefined,
-				models: [...online, ...models],
+				models: [...online, ...localCatalog.models], visionModels: imageModels(),
 				providerModels: menusFor(online, desktop),
 				sandbox,
 				shares: state.shares.map(({ codeHash, ...s }) => s),
@@ -662,6 +659,9 @@ const openWorkspace = function (store: Store, name: string, desktopId: string, i
 			if (action.op === "receive" && !desktop) throw new Denied("Open the invitation on the desktop.")
 			return json(await sync(action))
 		}
+		if (action.op === "run" && action.attachments?.some(ref => isPicture(selectedFile(state.items, ref))) &&
+			!imageModels().includes(action.request.model))
+			throw new Denied("This connection does not report image input support. Choose a vision model.")
 		const approval = action.op === "run" && action.request.via === "cloud" ? action.request
 			: action.op === "askSide" && isCloud(action.model) ? action : undefined
 		if (approval && approval.providerSession !== providerSession)
@@ -710,7 +710,7 @@ const openWorkspace = function (store: Store, name: string, desktopId: string, i
 		current: () => {
 			const online = available()
 			return {
-				state, revision, models: [...online, ...models], providerSession, sandbox,
+				state, revision, models: [...online, ...localCatalog.models], visionModels: imageModels(), providerSession, sandbox,
 				providerModels: menusFor(online, false), chatgpt: chatgptStatus(false), ...claudeStatus(),
 			}
 		},
@@ -788,8 +788,8 @@ const maintenance = setInterval(async () => {
 		for (const workspace of registry.list()) workspace.maintain(now)
 		if (!connecting.has("Grok") && await refreshGrok()) providerChanged()
 		const list = await localModels()
-		if (list.join() !== models.join()) {
-			models = list
+		if (JSON.stringify(list) !== JSON.stringify(localCatalog)) {
+			localCatalog = list
 			invalidate()
 		}
 	} catch {
@@ -801,10 +801,7 @@ const files = new Set([
 	"index.html",
 	"main.js",
 	"main.css",
-	"frame.html",
 	"isolated.html",
-	"frame.css",
-	"frame.js",
 	"manifest.webmanifest",
 	"worker.js",
 	"icon-192.png",
@@ -818,10 +815,10 @@ const dispatch = async function (req: Request, path: string, isLocal: boolean, b
 	const requested = req.headers.get("x-d3-workspace")
 	const hello = { desktopId, capabilities: supported }
 	const desktop = isLocal && key === desktopKey
-	const legacyGuest = path === "/guest" || path === "/guest/changes"
+	const guestRead = path === "/guest" || path === "/guest/changes"
 	const protocol: unknown = version && JSON.parse(version)
 	const common = negotiate(protocol)
-	if (!common && (version || (!desktop && !legacyGuest))) throw new Paused(updateNeeded)
+	if (!common && (version || (!desktop && !guestRead))) throw new Paused(updateNeeded)
 	if (path === "/hello") return json(hello)
 	const principal = key.startsWith("d3m.") ? await managed.authorize(key) : undefined
 	if (path.startsWith("/peer/")) {
@@ -847,7 +844,7 @@ const dispatch = async function (req: Request, path: string, isLocal: boolean, b
 		const found = registry.list().find(w => w.id === requested)
 		if (!found) return json({ error: "Workspace unavailable here. Reconnect or choose another workspace.", missingWorkspace: true }, 404)
 		workspace = found
-	} else if (legacyGuest || path === "/guest/resource" || path === "/guest/application") {
+	} else if (guestRead || path === "/guest/resource" || path === "/guest/application") {
 		const { id } = z.object({ id: z.uuid() }).parse(body)
 		workspace = registry.list().find(w => w.state.shares.some(s => s.id === id) || w.state.endedShares?.some(s => s.id === id)) ?? workspace
 	}
@@ -871,7 +868,7 @@ const server = Bun.serve({
 		const name = ["/", "/pair", "/invite"].includes(path) ? "index.html" : path.slice(1)
 		if (req.method === "GET" && !tunnel && files.has(name))
 			return new Response(Bun.file(join(assets, name)), {
-				headers: name === "isolated.html" ? isolationHeaders : headers(name === "frame.html"),
+				headers: name === "isolated.html" ? isolationHeaders : headers(),
 			})
 		const hosted = !!managed.origin && origin === managed.origin
 		const isLocal = direct && origin === local
@@ -897,10 +894,10 @@ const server = Bun.serve({
 			if (restore && (!isLocal || req.headers.get("authorization") !== "Bearer " + desktopKey))
 				return json({ error: "Review recovery on the desktop." }, 403)
 			const size = Number(req.headers.get("content-length"))
-			const large = restore
-			if (!large && size > 10_000_000) return json({ error: "Request too large." }, 413)
+			if (!restore && size > 10_000_000) return json({ error: "Request too large." }, 413)
 			let body: unknown
-			if (large || size > 0) body = await req.json()
+			if (restore) body = parseRecovery(await req.text())
+			else if (size > 0) body = await req.json()
 			else {
 				// Preserve the ordinary request limit for chunked transfers.
 				const reader = req.body?.getReader()

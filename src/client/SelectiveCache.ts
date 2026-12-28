@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { storedView } from "../resource-views"
 import { closure, homeIds } from "../selective-cache"
 import type { Copy, Entry } from "./offline"
 import type { Workspace } from "../shared"
@@ -12,26 +13,18 @@ export const cacheSchema = z.object({
 
 // A pending write needs its original input AND the entire path through
 // which that input was authorized. Preserve rejected entries for review.
-const pendingIds = function ({ request: r }: Entry) {
+export const pendingIds = function ({ request: r, original }: Entry) {
 	if ("mutation" in r) {
-		const ids = [r.source, ...(r.path?.map((view) => view.id) ?? [])]
+		const ids = [r.source, ...r.path.map((view) => view.id)]
 		if (r.mutation.op !== "remove") {
-			for (const field of ["resourceId", "viewId"]) {
-				const id = z.uuid().safeParse(r.mutation.values[field])
-				if (id.success) ids.push(id.data)
-			}
+			const ref = storedView({ ...original?.values, ...r.mutation.values }, r.fields)
+			if (ref) ids.push(ref.resourceId, ref.viewId)
 		}
 		return ids
 	}
 	const action = r.action
-	if (action.op === "run") {
-		const ids = [action.task ?? r.operation]
-		if (action.source) ids.push(action.source)
-		if (r.creation) ids.push(r.creation.resource)
-		return ids
-	}
+	if (action.op === "useTemplate") return [action.draft.trial]
 	if (!("id" in action)) return []
-	if (action.op === "copy") return [action.id, r.operation]
 	if ((action.op === "setHome" || action.op === "preferView") && action.view) return [action.id, action.view]
 	return [action.id]
 }

@@ -5,13 +5,13 @@ import { Bot, ShieldCheck } from "lucide-react"
 import { z } from "zod"
 import { canEdit, resourceSource } from "../bindings"
 import { promptRequest, promptResult, recordInput, type Selection } from "../record-selection"
-import { latest, type Application, type Resource, type Workspace } from "../shared"
+import type { Application, Workspace } from "../shared"
 import { call, RequestDenied } from "./api"
 import { Modal } from "./Compose"
 import { itemNoun } from "./item-labels"
 import { ProviderDetails, useAI, type AIProvider } from "./RemoteAI"
 
-type Props = { item: Application | Resource; w: Workspace; reload: () => Promise<void> }
+type Props = { item: Application; w: Workspace; reload: () => Promise<void> }
 type Review = { provider: AIProvider; request: z.infer<typeof promptRequest>; input: ReturnType<typeof recordInput> }
 
 const Changes = function ({ selection, input }: { selection: Selection; input: Review["input"] }) {
@@ -276,12 +276,7 @@ const PromptDialog = function ({ item, w, reload, close }: Props & { close: () =
 export const RecordPrompt = function (props: Props) {
 	const [open, setOpen] = useState(false)
 	const { item } = props
-	if (
-		item.kind === "resource"
-			? latest(item).kind === "compare"
-			: item.personalFor || !item.data
-	)
-		return null
+	if (item.personalFor || !item.data) return null
 	return (
 		<>
 			<button className="record-prompt" onClick={() => setOpen(true)}>

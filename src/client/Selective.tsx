@@ -201,7 +201,7 @@ export const useRemoteChoices = function (
 		.filter(
 			(entry) =>
 				!entry.personalFor &&
-				(entry.kind === "application" || entry.kind === "resource") &&
+				entry.kind === "application" &&
 				(!local.has(entry.id) || more.has(entry.id)) &&
 				!exclude.includes(entry.id) &&
 				(!entry.expires || entry.expires > now) &&

@@ -5,29 +5,19 @@ import { Audience } from "./AppIcons"
 import { OfflineContext, useModelPause } from "./connection"
 import { isCloud } from "../providers"
 import { ProviderDetails, useAI } from "./RemoteAI"
-import { useContext, useState, type ReactNode, type Ref } from "react"
+import { createContext, useContext, useState, type Dispatch, type ReactNode, type Ref, type SetStateAction } from "react"
 import {
-	ArrowUp, ArrowUpRight, Check, ChevronDown, ChevronsLeftRight, Circle, CircleCheck,
-	Globe, ImagePlus, MessagesSquare, Monitor, Paperclip, PanelsTopLeft, ShieldCheck, X,
+	ArrowUp, ChevronDown,
+	Globe, MessagesSquare, Monitor, Paperclip, PanelsTopLeft, ShieldCheck, X,
 } from "lucide-react"
 import type { Reference } from "../applications"
 import { canBind } from "../bindings"
 import { reviewedHistory } from "../conversation"
-import {
-	imageSchema,
-	latest,
-	samplePrompts,
-	type Application,
-	type DataResource,
-	type Resource,
-	type Task,
-	type Workspace,
-} from "../shared"
+import type { Application, DataResource, Task, Workspace } from "../shared"
+import { readFiles, fileReview, SavedFiles, FileListPreview, type SelectedFile } from "./Attachments"
 import { AppInputs, AppReview, type Build } from "./AppCompose"
 import { HistoryPreview } from "./HistoryPreview"
 import { type Panel } from "./api"
-import { sampleImages } from "./samples"
-import { itemNoun } from "./item-labels"
 
 export const Modal = function ({
 	title,
@@ -57,73 +47,67 @@ export const Modal = function ({
 		</div>
 	)
 }
-export const readImages = async function (files: FileList | null): Promise<[string, string]> {
-	if (!files || files.length !== 2) throw Error("Choose exactly two images.")
-	const read = async function (file: File) {
-		if (file.size > 3300000) throw Error("Keep each image under 3.3 MB.")
-		const reader = new FileReader()
-		const url = await new Promise<string>((resolve, reject) => {
-			reader.onload = () => resolve(String(reader.result))
-			reader.onerror = () => reject(Error("Cannot read that file."))
-			reader.readAsDataURL(file)
-		})
-		const parsed = imageSchema.safeParse(url)
-		if (!parsed.success) throw Error("Use a PNG, JPEG or WebP image.")
-		const img = new Image()
-		img.src = url
-		await img.decode()
-		return parsed.data
-	}
-	const [one, two] = Array.from(files)
-	if (!one || !two) throw Error("Choose exactly two images.")
-	return [await read(one), await read(two)]
-}
-
-type DraftContent = {
+export type DraftContent = {
 	text: string
 	destination?: string
-	images?: [string, string]
-	loading?: Promise<[string, string]>
+	attachments?: SelectedFile[]
+	loading?: Promise<SelectedFile[]>
 	error?: string
 }
 
 // The workspace shell keeps the unsent draft through navigation, including provider setup.
 // Remember the destination, but resolve it against a fresh catalog. Context,
 // provider sessions and approvals stay with the composer.
-const appDrafts = new Map<string, DraftContent>()
-export const useNewDraft = function (w?: Workspace, viewId?: string) {
-	const scope = JSON.stringify([w?.workspaceId ?? w?.desktopId, w?.deviceId, viewId])
-	const [draft, setDraft] = useState<DraftContent & { scope: string }>(() => ({ scope, text: "", ...viewId ? appDrafts.get(scope) : {} }))
-	if (draft.scope !== scope) setDraft({ scope, text: "", ...viewId ? appDrafts.get(scope) : {} })
+type DraftContentByItem = Record<string, DraftContent>
+export const Drafts = createContext<{
+	drafts: DraftContentByItem
+	update: Dispatch<SetStateAction<DraftContentByItem>>
+} | undefined>(undefined)
+
+const empty: DraftContent = { text: "" }
+export const useNewDraft = function (w?: Workspace, itemId?: string) {
+	const scope = JSON.stringify([w?.workspaceId ?? w?.desktopId, w?.deviceId, itemId])
+	const session = useContext(Drafts)
+	const [local, setLocal] = useState({ scope, content: empty })
+	if (local.scope !== scope) setLocal({ scope, content: empty })
+	const shared = itemId ? session : undefined
+	const draft = shared ? shared.drafts[scope] ?? empty : local.scope === scope ? local.content : empty
+	const update = function (edit: (previous: DraftContent) => DraftContent) {
+		if (!shared) {
+			setLocal(current => current.scope === scope ? { scope, content: edit(current.content) } : current)
+			return
+		}
+		shared.update(current => {
+			const previous = current[scope] ?? empty
+			const next = edit(previous)
+			if (previous === next) return current
+			if (next !== empty) return { ...current, [scope]: next }
+			const { [scope]: removed, ...rest } = current
+			return rest
+		})
+	}
 	const change = function (next: Partial<DraftContent>) {
-		if (viewId) appDrafts.set(scope, { ...appDrafts.get(scope) ?? draft, ...next })
-		setDraft((current) => current.scope === scope ? { ...current, ...next } : current)
+		update(current => ({ ...current, ...next }))
 	}
 	const attach = async function (files: FileList | null, destination: string) {
-		const loading = readImages(files)
+		if (!files?.length || draft.loading) return
+		const loading = readFiles(files, draft.attachments ?? [])
 		change({ loading, destination, error: undefined })
 		try {
-			const images = await loading
-			const saved = appDrafts.get(scope)
-			if (saved?.loading === loading) appDrafts.set(scope, { ...saved, images, loading: undefined })
-			setDraft(current => current.loading === loading ? { ...current, images, loading: undefined } : current)
+			const attachments = await loading
+			update(current => current.loading === loading ? { ...current, attachments, loading: undefined } : current)
 		} catch (error) {
-			const saved = appDrafts.get(scope)
-			if (saved?.loading === loading) appDrafts.set(scope, { ...saved, loading: undefined, error: String(error) })
-			setDraft(current => current.loading === loading ? { ...current, error: String(error), loading: undefined } : current)
+			update(current => current.loading === loading ? { ...current, error: String(error), loading: undefined } : current)
 		}
 	}
 	return {
 		...draft,
-		change: (text: string, destination: string) => change({ text, destination }),
+		change: (text: string, destination = draft.destination) => change({ text, destination }),
 		chooseDestination: (destination: string) => change({ destination }),
-		setImages: (images?: [string, string]) => change({ images, loading: undefined, error: undefined }),
+		setAttachments: (attachments: SelectedFile[]) => change({ attachments, loading: undefined, error: undefined }),
 		attach,
-		// The owner may have started a new draft before the desktop acknowledged the submitted one.
-		clearSubmitted: () => {
-			if (viewId && appDrafts.get(scope)?.text === draft.text) appDrafts.delete(scope)
-			setDraft(current => current === draft ? { scope, text: "" } : current)
-		},
+		// A late acknowledgement must not clear a newer draft.
+		clearSubmitted: () => update(current => current === draft ? empty : current),
 	}
 }
 
@@ -131,8 +115,7 @@ type Props = Panel & {
 	reload: () => Promise<void>
 	createApp?: boolean
 	newDraft?: ReturnType<typeof useNewDraft>
-	source?: Resource
-	app?: Application | Resource
+	app?: Application
 	personalFor?: string
 	data?: DataResource
 	task?: Task
@@ -144,13 +127,13 @@ type Props = Panel & {
 		prepare: (active: boolean) => void
 		text: string
 		change: (text: string) => void
-		clearSubmitted: () => void
+		content: ReturnType<typeof useNewDraft>
 		editor: Ref<HTMLTextAreaElement>
 		side: (question: string) => void
 	}
 }
 
-export const Compose = function ({ w, send, source, app, personalFor, data, task, busy, draft, newDraft, createApp, reload }: Props) {
+export const Compose = function ({ w, send, app, personalFor, data, task, busy, draft, newDraft, createApp, reload }: Props) {
 	const pause = useModelPause()
 	const offline = useContext(OfflineContext)
 	const suggestion = draft?.suggestion
@@ -158,38 +141,48 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 	const canPrepare = suggestion && (!suggestion.revise || suggestion.revise === app?.id)
 	const [owner, setOwner] = useState(personalFor)
 	const [inputs, setInputs] = useState<Reference[]>(() => {
-		const initial = data ?? (personalFor || task ? undefined : source)
+		const initial = data
 		return initial && canBind(initial) ? [{ id: initial.id, name: "source1", access: "read" }] : []
 	})
 	const [additions, setAdditions] = useState<Reference[]>(draft?.additions ?? [])
 	const [review, setReview] = useState<string>()
 	const revising = preparing && suggestion?.revise ? app : undefined
-	const layout = revising?.kind === "application" ? revising : undefined
-	const initial = (app ?? source)?.id
+	const layout = revising
+	const initial = app?.id
 	const attached = task ? currentContexts(task) : initial ? [initial] : []
 	const appMode = !!data || !!personalFor || preparing
 	const localDraft = useNewDraft(w, task || appMode ? undefined : initial)
-	const content = newDraft ?? localDraft
-	const { images, setImages, loading, error } = content
+	const content = newDraft ?? (preparing ? undefined : draft?.content) ?? localDraft
+	const { attachments = [], setAttachments, loading, error } = content
 	const prompt = draft?.text ?? content.text
 	const command = draft && prompt.trim().match(/^\/(?:side|btw)(?:\s+(.*))?$/is)
 	const {
 		picker, settings, connection, destination, model: selected, provider, available, canConnect, error: hostError, unavailable,
-	} = useAI(w, reload, task?.model ?? task?.grant, task?.executionHost ?? task?.grantHost, newDraft ?? (!task && !appMode ? localDraft : undefined))
+	} = useAI(w, reload, task?.model ?? task?.grant, task?.executionHost ?? task?.grantHost, appMode ? undefined : content)
 	const setPrompt = draft?.change ?? ((text: string) => content.change(text, destination))
 	const newConversation = !!newDraft && !createApp
-	const { controls, appPicker, preview, contexts, blocked } = useAskContext(w, prompt, attached, reload, newConversation)
+	const { controls, appPicker, preview, contexts, apps, blocked } = useAskContext(w, prompt, attached, reload, newConversation)
 	const advanced = newConversation && available && !!provider
 	const providerSettings = <>
 		{settings}
 		<ProviderDetails provider={provider} editing={!!settings} />
 	</>
 	const [reviewAsk, setReviewAsk] = useState("")
-	const askScope = JSON.stringify([w.revision, contexts, provider?.target, prompt, images])
-	const online = isCloud(selected)
+	const askScope = JSON.stringify([w.revision, contexts, provider?.target, prompt, attachments.map(file => file.key)])
 	const historyThrough = task?.messages.length ?? 0
 	const history = task && reviewedHistory(task, historyThrough)
-	const input = source ? latest(source) : undefined
+	const { files, error: unsupported } = fileReview(w.items, attachments, provider, {
+		prompt: prompt.trim(), apps, history, createApp, revisionTarget: contexts[0]?.id,
+	})
+	const needsReview = !!contexts.length || !!attachments.length
+	const save = async function () {
+		const uploads = attachments.flatMap(({ ref }) => "url" in ref ? [ref] : [])
+		if (uploads.length && await send({ op: "saveFiles", files: uploads, revision: w.revision }))
+			setAttachments(attachments.filter(({ ref }) => "data" in ref))
+	}
+	const invalid = error || (attachments.length && (appMode || command)
+		? "Remove the attachments or send them in the main conversation first." : unsupported)
+	const online = isCloud(selected)
 	const request: Build = {
 		op: "build",
 		historyThrough,
@@ -212,16 +205,16 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 		}
 	}
 	const run = async function () {
-		if (pause || busy || blocked || loading || appMode || !provider || !prompt.trim()) return
-		if (contexts.length && reviewAsk !== askScope) return setReviewAsk(askScope)
+		if (pause || busy || blocked || loading || invalid || appMode || !provider || !prompt.trim()) return
+		if (needsReview && reviewAsk !== askScope) return setReviewAsk(askScope)
 		const result = await send({
 			op: "run",
 			task: task?.id,
 			prompt,
-			images,
+			attachments: attachments.length ? attachments.map(file => file.ref) : undefined,
 			createApp,
 			contexts: contexts.length ? contexts : undefined,
-			revision: contexts.length ? w.revision : undefined,
+			revision: needsReview ? w.revision : undefined,
 			request: online
 				? {
 						via: "cloud",
@@ -234,12 +227,11 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 		}, provider.target)
 		if (result) {
 			content.clearSubmitted()
-			draft?.clearSubmitted()
 			setReviewAsk("")
 		}
 	}
 	const ask = function () {
-		if (busy || loading || review || !prompt.trim()) return
+		if (busy || loading || invalid || review || !prompt.trim()) return
 		if (draft && command) {
 			draft.side(command[1] ?? "")
 			setPrompt("")
@@ -312,33 +304,31 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 						setOwner={setOwner}
 					/>
 				)}
-				{!appMode && images && (
-					<div className="row">
-						<img src={images[0]} /> A <img src={images[1]} /> B{" "}
-						<button onClick={() => setImages([images[1], images[0]])}>Swap</button>
-						<button onClick={() => setImages(undefined)}>
-							<X />
-						</button>
+				{!!attachments.length && <div className="stack attached-files">
+					<FileListPreview files={files} remove={!loading && !busy
+						? index => setAttachments(attachments.filter((_, i) => i !== index)) : undefined} />
+					<div className="row between">
+						{attachments.some(({ ref }) => "url" in ref) && <button disabled={offline || busy || !!loading} onClick={save}>
+							Save uploads to Apps without AI
+						</button>}
+						<button className="plain" disabled={busy || !!loading} onClick={() => setAttachments([])}>Clear files</button>
 					</div>
-				)}
-				{!appMode && error && <p className="danger">{error}</p>}
+				</div>}
+				{invalid && <div className="row">
+					<small className="danger">{invalid}</small>
+					{error && <button onClick={() => setAttachments(attachments)}>Dismiss</button>}
+				</div>}
 				<div className="row draft-actions">
-					{!appMode && !command && (
-						<label className="button attach" title="Choose exactly two images to compare">
-							{newConversation ? <Paperclip /> : <ImagePlus />}
-							{loading ? "Reading images…" : images ? "Replace images" : newConversation ? "Attach" : "Attach two images"}
-							<input
-								type="file"
-								hidden
-								multiple
-								accept="image/jpeg,image/png,image/webp"
-								onChange={(e) => {
-									void content.attach(e.target.files, destination)
-									e.target.value = ""
-								}}
-							/>
+					{!appMode && !command && <>
+						<label className="button attach" title="Attach files · 12 files, 7 MB total">
+							<Paperclip /> {loading ? "Reading…" : "Attach"}
+							<input type="file" hidden multiple disabled={busy || !!loading} onChange={e => {
+								void content.attach(e.target.files, destination)
+								e.target.value = ""
+							}} />
 						</label>
-					)}
+						{!loading && !busy && <SavedFiles items={w.items} selected={attachments} change={setAttachments} />}
+					</>}
 					{newConversation && appPicker}
 					{!command && available && !advanced && (
 						<div className="model">
@@ -358,7 +348,7 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 					{(command || available) && (
 						<button
 							className="primary submit"
-							disabled={busy || !!loading || !prompt.trim() || (!command && (!!pause || !selected || (!appMode && blocked)))}
+							disabled={busy || !!loading || !!invalid || !prompt.trim() || (!command && (!!pause || !selected || (!appMode && blocked)))}
 							onClick={ask}
 						>
 							{command ? (
@@ -366,7 +356,7 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 							) : appMode ? (
 								<><ShieldCheck /> Review request</>
 							) : (
-								<><ArrowUp /> {contexts.length ? "Review request" : "Send"}</>
+								<><ArrowUp /> {needsReview ? "Review request" : "Send"}</>
 							)}
 						</button>
 					)}
@@ -387,34 +377,21 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 			{hostError && <small>Couldn’t check other desktops. D3 will check again.</small>}
 			{!command && connection}
 			{reviewAsk && <Modal title="Review request" close={() => setReviewAsk("")}>
-				<p>Send this request and the selected app context to <b>{provider?.description}</b>.
+				<p>Send this request and the selected inputs to <b>{provider?.description}</b>.
 					Included entries can contain hidden information. Changes need separate approval.</p>
 				<div className="quote">{prompt}</div>
 				<ProviderDetails provider={provider} />
 				<HistoryPreview history={history} />
 				{preview}
+				{!!files.length && <>
+					<FileListPreview files={files} />
+					<p>Send the full contents of these files once. New files are saved in Apps and can be seen by workspace guests.
+						Future requests include conversation text only unless you attach files again.</p>
+				</>}
 				<Audience w={w} />
 				{askScope !== reviewAsk && <p className="danger">This request changed. Close and review again.</p>}
-				<button className="primary" disabled={busy || !!pause || askScope !== reviewAsk} onClick={run}>Allow once</button>
+				<button className="primary" disabled={busy || !!pause || !!invalid || askScope !== reviewAsk} onClick={run}>Allow once</button>
 			</Modal>}
-			{!appMode && source && !task && input?.kind === "compare" && images && (
-				<button
-					onClick={() =>
-						send({
-							op: "run",
-							source: source.id,
-							version: source.history.length,
-							prompt: images ? "Use this comparison with a new pair." : `Open this ${itemNoun(source)} in a new conversation.`,
-							images,
-							request: { via: "reuse" },
-						})
-					}
-				>
-					{input?.kind === "compare" && images
-						? "Compare new pair without AI"
-						: `Use this ${itemNoun(source)} without AI`}
-				</button>
-			)}
 			{review && (
 				<Modal
 					title={
@@ -438,64 +415,6 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 					)}
 				</Modal>
 			)}
-		</div>
-	)
-}
-
-export const Examples = function ({ send, busy }: Pick<Panel, "send"> & { busy: boolean }) {
-	const [images] = useState(sampleImages)
-	const run = function (example: keyof typeof samplePrompts) {
-		return send({
-			op: "run",
-			prompt: samplePrompts[example],
-			request: { via: "sample", example },
-			images: example === "compare" ? images : undefined,
-		})
-	}
-	return (
-		<div className="stack example-block">
-			<div className="row between">
-				<h2>Try an example</h2>
-				<small><CircleCheck /> No sign-in or AI needed</small>
-			</div>
-			<div className="examples">
-				<button disabled={busy} onClick={() => run("list")}>
-					<div className="art paper">
-						<div>
-							<span><Check /><i /></span>
-							<span><Circle /><i /></span>
-							<span><Circle /><i /></span>
-							<span><Circle /><i /></span>
-						</div>
-					</div>
-					<div className="example-copy">
-						<b>Organize a list <ArrowUpRight /></b>
-						<small>Group groceries by aisle and check off items as you shop.</small>
-					</div>
-				</button>
-				<button disabled={busy} onClick={() => run("compare")}>
-					<div className="art split">
-						<img src={images[1]} />
-						<img src={images[0]} />
-						<span><ChevronsLeftRight /></span>
-					</div>
-					<div className="example-copy">
-						<b>Compare images <ArrowUpRight /></b>
-						<small>Slide between two pictures and choose your favorite.</small>
-					</div>
-				</button>
-				<button disabled={busy} onClick={() => run("chart")}>
-					<div className="art bars">
-						{[47, 79, 40, 100, 65].map((v) => (
-							<i key={v} style={{ height: v + "%" }} />
-						))}
-					</div>
-					<div className="example-copy">
-						<b>Chart a budget <ArrowUpRight /></b>
-						<small>Edit monthly expenses and see the chart change.</small>
-					</div>
-				</button>
-			</div>
 		</div>
 	)
 }

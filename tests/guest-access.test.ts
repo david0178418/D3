@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test"
 import { createApplication } from "../src/app-domain"
+import { saveFiles } from "../src/attachments"
 import { Denied } from "../src/bindings"
 import { change, maintain } from "../src/domain"
-import { indexMissingViews } from "../src/view-edits"
 import { MissingHistory } from "../src/owner-host"
 import { serveInvitations, visit } from "../src/guest-host"
 import { visitResult } from "../src/guest-protocol"
@@ -41,18 +41,57 @@ test("a guest invitation cannot include inputs added after access was reviewed",
 	expect(access.contents[0]?.inputs).toHaveLength(2)
 })
 
+test("file invitations expose only the chosen bytes, while conversation reads return only text", () => {
+	const { state, commit, issue } = workspace()
+	const file = { name: "Public.txt", url: "data:text/plain;base64,SGVsbG8=" }
+	const other = { name: "Private.txt", url: "data:text/plain;base64,U2VjcmV0" }
+	const [shared, privateFile] = saveFiles(state, [file, other], Date.now())
+	if (!shared || !privateFile) throw Error("Missing file")
+	const chat = crypto.randomUUID()
+	state.items.push({
+		id: chat, kind: "task", title: "Files", life: { pinned: false }, status: "finished", updated: 1, activity: [],
+		messages: [{ role: "you", text: "Review", attachments: [shared.data, privateFile.data] }],
+	})
+	const key = "view:" + shared.app
+	const device = crypto.randomUUID()
+	const grant = issue("view", "edit", shared.app)
+	const copy = visitResult.parse(visit(state, {
+		device, ...grant, reads: [{ key }, { key: "view:" + privateFile.app }, { key: "chat:" + chat }],
+	}, commit))
+	const row = copy.contents[0]?.inputs[0]?.rows[0]
+	if (!row) throw Error("Missing file row")
+	expect(copy.contents).toHaveLength(1)
+	expect(row.file).toEqual(file)
+	expect(JSON.stringify(copy)).not.toContain(other.url)
+	const edited = visit(state, { device, invite: grant.invite, reads: [{ key }], write: {
+		key, source: shared.data, version: 1, operation: crypto.randomUUID(), mutation: {
+			name: "self", op: "update", id: row.id, version: row.version, values: { filename: "Edited" },
+		},
+	} }, commit)
+	expect(edited.contents[0]?.inputs[0]?.rows[0]).toMatchObject({ file, values: { filename: "Edited" } })
+	const text = visit(state, {
+		device: crypto.randomUUID(), ...issue("workspace", "view", undefined, true), reads: [{ key: "chat:" + chat }],
+	}, commit)
+	expect(text.contents[0]?.messages).toEqual([{ role: "you", text: "Review" }])
+	expect(JSON.stringify(text)).not.toContain("data:text/")
+})
+
 test("future apps follow workspace grants without publishing private chat, favorites or recency", () => {
-	const { state, commit, issue, first } = workspace()
+	const { state, commit, issue, first, fields, program } = workspace()
 	const reader = { device: crypto.randomUUID(), ...issue("workspace", "view") }
 	const editor = { device: crypto.randomUUID(), ...issue("workspace", "edit") }
 	const scoped = { device: crypto.randomUUID(), ...issue("resource", "edit", first.id) }
 	const conversations = { device: crypto.randomUUID(), ...issue("workspace", "view", undefined, true) }
 	const now = Date.now()
 	const prompt = "Private conversation marker"
-	const { open } = change(state, { op: "run", prompt, request: { via: "sample", example: "list" } }, now, true, "", "r")
-	indexMissingViews(state)
-	const app = state.items.at(-1)
-	if (app?.kind !== "resource" || !open) throw Error("Expected a checklist")
+	const open = crypto.randomUUID()
+	const app = createApplication(state, { title: "Shopping", fields, records: [], program }, now)
+	app.task = open
+	state.items.push({
+		kind: "task", title: "Private", id: open, life: { pinned: false }, updated: now,
+		messages: [{ role: "you", text: prompt }, { role: "assistant", text: "Created", resource: app.id }],
+		status: "finished", activity: [],
+	})
 	const id = app.id
 	change(state, { op: "favorite", id, favorite: true }, now, true, "", "r")
 	change(state, { op: "visit", id }, now, true, "", "r")
@@ -68,8 +107,8 @@ test("future apps follow workspace grants without publishing private chat, favor
 	expect(visit(state, { ...scoped, reads }, commit).contents).toHaveLength(0)
 	expect(JSON.stringify(visit(state, { ...conversations, reads }, commit).contents)).toContain(prompt)
 	const write = {
-		key, source: id, version: 1, operation: crypto.randomUUID(),
-		mutation: { op: "insert", name: "self", values: { label: "Bread", done: false, group: "Bakery" } },
+		key, source: app.data, version: 1, operation: crypto.randomUUID(),
+		mutation: { op: "insert", name: "self", values: { label: "Bread" } },
 	}
 	const edited = visit(state, { ...editor, reads, write }, commit)
 	expect(edited.contents[0]?.inputs[0]?.rows.at(-1)?.values).toMatchObject({ label: "Bread" })
@@ -133,7 +172,7 @@ test("a single claimed view survives a desktop handoff and cannot be replayed or
 })
 
 test("automatic account association consumes anonymous proof and keeps conversations and owner actions opt-in", () => {
-	const { state, commit, issue } = workspace()
+	const { state, commit, issue, fields, program } = workspace()
 	state.items.push({ id: crypto.randomUUID(), kind: "task", title: "Private", updated: 1, status: "finished",
 		life: { pinned: false }, messages: [{ role: "you", text: "Note" }], activity: ["private"], grant: "private" })
 	const first = issue("workspace", "edit")
@@ -155,7 +194,7 @@ test("automatic account association consumes anonymous proof and keeps conversat
 	expect(JSON.stringify(onOtherDevice)).not.toContain("private")
 	expect(visit(state, remote, commit, crypto.randomUUID()).access).toHaveLength(0)
 	const create = { operation: crypto.randomUUID(), action: {
-		op: "create", title: "New", view: { kind: "list", rows: [] },
+		op: "create", definition: { title: "New", program, fields, records: [{ label: "Shared" }] },
 	} }
 	visit(state, { ...remote, edit: create }, commit, account)
 	visit(state, { ...remote, edit: create }, commit, account)

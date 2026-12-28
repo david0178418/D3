@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { stringifyRecovery } from "../files"
 import type { Action, Result, Workspace } from "../shared"
 
 import { directOrigin, hello, negotiate, updateNeeded, wire } from "../compatibility"
@@ -72,7 +73,8 @@ const send = async function (
 	}
 	const res = await fetch(route.origin + path, {
 		method: "POST", credentials: "omit", redirect: "error", headers,
-		body: JSON.stringify(body), keepalive: path === "/cancel-pair",
+		body: path === "/restore-owner" ? stringifyRecovery(body) : JSON.stringify(body),
+		keepalive: path === "/cancel-pair",
 		signal: signal ?? AbortSignal.timeout(path === "/workspace" ? 8000 : 30000),
 	})
 	if (res.status === 426) throw new Incompatible(updateNeeded)
@@ -295,7 +297,6 @@ export const call = async function (path: string, body: unknown, signal?: AbortS
 	}
 }
 export type Panel = {
-	changeRow?: (source: string, mutation: import("../applications").Mutation) => void
 	w: Workspace
 	send: (action: Action, target?: import("../remote-ai-protocol").AITarget) => Promise<Result | undefined>
 }
