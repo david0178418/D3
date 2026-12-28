@@ -4,7 +4,7 @@ Turn a request into a tool you can use again. Compare two images, ask someone to
 
 D3 is a preview for small personal workspaces. Start with the desktop. Find packaged builds and their companion link in [GitHub releases](https://github.com/david0178418/D3/releases), or [build from source](#build-from-source). Local use and private network pairing work without a D3 account.
 
-**This pre-release uses a new workspace format.** Start with a new workspace in a fresh, private `D3_HOME` directory and a separate browser profile. There is no migration from earlier previews. Finish syncing older edits with the matching old client and keep the original data directory and private exports. Use this build on all participating desktops and browsers, pair again and issue new invitations.
+**This pre-release uses a new workspace format.** The 0.6.0 desktop package defaults to `~/.local/share/d3-preview-0.6`. Source builds and explicit overrides keep their existing paths. Use a fresh, private `D3_HOME` for those and a separate browser profile for the companion. Quit the previous version before launching the preview. There is no migration from earlier previews. Finish syncing older edits with the matching old client and keep the original data directory and private exports. Use this build on all participating desktops and browsers, pair again and issue new invitations.
 
 ## Try an example
 
@@ -57,9 +57,9 @@ Run `bun run desktop` to build `dist/D3-linux-x64.AppImage`. Add `--windows` to 
 
 **Settings → Desktop** controls automatic checks, downloads and installation for packaged builds. Install the first release with a verification key manually. Linux AppImages can install subsequent signed updates. Automatic restarts wait for five idle minutes in the tray and for drafts, writes, AI requests and synchronization to finish. The current Windows launcher lacks an Authenticode publisher signature. Windows may warn or block it and updates require manual installation. See [Desktop operation and updates](packaging/Desktop-updates.md) for signature checks and recovery.
 
-1. Set `version` in `package.json` to the next release number and merge the change through a reviewed PR. Use three decimal components from 0 through 65535 without leading zeros, matching Windows version fields.
-2. On the verified commit, create an annotated tag identical to that version. Use a new version even if an earlier GitHub release was deleted. For example, for `0.5.0` run `git tag -a 0.5.0 -m "D3 0.5.0"` and `git push origin refs/tags/0.5.0`. A `v` prefix, suffix, or mismatched version fails the build. Branch and PR builds use the manifest version without requiring a tag.
-3. Check the GitHub Actions run. A tag reuses both packages from a successful `master` push for the same commit and companion origin, waiting up to five minutes for an active build. Otherwise CI builds both x64 packages with verified tunnel connectors. CI checks the running Electron version on each OS and checks the Windows launcher and extracted D3 executable for the product name, version and shell icon. It closes the window, checks background access, relaunches and quits. The signing job checks the production companion, then signs the tested files. Publication verifies the signatures and tag commit.
+1. Set `prerelease` to `true` for manual previews or `false` for stable updates. Set `version` in `package.json` to the next release number and merge the change through a reviewed PR. Use three decimal components from 0 through 65535 without leading zeros, matching Windows version fields.
+2. Build and deploy the matching companion from the verified commit following [companion operations](managed/README.md). For a prerelease verify staging and the separate preview origin before tagging. Leave the stable companion running for existing clients. On that commit, create an annotated tag identical to that version. Use a new version even if an earlier GitHub release was deleted. For example, for `0.5.0` run `git tag -a 0.5.0 -m "D3 0.5.0"` and `git push origin refs/tags/0.5.0`. A `v` prefix, suffix, or mismatched version fails the build. Branch and PR builds use the manifest version without requiring a tag.
+3. Check the GitHub Actions run. A tag reuses both packages from a successful `master` push for the same commit and companion origin, waiting up to five minutes for an active build. Otherwise CI builds both x64 packages with verified tunnel connectors. CI checks the running Electron version on each OS and checks the Windows launcher and extracted D3 executable for the product name, version and shell icon. It closes the window, checks background access, relaunches and quits. The signing job checks the matching companion, then signs the tested files. Publication verifies the signatures and tag commit.
 
 For a visual Windows check, inspect the portable file in Explorer, then launch it and check the window and taskbar icons. Close the window and check the D3 tray icon. Reopen D3, then use **Settings → Quit D3**.
 
@@ -257,7 +257,7 @@ On iPhone or iPad, use **Share → Add to Home Screen** in Safari. On Android, u
 
 ### Managed access
 
-[D3 desktop releases](https://github.com/david0178418/D3/releases) from 0.5.0 include the [web companion](https://d3.davidgranado.com/) address and Cloudflare connector. Start on your desktop. The companion needs a connected desktop to open a workspace for the first time. Source builds default to local use. Operators can follow [D3 companion operations](managed/README.md) for HTTPS, Clerk, `D3_COMPANION_ORIGIN` and capacity limits.
+[D3 desktop releases](https://github.com/david0178418/D3/releases) from 0.5.0 include the web companion address for their release channel and Cloudflare connector. Start on your desktop. The companion needs a connected desktop to open a workspace for the first time. Source builds default to local use. Operators can follow [D3 companion operations](managed/README.md) for HTTPS, Clerk, `D3_COMPANION_ORIGIN` and capacity limits.
 
 On a configured desktop, open **Settings → Managed access**, sign in to D3 and confirm the matching code in your browser. An account can register up to three desktops. Use **Allow managed remote access** to control connections and **Approve each new device on a registered desktop** to require review. Signing out stops managed connections and keeps local workspaces and the registration. **Unregister desktop** frees the slot. Direct pairings remain separate.
 
@@ -304,7 +304,7 @@ An ordinary JSON export remains a separate readable archive.
 
 ## Storage and current limits
 
-The desktop data directory defaults to `~/.local/share/d3`. Set `D3_HOME` to a dedicated private directory for a separate installation and `D3_PORT` to change the loopback port. Run one host per data directory. Protect the desktop account, disk and backups.
+Back up `~/.local/share/d3-preview-0.6` for the packaged 0.6.0 preview. The stable desktop and source builds default to `~/.local/share/d3`. An explicit `D3_HOME` takes precedence for all builds. Set `D3_HOME` to a dedicated private directory for a separate installation and `D3_PORT` to change the loopback port. Run one host per data directory. Protect the desktop account, disk and backups.
 
 - `desktop.sqlite` identifies the installation and tracks its workspace catalog and pairings. `desktop-settings.json`, `managed.json` and `providers/` contain local preferences or private connection data.
 - The original workspace stays in place under `workspace.sqlite`, `files/` and `workspaces/`. Additional workspaces use separate directories under `replicas/`. Desktop databases retain receipts and checkpoints for safe retries and grow with use.

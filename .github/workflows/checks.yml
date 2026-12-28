@@ -22,6 +22,7 @@ jobs:
       run: ${{ steps.lookup.outputs.run }}
       ids: ${{ steps.lookup.outputs.ids }}
       profile: ${{ steps.config.outputs.profile }}
+      origin: ${{ steps.config.outputs.origin }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,7 +43,11 @@ jobs:
         env:
           D3_COMPANION_ORIGIN: ${{ vars.D3_COMPANION_ORIGIN }}
         run: |
+          if [[ "$(jq -r '.prerelease | tojson' package.json)" == true ]]; then
+            export D3_COMPANION_ORIGIN=https://d3-preview.davidgranado.com
+          fi
           bun build.ts --validate-tag
+          echo "origin=$D3_COMPANION_ORIGIN" >> "$GITHUB_OUTPUT"
           # The public origin is a build input outside the commit. Never reuse a
           # local-only package or one built against an earlier deployment.
           echo "profile=$(printf '%s' "$D3_COMPANION_ORIGIN" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
@@ -105,7 +110,7 @@ jobs:
           bunx wrangler@4.177.0 deploy --config managed/wrangler.jsonc --dry-run --outdir build/companion-worker
       - name: Build desktop with verified tunnel connector
         env:
-          D3_COMPANION_ORIGIN: ${{ vars.D3_COMPANION_ORIGIN }}
+          D3_COMPANION_ORIGIN: ${{ needs.prepare.outputs.origin }}
           PLATFORM: ${{ matrix.platform }}
         run: |
           connector=$(bun managed/prepare-connector.ts "$PLATFORM")
@@ -188,7 +193,7 @@ jobs:
           persist-credentials: false
       - name: Check the live companion and production Clerk configuration
         env:
-          D3_COMPANION_ORIGIN: ${{ vars.D3_COMPANION_ORIGIN }}
+          D3_COMPANION_ORIGIN: ${{ needs.prepare.outputs.origin }}
         run: node --experimental-strip-types packaging/check-companion.ts
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -216,7 +221,7 @@ jobs:
           overwrite: true
 
   release:
-    needs: sign
+    needs: [prepare, sign]
     if: "!cancelled() && needs.sign.result == 'success'"
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -237,7 +242,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
-          D3_COMPANION_ORIGIN: ${{ vars.D3_COMPANION_ORIGIN }}
+          D3_COMPANION_ORIGIN: ${{ needs.prepare.outputs.origin }}
         run: |
           ref=$(jq -rn --arg ref "$GITHUB_REF" '$ref | @uri')
           if [[ "$(gh api "repos/$GH_REPO/commits/$ref" --jq .sha)" != "$GITHUB_SHA" ]]; then
@@ -248,6 +253,12 @@ jobs:
           printf '[Open the D3 companion](%s) · [Setup guide](https://github.com/%s/blob/%s/README.md)\n\n' \
             "$D3_COMPANION_ORIGIN" "$GH_REPO" "$TAG" > "$notes"
           cat packaging/Release-notes.md >> "$notes"
-          gh release create --verify-tag --title "$TAG" --notes-file "$notes" -- "$TAG" \
+          flags=()
+          case "$(jq -r '.prerelease | tojson' package.json)" in
+            true) flags+=(--prerelease --latest=false) ;;
+            false) ;;
+            *) echo "Set prerelease in package.json before publishing" >&2; exit 1 ;;
+          esac
+          gh release create "${flags[@]}" --verify-tag --title "$TAG" --notes-file "$notes" -- "$TAG" \
             dist/D3-linux-x64.AppImage dist/D3-linux-x64.AppImage.sig \
             dist/D3-windows-x64.exe dist/D3-windows-x64.exe.sig

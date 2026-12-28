@@ -1,6 +1,13 @@
-D3 keeps your workspace on your computer. This release includes the browser companion, desktop pairing, selective sync and offline work. The desktop bundles the connector for managed remote access.
+**0.6.0 is a manual-install preview.** Keep your 0.5.0 installation and data. Finish syncing pending edits with the matching old client before switching. Quit D3 from the tray and save the new download in a separate folder. Run one version at a time.
 
-**Upgrading from 0.4 or earlier** — Finish syncing browser edits or export a private recovery file with the old client before upgrading. Install this release manually on all desktops. Pair devices again and create new invitations. Earlier browser copies and pending edits stay in the old storage.
+The packaged preview starts a separate workspace in `~/.local/share/d3-preview-0.6`. If you set `D3_HOME`, unset it or choose a new empty directory. Use a separate browser profile, pair devices again and create new invitations. There is no migration from earlier previews. Keep the original browser profile and private backups. The 0.6.0 companion cannot sync with 0.5.0 desktops.
+
+## What's new
+
+- Find your apps in **Apps** even after deleting the conversation that created them. Star favorites and switch between named views.
+- Start a fresh conversation or use **Ask D3** inside an app to ask about it or propose changes.
+- Try Grocery Lists and To-do List with example data, customize a template privately or create an independent copy.
+- Review changes to an existing app, keep its records and recover earlier layouts. Review conflicting edits after reconnecting.
 
 ## Install
 

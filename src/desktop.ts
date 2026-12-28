@@ -1,3 +1,4 @@
+import { prerelease } from "../package.json"
 import { app, BrowserWindow, dialog, Menu, nativeImage, session, shell, Tray } from "electron"
 import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
@@ -9,6 +10,10 @@ import { desktopOptions } from "./update-protocol"
 
 if (process.platform === "win32") app.setAppUserModelId("com.deegeegames.d3")
 const silent = restoreLogin(process.argv) || process.argv.includes("--d3-background")
+
+// A manual preview must never open the stable installation by default.
+if (app.isPackaged && prerelease && !process.env.D3_HOME)
+	process.env.D3_HOME = join(app.getPath("home"), ".local/share/d3-preview-0.6")
 
 // Scope the single-instance lock to the workspace so separate D3_HOME hosts still work.
 if (process.env.D3_HOME) {
