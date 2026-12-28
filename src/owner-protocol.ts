@@ -1,3 +1,4 @@
+import { restoreLayout } from "./app-history"
 import { z } from "zod"
 import { fieldsSchema, mutationSchema, pathSchema } from "./applications"
 import { Denied, legacyValues } from "./bindings"
@@ -14,6 +15,8 @@ export const ownerWriteSchema = envelope
 	.extend({
 		source: id,
 		fields: fieldsSchema,
+		definition: id.optional(),
+		destination: id.optional(),
 		mutation: mutationSchema,
 		path: pathSchema.optional(),
 		bases: z
@@ -49,8 +52,9 @@ export const isOwnerAction = function (action: Action) {
 		case "undo":
 		case "choose":
 		case "copy":
-		case "restore":
 			return true
+		case "restore":
+			return !action.snapshot
 		default:
 			return false
 	}
@@ -202,10 +206,7 @@ export const projectOwnerAction = function (state: LocalState, request: OwnerAct
 		!item.received &&
 		item.history.length === action.version
 	) {
-		const program = item.history[action.from - 1]
-		if (!program) throw new Denied("This version is unavailable.")
-		item.history.push(program)
-		item.updated = now
+		restoreLayout(state.items, item, action.from, now)
 		return {}
 	}
 	if (item.kind !== "resource" || !("version" in action) || item.history.length !== action.version)

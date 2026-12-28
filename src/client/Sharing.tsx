@@ -10,7 +10,7 @@ import { CopyField } from "./CopyField"
 import { useEffect, useMemo, useState } from "react"
 import { z } from "zod"
 import { canEdit, legacyValues, resourceSource, sourceRows } from "../bindings"
-import { directFrame } from "../grants"
+import { directFrame, readInputs } from "../grants"
 import {
 	guestSchema,
 	latest,
@@ -125,7 +125,9 @@ const reviewResource = function (workspace: Workspace, item: string, access: Acc
 					id: String(index), version: source.history.length, values,
 				}))
 			: sourceRows(source)
-		return { ...frame, rows, canEdit: canEdit(source) }
+		const inputs = source.kind === "data" ? readInputs(workspace.items, frame.path, { mode: "resource", item, access })
+			.map((input) => ({ ...input, writable: false })) : [{ name: "self", rows, writable: false }]
+		return { ...frame, rows, inputs, canEdit: canEdit(source) }
 	} catch {
 		return undefined
 	}
@@ -178,7 +180,7 @@ const ResourceReview = function ({
 				<Isolated
 					key={access}
 					program={program}
-					inputs={[{ name: "self", rows, writable: false }]}
+					inputs={preview.inputs}
 					mutate={async () => {
 						throw Error("Saving disabled in previews.")
 					}}

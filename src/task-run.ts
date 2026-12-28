@@ -37,6 +37,8 @@ export const resource = function (title: string, view: View, now: number): Resou
 export type ConversationResult = { title: string; reply: string } & (
 	| { view: View }
 	| { appSuggestion: { requestIndex: number; revise?: string } }
+	| { recover: string }
+	| { clarify: true }
 )
 
 export const finish = function (
@@ -47,10 +49,19 @@ export const finish = function (
 	temporary = true,
 	creation?: Creation,
 ) {
-	if ("appSuggestion" in output) {
+	if (!("view" in output)) {
 		if (task.messages.length === 1) task.title = output.title
-		task.messages.push({ role: "assistant", text: output.reply, appSuggestion: output.appSuggestion })
-		task.activity.push("Suggested an app request · generation requires separate approval")
+		const message = { role: "assistant", text: output.reply } as const
+		if ("appSuggestion" in output) {
+			task.messages.push({ ...message, appSuggestion: output.appSuggestion })
+			task.activity.push("Suggested an app request · generation requires separate approval")
+		} else if ("recover" in output) {
+			task.messages.push({ ...message, recover: output.recover })
+			task.activity.push("Offered version history")
+		} else {
+			task.messages.push(message)
+			task.activity.push("Asked a question")
+		}
 		task.updated = now
 		task.status = "finished"
 		return

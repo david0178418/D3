@@ -1,8 +1,10 @@
 import { openDB, type DBSchema } from "idb"
 import { z } from "zod"
 import { reviewTarget } from "./reconciliation"
-import { matches, type Values, rowSchema, type Mutation, type ViewPath } from "../applications"
-import { canEdit, sourceFields, sourceRows } from "../bindings"
+import { validRows, type Values, withDefaults, rowSchema, type Mutation, type ViewPath } from "../applications"
+import { sourceRows } from "../bindings"
+import { collectionOf } from "../layout-data"
+import { deliverySource, inputFields, ownerSource, replay } from "../delivery"
 import { saveReferences } from "../resource-views"
 import { resolvePath } from "../grants"
 import { latest, viewSchema, workspaceSchema, type Workspace, type Action, type Result } from "../shared"
@@ -104,8 +106,8 @@ const keyFor = function (w: Workspace) {
 	return workspaceKey(workspaceId + "/" + deviceId)
 }
 const target = function (w: Workspace, source: string) {
-	const item = w.items.find((i) => i.id === source)
-	if (item?.kind !== "resource" && item?.kind !== "data") throw Error("Resource removed or unavailable.")
+	const item = deliverySource(w.items, source)
+	if (!item) throw Error("Resource removed or unavailable.")
 	return item
 }
 export const sourceOf = function (r: Request) {
@@ -124,43 +126,38 @@ export const currentRow = function (w: Workspace, e: Entry) {
 	}
 }
 const validateBinding = function (w: Workspace, r: z.infer<typeof ownerWriteSchema>) {
-	const item = target(w, r.source)
-	if (item.kind === "data" && item.replica && item.replica.expires <= Date.now())
-		throw Error("Invitation expired.")
-	if (!canEdit(item) || !same(r.fields, sourceFields(item)))
-		throw Error("Access or fields changed. Review this change.")
-	if (r.path) {
-		const input = resolvePath(w.items, r.path).find((i) => i.name === r.mutation.name)
-		if (!input?.writable || input.source?.id !== r.source) throw Error("View access changed.")
-	}
-	return item
+	return ownerSource(w.items, r, Date.now())
 }
 const apply = function (w: Workspace, e: Entry): Result {
 	const r = e.request
 	if ("action" in r) return projectOwnerAction(w, r, e.time)
 	const item = validateBinding(w, r)
-	const m = r.mutation
+	const { mutation: m } = replay(item, r)
 	const rows = sourceRows(item)
 	const old = currentRow(w, e)
-	if (m.op !== "insert" && !old) throw Error("This record was deleted.")
+	const collection = collectionOf(m.name)
+	if (m.op !== "insert" && (!old || old.collection !== collection)) throw Error("This record was deleted.")
+	const fields = inputFields(item, m.name)
 	const next =
 		m.op === "remove"
 			? undefined
 			: {
 					id: old?.id ?? r.operation,
 					version: (old?.version ?? 0) + 1,
-					values: { ...old?.values, ...m.values },
+					...(collection && { collection }),
+					values: old ? { ...old.values, ...m.values } : withDefaults(fields, m.values),
 				}
-	if (next && !matches(r.fields, next.values)) throw Error("Invalid record fields.")
 	if (m.op === "insert" && rows.length >= 500) throw Error("The item has reached its entry limit.")
+	const after = next
+		? old
+			? rows.map((row) => (row.id === next.id ? next : row))
+			: [...rows, next]
+		: rows.filter((row) => row.id !== old?.id)
+	if (!validRows(item.kind === "data" ? item : { fields }, after))
+		throw Error("Check the record fields and linked entries.")
 	if (item.kind === "data")
 		item.history.push(next ? { rows: [next] } : { rows: [], removed: m.op === "remove" ? m.id : undefined })
 	else {
-		const after = next
-			? old
-				? rows.map((row) => (row.id === next.id ? next : row))
-				: [...rows, next]
-			: rows.filter((row) => row.id !== old?.id)
 		const values = after.map((row) => row.values)
 		const kind = latest(item).kind
 		item.history.push(
@@ -407,13 +404,15 @@ const enqueue = async function (w: Workspace, intent: Request) {
 }
 export const queueRow = async function (w: Workspace, source: string, mutation: Mutation, path?: ViewPath) {
 	const item = target(w, source)
+	const projected = path && resolvePath(w.items, path).find((input) => input.name === mutation.name)?.definition
 	await enqueue(
 		w,
 		ownerWriteSchema.parse({
 			...identity(w),
 			operation: crypto.randomUUID(),
 			source,
-			fields: sourceFields(item),
+			fields: inputFields(item, mutation.name, projected),
+			definition: projected?.id ?? (item.kind === "data" ? item.definitions?.at(-1)?.id : undefined),
 			mutation,
 			path,
 		}),
@@ -595,6 +594,12 @@ export const refreshCopy = async function (
 	}
 	if (!deferred) confirmed()
 	const blocked = new Set<string>()
+	const blockedRows = new Set<string>()
+	const block = function (request: Request) {
+		if ("mutation" in request)
+			blockedRows.add(request.mutation.op === "insert" ? request.operation : request.mutation.id)
+		else blocked.add(sourceOf(request))
+	}
 	for (const operation of copy.pending.map((p) => p.request.operation)) {
 		const e = copy.pending.find((p) => p.request.operation === operation)
 		if (!e) continue
@@ -603,8 +608,10 @@ export const refreshCopy = async function (
 		const blockedInput =
 			("mutation" in r && r.path?.some((view) => blocked.has(view.id))) ||
 			("action" in r && r.action.op === "run" && r.action.source && blocked.has(r.action.source))
-		if (e.error || blocked.has(source) || blockedInput) {
-			blocked.add(source)
+		const dependent = "mutation" in r && ((r.mutation.op !== "insert" && blockedRows.has(r.mutation.id)) ||
+			(r.mutation.op !== "remove" && Object.values(r.mutation.values).some((v) => typeof v === "string" && blockedRows.has(v))))
+		if (e.error || blocked.has(source) || blockedInput || dependent) {
+			block(r)
 			continue
 		}
 		if (key !== localStorage.getItem(activeKey()) || workspaceKey(r.workspaceId + "/" + r.deviceId) !== key)
@@ -625,7 +632,7 @@ export const refreshCopy = async function (
 		} catch (err) {
 			if (!(err instanceof RequestDenied)) throw err
 			if (err instanceof MissingHistory && w.replicationPending !== undefined) throw catchingUp()
-			blocked.add(source)
+			block(r)
 			await update(key, (c) => {
 				const entry = c.pending.find((p) => p.request.operation === r.operation)
 				if (entry) {
@@ -662,7 +669,7 @@ export const refreshCopy = async function (
 	}
 	return { copy, w }
 }
-type Decision = "discard" | "latest" | "mine" | "retry" | "delete" | Values
+type Decision = "discard" | "latest" | "mine" | "retry" | "delete" | `place:${string}` | Values
 
 export const resolveEntry = async function (copy: Copy, e: Entry, decision: Decision) {
 	const key = keyFor(copy.confirmed)
@@ -698,7 +705,13 @@ export const resolveEntry = async function (copy: Copy, e: Entry, decision: Deci
 			if (!("mutation" in r) || !reviewed?.writable || !same(reviewed, reviewTarget(c.confirmed, current)))
 				throw Error("Check the item and your access again.")
 			const m = r.mutation
-			if (decision === "retry") {
+			if (typeof decision === "string" && decision.startsWith("place:")) {
+				const id = decision.slice(6)
+				if (m.op !== "insert" || !reviewed.destinations?.some((choice) => choice.id === id))
+					throw Error("Review this entry’s destination again.")
+				r.destination = id
+				apply(structuredClone(c.confirmed), current)
+			} else if (decision === "retry") {
 				// An insert may already have a receipt. Never replace its identity or payload.
 				if (m.op !== "insert" || current.historyMissing) throw Error("Check the desktop before adding again.")
 				validateBinding(c.confirmed, r)
@@ -729,6 +742,7 @@ export const resolveEntry = async function (copy: Copy, e: Entry, decision: Deci
 						m.values = decision
 					}
 					r.fields = reviewed.fields
+					r.definition = reviewed.definition
 					r.path = reviewed.path
 					r.checkpoint = identity(c.confirmed).checkpoint
 					m.version = row.version

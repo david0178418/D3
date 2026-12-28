@@ -5,7 +5,7 @@ import { invitationLink } from "./GuestInvitations"
 import { GuestViewEditor, NewResource } from "./GuestEditors"
 import {
 	chooseGuest, clearGuestRecent, discardGuest, guestCopies, guestEvent, neededGuest, pinGuest, projectGuest, queueGuest, queueWorkspaceEdit,
-	readGuest, syncGuest, type GuestCache,
+	placeGuest, readGuest, savePersonal, syncGuest, type GuestCache,
 } from "./GuestCache"
 import { managedAccount, managedGrants } from "./managed-session"
 import { Records } from "./ResourceSharing"
@@ -28,7 +28,7 @@ const Frame = function ({ copy, entry, chain = [], embedded, allowed, changed }:
 	if (chain.includes(entry.id) || chain.length >= 6) return <p>Nested view unavailable.</p>
 	const mutate = async function (mutation: Mutation) {
 		try {
-			await queueGuest(copy.id, entry.key, mutation)
+			await queueGuest(copy, entry.key, mutation)
 			setError("")
 			changed()
 		} catch (error) {
@@ -45,7 +45,9 @@ const Frame = function ({ copy, entry, chain = [], embedded, allowed, changed }:
 	// Standalone embeds resolve independently against the recipient catalog.
 	const inputs = content.inputs.filter((i) => !allowed || allowed.has(i.source))
 		.map((i) => ({ ...i, writable: i.writable && (!allowed || allowed.get(i.source) === true) }))
-	const program = content.program ?? copy.personal[entry.key]
+	const repair = copy.personal[entry.key] &&
+		(copy.personalDefinition?.[entry.key] ?? "") !== (content.inputs[0]?.definition ?? "")
+	const program = content.program ?? (repair ? undefined : copy.personal[entry.key])
 	const rows = entry.kind === "records" && content.inputs[0]
 	const isolated = program && <Isolated
 		key={JSON.stringify([entry.key, entry.version, program, inputs.map((i) => [i.name, i.writable])])}
@@ -63,8 +65,13 @@ const Frame = function ({ copy, entry, chain = [], embedded, allowed, changed }:
 		}}
 	/>
 	return <>
+		{repair && <p>The owner changed the app’s fields. Your personal view is saved.
+			Review it below before using it with the updated records.</p>}
 		{isolated}
-		{rows && <Records fields={rows.fields} input={rows} builtin={rows.builtin} mutate={mutate} />}
+		{rows && inputs.map((input) => <div key={input.name}>
+			{inputs.length > 1 && <h3>{input.name === "self" ? entry.title : input.name}</h3>}
+			<Records fields={input.fields} input={input} inputs={inputs} builtin={input.builtin} mutate={mutate} />
+		</div>)}
 		{error && <p className="danger">{error}</p>}
 	</>
 }
@@ -180,6 +187,12 @@ export const GuestWorkspace = function ({ workspace, invite }: { workspace: stri
 			setError(failure(e))
 		}
 	}
+	const place = async function (operation: string, destination?: string) {
+		try {
+			await placeGuest(workspace, operation, destination)
+			await connect()
+		} catch (error) { setError(failure(error)) }
+	}
 	return <main className="guest stack">
 		<div className="row between">
 			<a className="brand" href="/">D3</a>
@@ -215,8 +228,12 @@ export const GuestWorkspace = function ({ workspace, invite }: { workspace: stri
 				{neededGuest(copy).some((key) => !copy.contents.some((c) => c.key === key)) &&
 					<small>Some content is still waiting to be saved offline.</small>}
 				<Frame copy={copy} entry={selected} changed={() => void connect()} />
-				{selected.kind === "records" && <GuestViewEditor entry={selected}
+				{selected.kind === "records" && <GuestViewEditor entry={selected} key={JSON.stringify(copy.personal[selected.key])}
 					workspace={workspace} personal original={copy.personal[selected.key]} />}
+				{selected.kind === "records" && copy.previousPersonal?.[selected.key] &&
+					<button onClick={() => savePersonal(workspace, selected.key, copy.previousPersonal?.[selected.key])}>
+						Restore previous personal view
+					</button>}
 				{editor && (selected.kind === "records" || (content?.program && selected.generated)) &&
 					<GuestViewEditor key={selected.version} entry={selected} original={content?.program}
 						workspace={workspace} send={send} />}
@@ -226,6 +243,10 @@ export const GuestWorkspace = function ({ workspace, invite }: { workspace: stri
 			{pending.filter((write) => write.error).map((write) => <div key={write.operation} className="card stack">
 				<b>Unsent edit · {write.error}</b>
 				<pre className="app-payload">{JSON.stringify("mutation" in write ? write.mutation : write.action, null, 2)}</pre>
+				{"destinations" in write && write.destinations && (write.destinations.length ?
+					write.destinations.map((option) => <button key={option.id} disabled={busy}
+						onClick={() => place(write.operation, option.id)}>Add to {option.label}</button>) :
+					<button disabled={busy} onClick={() => place(write.operation)}>Check for destinations</button>)}
 				<button onClick={() => discardGuest(workspace, write.operation)}>Discard this edit</button>
 			</div>)}
 			<details>

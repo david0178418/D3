@@ -1,5 +1,6 @@
 import { type Item, type State } from "./shared"
 import { project, applyData } from "./peer-state"
+import { remapImplicitDefinitions } from "./recovery"
 
 // Independent workspaces can have colliding item IDs (e.g. after detaching).
 // Allocate all replacement IDs before rewriting links, including references to
@@ -25,7 +26,11 @@ const remapItem = function (item: Item, id: (key: string) => string, grant: (key
 	switch (item.kind) {
 		case "task":
 			if (item.source) item.source = id(item.source)
-			for (const message of item.messages) if (message.resource) message.resource = id(message.resource)
+			for (const message of item.messages) {
+				if (message.resource) message.resource = id(message.resource)
+				if (message.recover) message.recover = id(message.recover)
+				if (message.appSuggestion?.revise) message.appSuggestion.revise = id(message.appSuggestion.revise)
+			}
 			if (item.proposal) {
 				item.proposal.app = id(item.proposal.app)
 				for (const ref of item.proposal.additions ?? []) ref.id = id(ref.id)
@@ -50,6 +55,7 @@ const remapItem = function (item: Item, id: (key: string) => string, grant: (key
 			break
 		case "data":
 			if (item.replica) break
+			if (item.convertedFrom) item.convertedFrom = id(item.convertedFrom)
 			for (const revision of item.history) {
 				for (const { values } of revision.rows) {
 					if (typeof values.resourceId === "string" && typeof values.viewId === "string") {
@@ -70,6 +76,7 @@ export const combineWorkspaces = function (target: State, source: State) {
 	applyData(imported, project(source))
 	const id = replacements(target.items.map((i) => i.id), imported.items.map((i) => i.id))
 	const grant = replacements(grantIds(target), grantIds(imported))
+	remapImplicitDefinitions(imported.items, id)
 	for (const item of imported.items) remapItem(item, id, grant)
 	for (const share of imported.shares) {
 		share.id = grant(share.id)

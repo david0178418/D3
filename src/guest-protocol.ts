@@ -1,6 +1,6 @@
 import { z } from "zod"
 import { fieldsSchema, mutationSchema, programSchema, rowSchema } from "./applications"
-import { embeddedRefs } from "./resource-protocol"
+import { destinations, embeddedRefs, fieldBases } from "./resource-protocol"
 import { imageSchema, imagesSchema, invitationSchema, viewSchema } from "./shared"
 
 const id = z.uuid()
@@ -25,7 +25,11 @@ export type InvitationRequest = z.infer<typeof invitationRequest>
 
 const guestWrite = z.strictObject({
 	key, version, source: id, operation: id, mutation: mutationSchema,
-})
+	definition: id.optional(), destination: id.optional(),
+	bases: fieldBases.optional(),
+}).refine(({ bases, mutation }) => !bases?.length || (mutation.op === "update" &&
+	new Set(bases.map((b) => b.field)).size === bases.length &&
+	bases.every((b) => Object.hasOwn(mutation.values, b.field))))
 export type GuestWrite = z.infer<typeof guestWrite>
 // The workspace editor has a finite operation set. No owner action or
 // provider request is accepted through this protocol.
@@ -64,6 +68,7 @@ const entry = access.extend({
 export type GuestEntry = z.infer<typeof entry>
 const input = z.object({
 	name: z.string(), source: id, writable: z.boolean(), fields: fieldsSchema,
+	definition: id.optional(),
 	builtin: z.enum(["document", "chart", "list"]).optional(),
 	rows: z.array(z.union([rowSchema, rowSchema.extend({ values: z.strictObject({ image: imageSchema }) })])).max(500),
 })
@@ -82,6 +87,9 @@ export const visitResult = z.object({
 	catalog: z.array(entry),
 	contents: z.array(content),
 	selected: key.optional(),
-	receipt: z.object({ operation: id, assigned: id.optional() }).optional(),
+	receipt: z.object({
+		operation: id, assigned: id.optional(), version: version.optional(), changed: z.boolean().optional(),
+	}).optional(),
+	placement: z.object({ operation: id, destinations }).optional(),
 })
 export type Visit = z.infer<typeof visitResult>

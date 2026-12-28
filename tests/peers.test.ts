@@ -2,8 +2,13 @@ import { expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { createApplication } from "../src/app-domain"
+import { beginBuild, createApplication, finishBuild, manageApp } from "../src/app-domain"
+import { stage } from "../src/app-evolution"
+import { historyView } from "../src/app-history"
 import { records, sourceRows } from "../src/bindings"
+import { readInputs } from "../src/grants"
+import { combineWorkspaces } from "../src/peer-join"
+import { restoreOwner } from "../src/recovery"
 import { resource } from "../src/task-run"
 import { maintain } from "../src/domain"
 import { applyData, capture, checksum, conflicts, reconcile, type Snapshot } from "../src/peer-state"
@@ -292,6 +297,51 @@ test("merging app record histories preserves independent fields and refuses to r
 	} finally { net.close() }
 })
 
+test.each(["recovery", "join"])("%s preserves owned and connected fields pinned before a rename", (path) => {
+	const source: State = { items: [], devices: [], shares: [], presets: [], detailed: false, policy: { archiveDays: 0 } }
+	const fields = [{ name: "label", type: "string" as const }]
+	const program = { html: "", css: "", js: "void 0" }
+	const groceries = createApplication(source, { title: "List", fields, program, records: [{ label: "Milk" }] }, 1)
+	const archive = createApplication(source, { title: "Archive", fields, program, records: [{ label: "Eggs" }] }, 1)
+	if (!groceries.data || !archive.data) throw Error("Missing data")
+	const overview = createApplication(source, {
+		title: "Overview", fields, program, records: [{ label: "Today" }],
+	}, 1, [
+		{ id: groceries.data, name: "source1", access: "read" },
+		{ id: archive.data, name: "source2", access: "read" },
+	])
+	const { job } = beginBuild(source, {
+		op: "build", app: overview.id, model: "local", prompt: "Make this compact",
+		references: overview.bindings, revision: "reviewed",
+	}, 2)
+	const task = source.items.find((item) => item.id === job.id)
+	if (task?.kind !== "task") throw Error("Missing review")
+	finishBuild(source, task, job, { title: overview.title, fields, program, reply: "Compact", records: [] }, 3)
+	if (!task.proposal) throw Error("Missing revision")
+	manageApp(source, { op: "review", task: task.id, proposal: task.proposal.id, apply: true, revision: "reviewed" }, 4)
+	// The first explicit definition keeps the old data ID after evolution.
+	// Unlike unversioned inputs, it must stay fixed through a copy.
+	source.items = stage(source.items, {
+		id: crypto.randomUUID(), app: archive.id, version: 1, bindingCount: 0,
+		fields: [{ name: "product", type: "string" }], program,
+		plan: { title: archive.title, at: 1, stamp: "reviewed",
+			change: { mode: "revise", mappings: [{ from: "label", to: "product" }] } },
+	}, 5).items
+	const target = structuredClone(source)
+	if (path === "join") combineWorkspaces(target, source)
+	else restoreOwner(target, {
+		...source, workspaceId: crypto.randomUUID(), checkpoint: crypto.randomUUID(), settings: false, revision: "reviewed",
+	})
+	const copy = target.items.find((item) => item.kind === "application" && item.title === overview.title && item.id !== overview.id)
+	if (copy?.kind !== "application") throw Error("Missing copied layout")
+	expect(copy.data).not.toBe(overview.data)
+	expect(copy.bindings[0]?.id).not.toBe(groceries.data)
+	expect(copy.bindings[1]?.id).not.toBe(archive.data)
+	expect(historyView(target.items, copy, 1).works).toBeTrue()
+	const inputs = readInputs(target.items, [{ id: copy.id, version: 2 }])
+	expect(inputs.map((input) => input.rows[0]?.values)).toEqual([{ label: "Today" }, { label: "Milk" }, { label: "Eggs" }])
+})
+
 test("an interrupted attachment transfer never publishes a partial copy and resumes on reconnect", async () => {
 	const net = network()
 	try {
@@ -313,6 +363,132 @@ test("an interrupted attachment transfer never publishes a partial copy and resu
 		const item = restored.state.items.find((entry) => entry.id === comparison.id)
 		if (item?.kind !== "resource") throw Error("Attachment transfer failed")
 		expect(item.history).toEqual(comparison.history)
+	} finally { net.close() }
+})
+
+// Use the real local transformation with a fixed model proposal.
+const reviseGroceries = function (workspace: PeerWorkspace, id: string, name: string) {
+	workspace.commit((draft) => {
+		const app = draft.items.find((item) => item.id === id)
+		if (app?.kind !== "application") throw Error("Missing app")
+		draft.items = stage(draft.items, {
+			id: crypto.randomUUID(), app: id, version: app.history.length, bindingCount: app.bindings.length,
+			fields: [{ name: "label", type: "string" }, { name: "checked", type: "boolean" },
+				{ name, type: "string", optional: true }],
+			program: { html: "", css: "", js: "void row.values." + name },
+			plan: { title: app.title, at: 1, stamp: "reviewed", change: {
+				mode: "revise", mappings: [{ from: "done", to: "checked" }],
+			} },
+		}, 2).items
+	})
+}
+
+test("a field revision and an old-layout edit travel through a third desktop as one usable app", async () => {
+	const net = network()
+	try {
+		const a = net.start("a")
+		let b = net.start("b")
+		const c = net.start("c")
+		const origin = a.current()
+		const app = origin.commit((draft) => createApplication(draft, {
+			title: "Groceries", fields: [{ name: "label", type: "string" }, { name: "done", type: "boolean" }],
+			records: [{ label: "Milk", done: false }], program: { html: "", js: "void row.values.done", css: "" },
+		}, 1))
+		if (!app.data) throw Error("Missing app data")
+		b.links.add(a.desktopId)
+		await b.tick()
+		c.links.add(b.desktopId)
+		await c.tick()
+		reviseGroceries(origin, app.id, "aisle")
+		edit(c.current(), app.data, { done: true })
+		await b.tick()
+		await c.tick()
+		c.replay()
+		b.stop()
+		b = net.start("b")
+		b.links.add(a.desktopId)
+		await b.tick()
+		for (const host of [a, b, c]) {
+			const state = host.current().state
+			const { row, list } = first(state, app.data)
+			if (list.kind !== "data") throw Error("Lost app data")
+			const root = state.items.find((item) => item.id === app.id)
+			if (root?.kind !== "application") throw Error("Lost app")
+			expect(root.schemas?.at(-1)?.definition).toBe(list.definitions?.at(-1)?.id)
+			expect(root.history.at(-1)?.js).toContain("aisle")
+			expect(list.fields.map((field) => field.name)).toContain("aisle")
+			expect(row.values).toEqual({ label: "Milk", checked: true })
+			expect((await host.status()).local[0]?.conflicts).toEqual([])
+		}
+	} finally { net.close() }
+})
+
+test("conflicting app revisions keep code and fields together across recovery, restart and stale retries", async () => {
+	const net = network()
+	try {
+		const a = net.start("a")
+		let b = net.start("b")
+		const origin = a.current()
+		const app = origin.commit((draft) => createApplication(draft, {
+			title: "Groceries", fields: [{ name: "label", type: "string" }, { name: "done", type: "boolean" }],
+			records: [{ label: "Milk", done: false }], program: { html: "", js: "void row.values.done", css: "" },
+		}, 1))
+		if (!app.data) throw Error("Missing app data")
+		const unrelated = groceries(origin)
+		b.links.add(a.desktopId)
+		await b.tick()
+		reviseGroceries(origin, app.id, "aisle")
+		reviseGroceries(b.current(), app.id, "store")
+		for (const host of [a, b]) host.current().commit((draft) => {
+			const item = draft.items.find((entry) => entry.id === app.id)
+			if (item?.kind !== "application") throw Error("Missing revised app")
+			draft.shares.push({
+				id: crypto.randomUUID(), mode: "application", item: app.id, permissions: [], codeHash: "private",
+				version: 2, views: [{ id: app.id, version: 2 }], expires: 1e13, recipient: item.history.at(-1)?.js,
+			})
+		})
+		edit(b.current(), unrelated, { done: true })
+		await b.tick()
+		expect(first(origin.state, unrelated).row.values.done).toBe(true)
+		const active = origin.state.items.find((item) => item.id === app.id)
+		if (active?.kind !== "application") throw Error("Missing revised app")
+		expect(origin.state.shares.map((share) => share.recipient)).toEqual([active.history.at(-1)?.js])
+		const pending = (await b.status()).local[0]?.conflicts
+		expect(pending).toHaveLength(1)
+		const change = pending?.[0]
+		if (!change) throw Error("Missing revision choice")
+		const choice = change.choices.findIndex((value) => value.includes("aisle"))
+		expect(choice).toBeGreaterThanOrEqual(0)
+		const review = { id: origin.id, key: change.key, revision: change.revision }
+		await b.settings({ op: "recover", ...review, choice: 1 - choice })
+		await b.settings({ op: "resolve", ...review, choice })
+		await b.tick()
+		b.stop()
+		b = net.start("b")
+		b.links.add(a.desktopId)
+		await b.tick()
+		const restored = b.current().state.items.find((item) => item.title === "Groceries (recovered)")
+		if (restored?.kind !== "application" || !restored.data) throw Error("Lost independent copy")
+		expect(restored.history.at(-1)?.js).toContain("store")
+		const root = b.current().state.items.find((item) => item.id === app.id)
+		if (root?.kind !== "application") throw Error("Lost app")
+		expect(root.history.at(-1)?.js).toContain("aisle")
+		edit(b.current(), app.data, { aisle: "Dairy" })
+		await b.tick()
+		const id = app.data
+		origin.commit((draft) => {
+			const { list, row } = first(draft, id)
+			writeSource(list, crypto.randomUUID(), {
+				op: "remove", name: "self", id: row.id, version: row.version,
+			}, 20, id)
+		})
+		b.replay()
+		await b.tick()
+		const data = b.current().state.items.find((item) => item.id === id)
+		if (data?.kind !== "data") throw Error("Missing data")
+		expect(records(data)).toEqual([])
+		expect(first(b.current().state, restored.data).row.values.label).toBe("Milk")
+		expect((await b.status()).local[0]?.conflicts).toEqual([])
 	} finally { net.close() }
 })
 

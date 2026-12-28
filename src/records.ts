@@ -1,7 +1,8 @@
-import { type AppRequest, type AppRow, type ViewPath, matches, type Mutation } from "./applications"
+import { type AppRequest, type AppRow, type ViewPath, fieldsFor, withDefaults, validRows, matches, type Mutation } from "./applications"
 import type { Delivery } from "./resource-protocol"
 import { canEdit, Denied, legacyValues, sourceFields, sourceRows } from "./bindings"
 import { latest, type DataResource, type Share, type Item, type Resource, viewSchema } from "./shared"
+import { definitionAt, collectionOf, projectMutation } from "./layout-data"
 import { resolvePath } from "./grants"
 import { digest } from "./storage"
 
@@ -28,8 +29,14 @@ const independentPatch = function (source: DataResource | Resource, row: AppRow,
 			const change = source.history[i]
 			if (change?.removed === row.id) return false
 			const prior = change?.rows.find((r) => r.id === row.id)
+			if (!prior && change?.reset) return false
 			if (!prior) continue
-			if (keys.some((key) => prior.values[key] !== row.values[key])) return false
+			const fields = fieldsFor(definitionAt(source, i + 1), row.collection)
+			if (keys.some((key) => {
+				const field = fieldsFor(source, row.collection)?.find((f) => f.name === key)
+				const original = fields?.find((f) => field?.id ? f.id === field.id : f.name === key)
+				return !original || original.type !== field?.type || prior.values[original.name] !== row.values[key]
+			})) return false
 			if (prior.version === mutation.version) return true
 		}
 	} else {
@@ -60,9 +67,13 @@ const changedRows = function (
 		// An interrupted insert may be retried against another full replica.
 		// Derive the row identity from the operation so both receipts agree.
 		if (rows.some(r => r.id === operation)) throw new Denied("This record already exists.")
-		return [...rows, { id: operation, version: 1, values: mutation.values }]
+		const collection = collectionOf(mutation.name)
+		const fields = source.kind === "data" ? fieldsFor(source, mutation.name) : sourceFields(source)
+		if (!fields) throw new Denied("Choose an available collection.")
+		return [...rows, { id: operation, version: 1, values: withDefaults(fields, mutation.values),
+			...(collection && { collection }) }]
 	}
-	const row = rows.find((r) => r.id === mutation.id)
+	const row = rows.find((r) => r.id === mutation.id && r.collection === collectionOf(mutation.name))
 	if (!row)
 		throw new RecordConflict(
 			"Conflict. This record changed or was removed. Review the latest value and retry.",
@@ -121,7 +132,15 @@ export const writeRecord = function (items: Item[], request: AppRequest, now: nu
 	const { operation, mutation } = write
 	const target = resolvePath(items, path, share, now).find((b) => b.name === mutation.name)
 	if (!target?.writable || !target.source) throw new Denied("Edit access denied for this item.")
-	writeSource(target.source, operation, mutation, now, path)
+	const mapped = target.source.kind === "data" ? projectMutation(target.source, mutation, target.definition) : mutation
+	writeSource(target.source, operation, mapped, now, path, [], "resource", { mutation })
+}
+
+export const writeFingerprint = function (
+	scope: ViewPath | string, mutation: Mutation, bases: Delivery["bases"] = [], definition?: string, destination?: string,
+) {
+	if (definition || destination) return digest(JSON.stringify([scope, mutation, bases, definition, destination]))
+	return digest(JSON.stringify(bases.length ? [scope, mutation, bases] : [scope, mutation]))
 }
 
 export const writeSource = function (
@@ -132,10 +151,12 @@ export const writeSource = function (
 	scope: ViewPath | string,
 	bases: Delivery["bases"] = [],
 	receipt: "resource" | "workspace" = "resource",
+	intent?: { mutation: Mutation; bases?: Delivery["bases"]; definition?: string; destination?: string },
 ) {
 	if (!canEdit(source)) throw new Denied("Edit access denied for this item.")
 	// Keep the original view-path receipt format for existing applications.
-	const fingerprint = digest(JSON.stringify(bases.length ? [scope, mutation, bases] : [scope, mutation]))
+	const fingerprint = writeFingerprint(scope, intent?.mutation ?? mutation, intent ? intent.bases : bases,
+		intent?.definition, intent?.destination)
 	const prior = source.receipts?.find((r) => r.operation === operation)
 	if (prior) {
 		if (prior.digest !== fingerprint) throw new Denied("Conflict. This operation ID was already used.")
@@ -145,7 +166,9 @@ export const writeSource = function (
 	const next = changedRows(source, before, mutation, bases, operation)
 	if (source.kind === "data" && source.replica?.builtin) validatedView(source.replica.builtin, next)
 	const fields = sourceFields(source)
-	if (!next.every((r) => matches(fields, r.values)))
+	if (source.kind === "data" && !validRows(source, next))
+		throw new Denied("Invalid record. Check the fields and linked entries. Move related entries before removing their parent.")
+	if (source.kind === "resource" && !next.every((r) => !r.collection && matches(fields, r.values)))
 		throw new Denied("Invalid record. Check the field names and value types.")
 	// Keep the small-workspace host responsive even if a program writes in a loop.
 	if (JSON.stringify(source).length + JSON.stringify(next).length > 16_000_000)

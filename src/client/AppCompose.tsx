@@ -7,7 +7,7 @@ import type { Reference } from "../applications"
 import { canBind, canEdit, catalog, modelContext } from "../bindings"
 import { personalContext } from "../personal-views"
 import { isRoot, viewChoices } from "../resource-views"
-import type { Action, Application, Item, Workspace } from "../shared"
+import type { Action, Application, Item, Resource, Workspace } from "../shared"
 import type { History } from "../conversation"
 import { HistoryPreview } from "./HistoryPreview"
 import { useRemoteChoices } from "./Selective"
@@ -66,7 +66,7 @@ type Inputs = {
 	request: Build
 	w: Workspace
 	inputs: Reference[]
-	app?: Application
+	app?: Application | Resource
 	change: (next: Reference[]) => void
 	setOwner: (id?: string) => void
 }
@@ -276,7 +276,7 @@ export const AppInputs = function ({ w, provider, inputs, change, request, app, 
 			.toLowerCase()
 			.includes(search.trim().toLowerCase()),
 	)
-	const name = nextAlias(request.references, app)
+	const name = nextAlias(request.references, app?.kind === "application" ? app : undefined)
 	const add: Add = function (id, access) {
 		if (!name) return
 		change([...inputs, { id, name, access }])
@@ -383,17 +383,18 @@ type Review = {
 	w: Workspace
 	request: Build
 	history?: History
-	app?: Application
+	app?: Application | Resource
 	approve: (selectSkills: boolean) => void
 	busy: boolean
 }
 
 export const AppReview = function ({ w, provider, request, history, app, approve, busy }: Review) {
 	const [selectSkills, setSelectSkills] = useState(true)
+	const layout = app?.kind === "application" ? app : undefined
 	let context: ReturnType<typeof modelContext>
 	try {
 		context = request.personalFor
-			? personalContext(w.items, request.personalFor, app, request.references)
+			? personalContext(w.items, request.personalFor, layout, request.references)
 			: modelContext(w.items, request.references, app)
 	} catch (e) {
 		return <p className="danger">{e instanceof Error ? e.message : "Check your inputs before continuing."}</p>
@@ -403,7 +404,7 @@ export const AppReview = function ({ w, provider, request, history, app, approve
 	const sharedRecords =
 		(owner?.kind === "application" && owner.received) ||
 		request.references.some((ref) => w.items.some((i) => i.kind === "data" && i.id === ref.id && i.replica))
-	const additions = request.references.slice(app?.bindings.length ?? 0).filter((r) => r.access !== "model")
+	const additions = request.references.slice(layout?.bindings.length ?? 0).filter((r) => r.access !== "model")
 	return (
 		<>
 			<p>
@@ -433,6 +434,7 @@ export const AppReview = function ({ w, provider, request, history, app, approve
 						<details key={source.name}>
 							<summary>
 								{source.title} · <b>{accessLabel[source.access]}</b>
+								{source.total && ` · AI sees the first ${source.records.length} of ${source.total} entries`}
 								{previous && additions.some((r) => r.name === source.name) && " · New input"}
 							</summary>
 							<pre className="app-payload">{JSON.stringify(source, null, 2)}</pre>
@@ -470,7 +472,7 @@ export const AppReview = function ({ w, provider, request, history, app, approve
 			)}
 			<p>
 				{previous
-					? "You’ll review the proposed revision before applying it. Saved records stay in place."
+					? "You’ll preview the proposal and see how it affects your entries before applying it."
 					: request.personalFor
 						? "Both layouts stay together in your workspace. The original layout stays in place."
 						: "Choose Save app to keep it if you delete this conversation."}

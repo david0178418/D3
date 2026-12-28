@@ -1,30 +1,11 @@
-import { canEdit, Denied, sourceFields } from "./bindings"
-import { resolvePath } from "./grants"
-import { type OwnerWrite, ownerWriteSchema, ownerActionSchema, projectOwnerAction } from "./owner-protocol"
+import { Denied } from "./bindings"
+import { ownerSource, replay } from "./delivery"
+import { ownerWriteSchema, ownerActionSchema, projectOwnerAction } from "./owner-protocol"
 import { writeSource } from "./records"
 import type { State } from "./shared"
 import { digest, type OwnerCommit, type storage } from "./storage"
 
 export class MissingHistory extends Denied {}
-
-const writable = function (items: State["items"], request: OwnerWrite, now: number) {
-	const { path, source, mutation, fields } = request
-	const item = items.find((i) => i.id === source)
-	if ((item?.kind !== "resource" && item?.kind !== "data") || !canEdit(item))
-		throw new Denied("This item is missing or no longer editable.")
-	if (path) {
-		const binding = resolvePath(items, path).find((b) => b.name === mutation.name)
-		if (!binding?.writable || binding.source !== item)
-			throw new Denied("The view's access or binding changed. Reopen it.")
-	} else if (item.kind !== "resource" || mutation.name !== "self") {
-		throw new Denied("Open this record through its application.")
-	}
-	if (item.kind === "data" && item.replica && item.replica.expires <= now)
-		throw new Denied("This invitation has expired.")
-	if (JSON.stringify(sourceFields(item)) !== JSON.stringify(fields))
-		throw new Denied("The field definitions changed. Review the latest records.")
-	return item
-}
 
 export const saveOwnerChange = function (
 	path: "/owner-write" | "/owner-action",
@@ -43,7 +24,7 @@ export const saveOwnerChange = function (
 		throw new MissingHistory("The desktop no longer has this workspace history. Review before restoring changes.")
 	// Re-pairing changes credentials but must not invalidate an existing receipt.
 	// Re-authorize before returning any record metadata, even for a retry.
-	if ("mutation" in request) writable(state.items, request, now)
+	if ("mutation" in request) ownerSource(state.items, request, now)
 	const fingerprint = digest(JSON.stringify([path, checkpoint, intent]))
 	const prior = store.receipt(operation)
 	if (prior) {
@@ -55,8 +36,8 @@ export const saveOwnerChange = function (
 	return commit(
 		(draft) => {
 			if ("action" in request) return projectOwnerAction(draft, request, now)
-			const source = writable(draft.items, request, now)
-			const mutation = request.mutation
+			const source = ownerSource(draft.items, request, now)
+			const { mutation, bases } = replay(source, request)
 			const assigned =
 				mutation.op !== "insert" && source.kind === "data"
 					? source.replica?.aliases?.find((alias) => alias.local === mutation.id)?.assigned
@@ -68,7 +49,7 @@ export const saveOwnerChange = function (
 				target,
 				now,
 				request.path ?? source.id,
-				request.bases,
+				bases,
 				"workspace",
 			)
 			const upstream =

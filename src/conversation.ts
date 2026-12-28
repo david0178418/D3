@@ -1,5 +1,5 @@
 import { Denied } from "./bindings"
-import type { Item, Task } from "./shared"
+import { latest, type Application, type Item, type Resource, type Task } from "./shared"
 
 export type MessageText = Pick<Task["messages"][number], "role" | "text">
 export type History = { messages: MessageText[]; omitted: number }
@@ -28,11 +28,19 @@ export const reviewedHistory = function (task: Task, through: number | undefined
 	return recentMessages(task.messages, 20_000)
 }
 
-// A conversational answer can follow an app without replacing the revision target.
+export const editableList = function (item: Resource) {
+	return !item.fixed && !item.choice && !item.defaultView && latest(item).kind === "list"
+}
+
+// A conversational answer can follow an app or checklist without replacing
+// its revision target. Never turn an immutable snapshot into an editable app.
 export const conversationApp = function (items: readonly Item[], task: Task) {
-	const apps = new Map(items.flatMap((item) =>
-		item.kind === "application" && !item.received && !item.defaultView ? [[item.id, item] as const] : [],
-	))
+	const apps = new Map<string, Application | Resource>()
+	for (const item of items) {
+		if ((item.kind === "application" && !item.received && !item.defaultView) ||
+			(item.kind === "resource" && editableList(item)))
+			apps.set(item.id, item)
+	}
 	const id = task.messages.findLast((m) => m.resource && apps.has(m.resource))?.resource ?? task.source
 	return id ? apps.get(id) : undefined
 }

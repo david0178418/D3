@@ -555,6 +555,7 @@ const openWorkspace = function (store: Store, name: string, desktopId: string, i
 				desktopId,
 				workspaces: registry.index(),
 				sharedIds: sharedItemIds(state),
+				workspaceGuests: state.invitations?.some((g) => g.scope === "workspace" && !g.revoked && (!g.expires || g.expires > now)),
 				companionOrigin: managed.enabled ? managed.origin : undefined,
 				canImport: desktop && canImport(state),
 				workspaceId: store.workspaceId,
@@ -760,7 +761,7 @@ const dispatch = async function (req: Request, path: string, isLocal: boolean, b
 	const requested = req.headers.get("x-d3-workspace")
 	const hello = { desktopId, capabilities: supported }
 	const desktop = isLocal && key === desktopKey
-	const legacyGuest = path === "/guest/resource" || path === "/guest" || path === "/guest/changes" || path === "/guest/application"
+	const legacyGuest = path === "/guest" || path === "/guest/changes"
 	const protocol: unknown = version && JSON.parse(version)
 	const common = negotiate(protocol)
 	if (!common && (version || (!desktop && !legacyGuest))) throw new Paused(updateNeeded)
@@ -789,7 +790,7 @@ const dispatch = async function (req: Request, path: string, isLocal: boolean, b
 		const found = registry.list().find(w => w.id === requested)
 		if (!found) return json({ error: "Workspace unavailable here. Reconnect or choose another workspace.", missingWorkspace: true }, 404)
 		workspace = found
-	} else if (legacyGuest) {
+	} else if (legacyGuest || path === "/guest/resource" || path === "/guest/application") {
 		const { id } = z.object({ id: z.uuid() }).parse(body)
 		workspace = registry.list().find(w => w.state.shares.some(s => s.id === id) || w.state.endedShares?.some(s => s.id === id)) ?? workspace
 	}

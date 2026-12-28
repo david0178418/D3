@@ -1,5 +1,5 @@
 import { Snooze } from "./Snooze"
-import { conversationApp } from "../conversation"
+import { conversationApp, editableList } from "../conversation"
 import { deletionSet, isRoot, referenceTo } from "../resource-views"
 import { discard, prepare } from "./PreparedActions"
 import { ContentEditor } from "./ContentEditor"
@@ -103,6 +103,27 @@ export const Viewer = function ({ r, w, send, busy, changeRow }: Props & { r: Re
 	)
 }
 
+const ResourceHistory = function ({ r }: { r: Resource }) {
+	const [history, setHistory] = useState(false)
+	return (
+		<>
+			<button onClick={() => setHistory(true)}>
+				<History /> Version history
+			</button>
+			{history && (
+				<Modal title="Version history" close={() => setHistory(false)}>
+					{r.history.map((v, i) => (
+						<details key={i}>
+							<summary>Version {i + 1}</summary>
+							<Tool view={v} />
+						</details>
+					))}
+				</Modal>
+			)}
+		</>
+	)
+}
+
 const ResourceTools = function ({ r, send, busy }: Props & { r: Resource }) {
 	const [preview, setPreview] = useState<{ view: View; base: number }>()
 	const [error, setError] = useState("")
@@ -111,7 +132,6 @@ const ResourceTools = function ({ r, send, busy }: Props & { r: Resource }) {
 	const previous = r.history.at(-2)
 	const [copy, setCopy] = useState(false)
 	const [name, setName] = useState(r.title + " copy")
-	const [history, setHistory] = useState(false)
 	const editable = !r.fixed && !r.choice
 	return (
 		<>
@@ -122,11 +142,7 @@ const ResourceTools = function ({ r, send, busy }: Props & { r: Resource }) {
 						<Copy /> Make a copy
 					</button>
 				)}
-				{previous && (
-					<button onClick={() => setHistory(true)}>
-						<History /> Version history
-					</button>
-				)}
+				{previous && <ResourceHistory r={r} />}
 				{editable && previous && (
 					<button onClick={() => setPreview({ view: previous, base: version })}>
 						<Undo2 /> Undo
@@ -176,16 +192,6 @@ const ResourceTools = function ({ r, send, busy }: Props & { r: Resource }) {
 					>
 						Apply as version {version + 1}
 					</button>
-				</Modal>
-			)}
-			{history && (
-				<Modal title="Version history" close={() => setHistory(false)}>
-					{r.history.map((v, i) => (
-						<details key={i}>
-							<summary>Version {i + 1}</summary>
-							<Tool view={v} />
-						</details>
-					))}
 				</Modal>
 			)}
 			{copy && (
@@ -330,7 +336,15 @@ export const Work = function ({
 	const [options, setOptions] = useState(false)
 	const [composeOpen, setComposeOpen] = useState(false)
 	const [proposal, setProposal] = useState<{ index: number; text: string; active: boolean }>()
-	const suggestion = task?.messages.findLast((message) => message.role === "assistant")?.appSuggestion
+	const [retry, setRetry] = useState<{
+		reply: number
+		requestIndex: number
+		revise: string
+		additions: NonNullable<Task["proposal"]>["additions"]
+	}>()
+	const reply = task?.messages.findLastIndex((message) => message.role === "assistant") ?? -1
+	const editing = retry?.reply === reply ? retry : undefined
+	const suggestion = editing ?? task?.messages[reply]?.appSuggestion
 	const original = suggestion && task?.messages[suggestion.requestIndex]
 	const pending = original?.role === "you" ? suggestion : undefined
 	const saved = proposal && proposal.index === pending?.requestIndex ? proposal : undefined
@@ -344,6 +358,18 @@ export const Work = function ({
 		if (pending && original) setProposal({ index: pending.requestIndex, text: saved?.text ?? original.text, active })
 	}
 	const editor = useRef<HTMLTextAreaElement>(null)
+	const target = task && conversationApp(w.items, task)
+	const preview = task?.proposal
+	const requestIndex = task?.messages.findLastIndex((m) => m.build) ?? -1
+	const request = task?.messages[requestIndex]
+	// Keep a pending chat draft separate. A corrected request still needs a
+	// fresh review of the current records, permissions and provider.
+	const revise = preview && request && target?.id === preview.app ? function () {
+		setRetry({ reply, requestIndex, revise: preview.app, additions: preview.additions })
+		setProposal({ index: requestIndex, active: true, text: request.text })
+		setComposeOpen(true)
+		requestAnimationFrame(() => editor.current?.focus())
+	} : undefined
 	const add = function (text: string) {
 		const next = draft ? draft + "\n\n" + text : text
 		if (next.length > 8000) return false
@@ -403,6 +429,7 @@ export const Work = function ({
 	const last = item.kind === "task" ? item.messages.findLast((m) => m.resource) : undefined
 	const source = item.kind === "task" ? find(last?.resource ?? item.source) : resource
 	const view = current ?? (resource && !resource.defaultView ? resource : undefined)
+	const list = view?.kind === "resource" && editableList(view)
 	const owner = root ?? resource
 	const noun = itemNoun(item.kind === "live" ? resource : item)
 	const data = root?.kind === "application" && w.items.find((i) => i.id === root.data)
@@ -545,15 +572,17 @@ export const Work = function ({
 						{root && <RecordPrompt w={w} reload={props.reload} item={root} />}
 						{canCompose && (
 							<button className="plain" onClick={() => setComposeOpen(!composeOpen)}>
-								<MessagesSquare /> {composeOpen ? "Close composer" : "Start a new conversation with this " + noun}
+								<MessagesSquare /> {composeOpen ? "Close composer" : list
+									? "Customize this list or ask a question"
+									: "Start a new conversation with this " + noun}
 							</button>
 						)}
 					</div>
 					{canCompose && (
 						<div hidden={!composeOpen}>
 							<small className="new-conversation">
-								{view.kind === "application"
-									? "Ask for a change to this app. You’ll review any proposed changes before applying them."
+								{view.kind === "application" || list
+									? "Ask for a change to this " + noun + ". You’ll review any proposed changes before applying them."
 									: view.fixed
 										? "This snapshot stays unchanged. New results appear in a separate conversation."
 										: "New results appear in a separate conversation. Edits to the original apply everywhere it’s used."}
@@ -587,8 +616,14 @@ export const Work = function ({
 						</button>
 					)}
 					{item.messages.map((m, i) => {
+						// The build stores its approved prompt independently. Don't show
+						// the same request twice unless it was edited before approval.
+						const accepted = item.messages[i - 1]?.appSuggestion
+						if (m.build && accepted && item.messages[accepted.requestIndex]?.text === m.text) return null
 						const linked = w.items.find((i) => i.id === m.resource)
+						const recover = m.recover ? w.items.find((i) => i.id === m.recover) : undefined
 						const result = linked?.kind === "application" ? linked : resolveResource(w.items, linked)
+						const earlier = m !== last && (result?.kind === "application" || result?.id === last?.resource)
 						return (
 							<div key={i} className="stack conversation-message">
 								<div className={"message " + m.role}>
@@ -623,7 +658,10 @@ export const Work = function ({
 										</details>
 									)}
 								</div>
-								{result && (result.defaultView || (result.kind === "application" && m !== last) ? (
+								{recover?.kind === "application" && !recover.received && !recover.defaultView &&
+									<ApplicationTools {...props} app={recover} historyOnly />}
+								{recover?.kind === "resource" && editableList(recover) && <ResourceHistory r={recover} />}
+								{result && (result.defaultView || earlier ? (
 									<button className="plain" onClick={() => open(result.id)}>
 										{result.title} <ChevronRight />
 									</button>
@@ -676,15 +714,17 @@ export const Work = function ({
 					{draft && (running || item.proposal) && (
 						<small>Your unsent draft will be here when this conversation is ready.</small>
 					)}
-					{item.proposal && <ReviewRevision {...props} task={item} />}
+					{item.proposal && <ReviewRevision {...props} task={item} revise={revise} />}
 					{!running && !item.life.settledAt && !item.proposal && (
 						<div hidden={example && !composeOpen && !preparing}>
 							<Compose
+								key={editing?.reply}
 								{...props}
 								task={item}
 								source={source}
-								app={conversationApp(w.items, item)}
+								app={target}
 								draft={{
+									additions: editing?.additions,
 									text: draft, change: setDraft, editor, side: side.start, suggestion: pending, preparing,
 									prepare: prepareApp,
 									clearSubmitted: () => setConversation(current => current === draft ? "" : current),

@@ -3,9 +3,12 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { AppRow, Mutation, Values } from "../src/applications"
+import { stage } from "../src/app-evolution"
 import { records } from "../src/bindings"
 import { change, maintain } from "../src/domain"
 import { readInputs } from "../src/grants"
+import { serveInvitations, visit } from "../src/guest-host"
+import { applyData, capture, reconcile } from "../src/peer-state"
 import { resolveEmbedded, viewRevision } from "../src/resource-views"
 import { RecordConflict, writeRecord } from "../src/records"
 import {
@@ -195,6 +198,122 @@ test("lost insert confirmation survives both restarts and remaps dependent updat
 		{ ...task, label: "Eggs" },
 		{ label: "Milk", due: "Tuesday", done: true },
 	])
+})
+
+test("a retry acknowledged by two desktops unblocks the queue without approving a stale delete", () => {
+	const { states, alice, bob, row, deliver, restartBoth, resolve, converged } = workspaces()
+	const { owner } = states()
+	const desktop = crypto.randomUUID()
+	const base = capture(owner, {}, desktop)
+	const other = structuredClone(owner)
+	const original = row()
+	bob(edit(original, { done: true }))
+	bob(remove(row()))
+	expect(deliver(true)).toMatchObject({ status: "saved", row: { version: 2 } })
+	const first = capture(owner, base.ledger, desktop)
+	// The same offline operation reaches a second, independently changed owner.
+	Object.assign(owner, other)
+	alice(edit(original, { label: "Toast" }))
+	expect(deliver(true)).toMatchObject({ status: "saved", row: { version: 3 } })
+	const second = capture(owner, base.ledger, crypto.randomUUID())
+	applyData(owner, reconcile(first, second).data)
+	restartBoth()
+	expect(deliver()).toMatchObject({ status: "saved", row: { id: original.id, version: 2, changed: false } })
+	expect(deliver()).toMatchObject({ status: "conflict", latest: { values: { label: "Toast", done: true } } })
+	resolve(false)
+	expect(converged()).toEqual([{ ...task, label: "Toast", done: true }])
+})
+
+test("a weekly revision maps guest and imported edits, asks where to put new rows and remembers the decision", () => {
+	const { states, bob, row, refresh, deliver, local, restartBoth, converged, resolve } = workspaces()
+	const { owner } = states()
+	const app = owner.items.find((item) => item.kind === "application")
+	if (!app?.data || !owner.shares[0]) throw Error("Missing shopping list")
+	owner.shares[0].expires = Date.now() + 60_000
+	const commit = function <T>(change: (draft: State) => T) { return change(owner) }
+	const invite = serveInvitations(owner, {
+		op: "issue", scope: "view", target: app.id, name: "Guest", access: "edit", conversations: false,
+	}, commit).issued
+	if (!invite) throw Error("Missing guest invitation")
+	const key = "view:" + app.id
+	const guest = { device: crypto.randomUUID(), invite: invite.id, reads: [{ key }] }
+	const cached = visit(owner, { ...guest, code: invite.code }, commit).contents[0]?.inputs[0]
+	if (!cached) throw Error("Missing offline guest records")
+	const original = row()
+	const write = {
+		key, source: cached.source, definition: cached.definition, version: 1, operation: crypto.randomUUID(),
+		mutation: edit(original, { label: "Rye" }),
+	}
+	bob(insert("Milk"))
+	bob(insert("Eggs"))
+	bob(edit(row("Eggs"), { done: true }))
+	bob(edit(original, { done: true }))
+	bob(edit(original, { label: "Toast" }))
+	const change = stage(owner.items, {
+		id: crypto.randomUUID(), app: app.id, version: 1, bindingCount: 0,
+		program: { html: "", css: "", js: "d3.read('weeks')" },
+		fields: [
+			{ name: "item", type: "string" }, { name: "due", type: "string" },
+			{ name: "done", type: "boolean" }, { name: "week", type: "string", references: "weeks" },
+		],
+		plan: {
+			title: app.title, at: 1, stamp: "fixture",
+			change: { mode: "revise", mappings: [{ from: "label", to: "item" }, { to: "week", parentIndex: 0 }] },
+			collections: [{ name: "weeks", fields: [{ name: "name", type: "string" }],
+				records: [{ name: "This week" }, { name: "Next week" }] }],
+		},
+	}, 4)
+	owner.items = change.items
+	const guestResult = visit(owner, { ...guest, write }, commit)
+	expect(guestResult.contents[0]?.inputs[0]?.rows[0]?.values).toMatchObject({ item: "Rye" })
+	expect(visit(owner, { ...guest, write }, commit).receipt).toEqual(guestResult.receipt)
+	// An older client could have mistaken its optimistic v2 for the real v2
+	// that first appeared after the owner changed the app.
+	expect(() => visit(owner, { ...guest, write: {
+		...write, operation: crypto.randomUUID(), mutation: edit({ ...original, version: 2 }, { label: "Stale" }),
+	} }, commit)).toThrow("no confirmed version")
+	const addition = { ...write, operation: crypto.randomUUID(), mutation: insert("Tea") }
+	const choice = visit(owner, { ...guest, write: addition }, commit).placement
+	expect(choice?.destinations.map((d) => d.label)).toEqual(["1. This week", "2. Next week"])
+	const placed = { ...addition, destination: choice?.destinations[0]?.id }
+	expect(visit(owner, { ...guest, write: placed }, commit).receipt?.operation).toBe(placed.operation)
+	refresh()
+	const conflict = deliver()
+	if (conflict.status !== "conflict") throw Error("Expected a destination choice")
+	const destination = conflict.destinations?.[1]?.id
+	if (!destination) throw Error("Missing next week")
+	// A second placement and an edit to that pending row must not block an
+	// unrelated checkmark, even if both desktops restart before it is sent.
+	expect(deliver().status).toBe("conflict")
+	restartBoth()
+	expect(deliver().status).toBe("saved")
+	const updated = states().owner.items.find((item) => item.kind === "data")
+	if (!updated) throw Error("Missing owner records after restart")
+	expect(records(updated).find((record) => record.id === original.id)?.values.done).toBe(true)
+	restartBoth()
+	const operation = local().replica.conflict?.operation
+	if (!operation) throw Error("Missing pending decision")
+	resolveSync(states().recipient, { op: "resolveSync", id: local().app.id, apply: true, operation, destination })
+	const saved = deliver(true)
+	expect(saved.status).toBe("saved")
+	restartBoth()
+	expect(deliver()).toEqual(saved)
+	expect(deliver()).toMatchObject({ status: "conflict", destinations: conflict.destinations })
+	const eggs = local().replica.conflict?.operation
+	if (!eggs) throw Error("Missing second decision")
+	resolveSync(states().recipient, { op: "resolveSync", id: local().app.id, apply: true, operation: eggs, destination })
+	expect(deliver().status).toBe("saved")
+	expect(deliver().status).toBe("saved")
+	expect(deliver()).toMatchObject({
+		status: "conflict", fields: ["label"], latest: { values: { label: "Rye" } },
+	})
+	resolve(false)
+	const final = converged()
+	expect(final.filter((r) => r.item === "Milk")).toEqual([{ item: "Milk", week: destination, done: false, due: "Monday" }])
+	expect(final.find((r) => r.item === "Rye")?.done).toBe(true)
+	expect(final.find((r) => r.item === "Tea")?.week).toBe(placed.destination)
+	expect(final.find((r) => r.item === "Eggs")).toMatchObject({ done: true, week: destination })
+	expect(readInputs(states().recipient.items, [viewRevision(local().app)]).map((i) => i.rows.length)).toEqual([4, 2])
 })
 
 test("a draft spanning an owner refresh merges only when its selected fields are unchanged", () => {

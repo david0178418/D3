@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { fieldsSchema, matches, mutationSchema, programSchema, rowSchema } from "./applications"
+import { collectionsSchema, definitionSchema, fieldsSchema, mutationSchema, programSchema, rowSchema, validRows } from "./applications"
 
 const id = z.uuid()
 const version = z.int().positive()
@@ -21,8 +21,13 @@ export type Connection = z.infer<typeof connection>
 // A queued update can span fields with different acknowledged bases. The
 // owner's version numbers stay separate from optimistic local row versions.
 const base = z.strictObject({ field: z.string().max(40), version })
-const delivery = z.strictObject({ operation: id, mutation: mutationSchema, bases: z.array(base).max(32) })
+export const fieldBases = z.array(base).max(32)
+const delivery = z.strictObject({
+	operation: id, mutation: mutationSchema, bases: fieldBases,
+	definition: id.optional(), destination: id.optional(),
+})
 export type Delivery = z.infer<typeof delivery>
+export const destinations = z.array(z.strictObject({ id, label: z.string().max(240) })).max(500)
 export const exchange = credentials.extend({
 	write: delivery.optional(),
 	seen: z.string().max(64).optional(),
@@ -32,11 +37,14 @@ const conflict = z.strictObject({
 	fields: z.array(z.string().max(40)).max(32),
 	latest: rowSchema.optional(),
 	rejected: z.string().max(500).optional(),
+	destinations: destinations.optional(),
 	mutation: mutationSchema,
 })
 const builtin = z.enum(["document", "list", "chart"]).optional()
 export const replicaSchema = z.object({
 	builtin,
+	definition: id.optional(),
+	layout: definitionSchema.optional(),
 	clock: z.int().nonnegative(),
 	aliases: z.array(z.object({ local: id, assigned: id })).optional(),
 	access: accessSchema,
@@ -52,7 +60,10 @@ export const replicaSchema = z.object({
 			previous: z.array(z.object({ through: version, version })).optional(),
 		}),
 	),
-	pending: z.array(z.object({ operation: id, mutation: mutationSchema, localId: id.optional() })),
+	pending: z.array(z.object({
+		operation: id, mutation: mutationSchema, localId: id.optional(), destination: id.optional(),
+		deferred: z.literal(true).optional(),
+	})),
 	conflict: conflict.optional(),
 })
 export type Replica = z.infer<typeof replicaSchema>
@@ -68,15 +79,16 @@ const snapshot = z
 		expires: z.number(),
 		title: z.string().max(200),
 		fields: fieldsSchema,
+		definition: id.optional(),
+		layout: definitionSchema.optional(),
+		initial: z.strictObject({ id, fields: z.array(id).max(32) }).optional(),
+		collections: collectionsSchema.optional(),
 		rows: z.array(rowSchema).max(500),
 		program: programSchema,
 		missing: z.array(z.string().max(40)).max(100),
 		seen: z.string().max(64),
 	})
-	.refine(
-		({ fields, rows }) =>
-			new Set(rows.map((r) => r.id)).size === rows.length && rows.every((row) => matches(fields, row.values)),
-	)
+	.refine((data) => validRows(data, data.rows))
 export type Snapshot = z.infer<typeof snapshot>
 export const exchangeResult = z.discriminatedUnion("status", [
 	snapshot,
@@ -91,6 +103,7 @@ export const exchangeResult = z.discriminatedUnion("status", [
 		status: z.literal("conflict"),
 		latest: rowSchema.optional(),
 		rejected: z.string().max(500).optional(),
+		destinations: destinations.optional(),
 		fields: z.array(z.string().max(40)).max(32),
 	}),
 ])

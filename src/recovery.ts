@@ -18,6 +18,21 @@ export const restoreSchema = z.strictObject({
 })
 export type Restore = z.infer<typeof restoreSchema>
 
+// Before the first field change a layout identifies the implicit definition
+// by its data ID. Once definitions exist their IDs are permanent, even when
+// the oldest happens to equal the original data ID. Resolve aliases before
+// rewriting any item or binding, regardless of the order in the backup.
+export const remapImplicitDefinitions = function (items: State["items"], remap: (id: string) => string) {
+	const implicit = new Set(items.flatMap((item) => item.kind === "data" && !item.definitions ? [item.id] : []))
+	for (const item of items) {
+		if (item.kind !== "application") continue
+		for (const stamp of item.schemas ?? []) {
+			const source = stamp.name === "self" ? item.data : item.bindings.find((b) => b.name === stamp.name)?.id
+			if (source === stamp.definition && implicit.has(source)) stamp.definition = remap(source)
+		}
+	}
+}
+
 export const restoreOwner = function (state: State, request: Restore) {
 	const items = structuredClone(request.items)
 	const ids = new Map(items.map((item) => [item.id, crypto.randomUUID()]))
@@ -40,6 +55,7 @@ export const restoreOwner = function (state: State, request: Restore) {
 	}
 	// Never follow a reference from the file into current work, including a
 	// reference to a previously deleted item. Preserve internal graph edges.
+	remapImplicitDefinitions(items, required)
 	for (const item of items) {
 		item.id = required(item.id)
 		delete item.life.deleteAt
@@ -50,7 +66,13 @@ export const restoreOwner = function (state: State, request: Restore) {
 				delete item.grantIncludesHistory
 				delete item.buildingWith
 				item.source = optional(item.source)
-				for (const message of item.messages) message.resource = optional(message.resource)
+				for (const message of item.messages) {
+					message.resource = optional(message.resource)
+					message.recover = optional(message.recover)
+					if (message.appSuggestion) message.appSuggestion.revise = optional(message.appSuggestion.revise)
+				}
+				// An approval made against a different audience cannot follow a backup.
+				if (item.proposal?.accessStamp || item.proposal?.plan) delete item.proposal
 				if (item.status === "working") item.status = "interrupted"
 				if (item.proposal) {
 					const app = optional(item.proposal.app)
@@ -101,6 +123,7 @@ export const restoreOwner = function (state: State, request: Restore) {
 			case "data":
 				if (item.replica) throw new Denied("Received records cannot be restored.")
 				item.receipts = []
+				item.convertedFrom = optional(item.convertedFrom)
 				for (const { rows } of item.history)
 					for (const { values } of rows) {
 						const ref = viewRefSchema.safeParse({ resourceId: values.resourceId, viewId: values.viewId })

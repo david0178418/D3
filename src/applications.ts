@@ -4,7 +4,17 @@ const fieldName = z
 	.string()
 	.regex(/^[a-zA-Z][a-zA-Z0-9_]{0,39}$/)
 	.refine((key) => key !== "constructor" && key !== "prototype")
-const field = z.strictObject({ name: fieldName, type: z.enum(["string", "number", "boolean"]) })
+const scalar = z.union([z.string().max(100_000), z.number(), z.boolean()])
+const collectionName = fieldName.refine((name) => name !== "self" && !/^source[0-9]+$/.test(name))
+const field = z.strictObject({
+	name: fieldName,
+	type: z.enum(["string", "number", "boolean"]),
+	id: z.uuid().optional(),
+	optional: z.boolean().optional(),
+	default: scalar.optional(),
+	references: fieldName.optional(),
+}).refine((f) => (f.default === undefined || typeof f.default === f.type) &&
+	(!f.references || (f.type === "string" && f.default === undefined)))
 // A view can own no data. A stored dataset still requires a real schema.
 export const appFieldsSchema = z
 	.array(field)
@@ -12,16 +22,75 @@ export const appFieldsSchema = z
 	.refine((fields) => new Set(fields.map((f) => f.name)).size === fields.length, "Repeated field")
 export const fieldsSchema = appFieldsSchema.min(1)
 export type Field = z.infer<typeof field>
-const scalar = z.union([z.string().max(100_000), z.number(), z.boolean()])
 const values = z.record(fieldName, scalar)
 export type Values = z.infer<typeof values>
 
 export const matches = function (fields: Field[], row: Values) {
 	return (
-		Object.keys(row).length === fields.length &&
-		fields.every((f) => Object.hasOwn(row, f.name) && typeof row[f.name] === f.type)
+		Object.keys(row).every((key) => fields.some((f) => f.name === key)) &&
+		fields.every((f) => Object.hasOwn(row, f.name) ? typeof row[f.name] === f.type : !!f.optional)
 	)
 }
+
+export const withDefaults = function (fields: Field[], row: Values): Values {
+	const values = { ...row }
+	for (const field of fields)
+		if (!Object.hasOwn(values, field.name) && field.default !== undefined) values[field.name] = field.default
+	return values
+}
+
+export const collectionSchema = z.strictObject({ id: z.uuid(), name: collectionName, fields: fieldsSchema })
+export type Collection = z.infer<typeof collectionSchema>
+export const collectionsSchema = z.array(collectionSchema).max(12)
+export const definitionSchema = z.strictObject({
+	id: z.uuid(), from: z.int().positive(), fields: fieldsSchema, collections: collectionsSchema.optional(),
+})
+export type Definition = z.infer<typeof definitionSchema>
+export type Structure = Pick<Definition, "fields" | "collections">
+
+export const fieldsFor = function (data: Structure, name = "self") {
+	return name === "self" || /^source[1-9][0-9]?$/.test(name)
+		? data.fields
+		: data.collections?.find((collection) => collection.name === name)?.fields
+}
+
+export const validStructure = function (data: Structure) {
+	const collections = data.collections ?? []
+	const all = [data.fields, ...collections.map((c) => c.fields)].flat()
+	const ids = all.flatMap((f) => f.id ? [f.id] : [])
+	return new Set(collections.map((c) => c.name)).size === collections.length &&
+		new Set(collections.map((c) => c.id)).size === collections.length &&
+		new Set(ids).size === ids.length &&
+		all.every((field) => !field.references || field.references === "self" ||
+			collections.some((c) => c.name === field.references))
+}
+
+export const validRows = function (data: Structure, rows: AppRow[]) {
+	const byId = new Map(rows.map((r) => [r.id, r.collection ?? "self"]))
+	return byId.size === rows.length && rows.length <= 500 && validStructure(data) && rows.every((row) => {
+		const fields = fieldsFor(data, row.collection)
+		return !!fields && matches(fields, row.values) && fields.every((f) => {
+			if (!f.references || !Object.hasOwn(row.values, f.name)) return true
+			const value = row.values[f.name]
+			return typeof value === "string" && byId.get(value) === f.references
+		})
+	})
+}
+
+export const seedsSchema = z.array(z.strictObject({
+	name: collectionName, fields: fieldsSchema, records: z.array(values).max(500),
+})).max(12)
+export const changeSchema = z.strictObject({
+	mode: z.enum(["revise", "copy"]),
+	assumption: z.string().trim().max(500).optional(),
+	retire: z.array(fieldName).max(32).optional(),
+	mappings: z.array(z.strictObject({
+		to: fieldName, from: fieldName.optional(),
+		split: z.strictObject({ separator: z.string().min(1).max(32), index: z.int().min(0).max(32) }).optional(),
+		parentIndex: z.int().min(0).max(499).optional(),
+	})).max(32).optional(),
+})
+export type Change = z.infer<typeof changeSchema>
 
 export const programSchema = z.strictObject({
 	html: z.string().max(100_000),
@@ -35,20 +104,23 @@ export const applicationDefinitionSchema = z
 		program: programSchema,
 		fields: appFieldsSchema,
 		records: z.array(values).max(500),
+		collections: seedsSchema.optional(),
 	})
 	.refine(
 		({ fields, records }) =>
-			!records.length || (fields.length > 0 && records.every((row) => matches(fields, row))),
+			!records.length || (fields.length > 0 && records.every((row) => matches(fields, withDefaults(fields, row)))),
 		"Check the initial records",
 	)
 export const appOutputSchema = applicationDefinitionSchema.safeExtend({
 	reply: z.string().trim().min(1).max(4000),
+	change: changeSchema.optional(),
+	question: z.string().trim().min(1).max(500).optional(),
 })
 export type AppOutput = z.infer<typeof appOutputSchema>
 
 const id = z.uuid()
 const version = z.int().positive()
-export const rowSchema = z.strictObject({ id, version, values })
+export const rowSchema = z.strictObject({ id, version, values, collection: collectionName.optional() })
 export type AppRow = z.infer<typeof rowSchema>
 export type AppInput = { name: string; writable: boolean; rows: AppRow[]; error?: string }
 export const referenceSchema = z.strictObject({
@@ -61,12 +133,13 @@ export type AppContext = {
 	name: string
 	title: string
 	kind: string
+	total?: number
 	fields: Field[]
 	records: Values[]
 	access: Reference["access"]
 }
 
-const name = z.string().regex(/^(self|source[1-9][0-9]?)$/)
+const name = fieldName
 export const mutationSchema = z.discriminatedUnion("op", [
 	z.strictObject({ op: z.literal("insert"), name, values }),
 	z.strictObject({ op: z.literal("update"), name, id, version, values }),

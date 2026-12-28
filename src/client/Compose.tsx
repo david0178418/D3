@@ -119,13 +119,14 @@ type Props = Panel & {
 	reload: () => Promise<void>
 	newDraft?: ReturnType<typeof useNewDraft>
 	source?: Resource
-	app?: Application
+	app?: Application | Resource
 	personalFor?: string
 	data?: DataResource
 	task?: Task
 	busy: boolean
 	draft?: {
 		suggestion?: Task["messages"][number]["appSuggestion"]
+		additions?: Reference[]
 		preparing: boolean
 		prepare: (active: boolean) => void
 		text: string
@@ -147,9 +148,10 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 		const initial = data ?? source
 		return initial && canBind(initial) ? [{ id: initial.id, name: "source1", access: "read" }] : []
 	})
-	const [additions, setAdditions] = useState<Reference[]>([])
+	const [additions, setAdditions] = useState<Reference[]>(draft?.additions ?? [])
 	const [review, setReview] = useState<string>()
 	const revising = preparing && suggestion?.revise ? app : undefined
+	const layout = revising?.kind === "application" ? revising : undefined
 	const context = source ?? (!task ? app : undefined)
 	const appMode = !!data || !!personalFor || preparing
 	const localDraft = useNewDraft(w)
@@ -173,9 +175,9 @@ export const Compose = function ({ w, send, source, app, personalFor, data, task
 		model: selected,
 		task: task?.id,
 		app: revising?.id,
-		personalFor: revising ? revising.personalFor : owner,
+		personalFor: revising ? layout?.personalFor : owner,
 		revision: w.revision,
-		references: revising ? [...revising.bindings, ...additions] : inputs,
+		references: revising ? [...(layout?.bindings ?? []), ...additions] : inputs,
 	}
 	const requestScope = JSON.stringify([request, provider?.target])
 	const approveApp = async function (selectSkills: boolean) {

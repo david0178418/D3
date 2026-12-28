@@ -10,6 +10,7 @@ import { clouds, isCloud, modelMenu, providerModels } from "./providers"
 import { z } from "zod"
 import {
 	appFieldsSchema,
+	collectionsSchema, definitionSchema, changeSchema, seedsSchema, validRows, validStructure, fieldsFor, type AppRow,
 	pathSchema,
 	fieldsSchema,
 	matches,
@@ -62,6 +63,8 @@ const message = z.object({
 	text: z.string(),
 	images: imagesSchema.optional(),
 	resource: id.optional(),
+	build: z.literal(true).optional(),
+	recover: id.optional(),
 	appSuggestion: z.object({ requestIndex: z.int().nonnegative(), revise: id.optional() }).optional(),
 })
 // Parent messages and resource versions are append-only. A side chat can
@@ -103,6 +106,12 @@ const taskSchema = z.object({
 			additions: references.optional(),
 			program: programSchema,
 			fields: appFieldsSchema,
+			impact: z.array(z.string()).optional(),
+			accessStamp: z.string().optional(),
+			plan: z.object({
+				title: label, change: changeSchema, collections: seedsSchema.optional(),
+				stamp: z.string(), at: version,
+			}).optional(),
 		})
 		.optional(),
 })
@@ -127,7 +136,7 @@ const resourceSchema = z.object({
 	receipts: z.array(receipt).optional(),
 })
 const aliasSchema = z.object({ ...common, kind: z.literal("live"), source: id })
-const applicationSchema = z
+export const applicationSchema = z
 	.object({
 		...common,
 		kind: z.literal("application"),
@@ -140,6 +149,7 @@ const applicationSchema = z
 			.object({ origin: z.string(), id, viewId: id.optional(), embeds: embeddedRefs.optional() })
 			.optional(),
 		history: z.array(programSchema),
+		schemas: z.array(z.object({ version, name: z.string(), definition: id, at: version })).optional(),
 		task: id.optional(),
 		data: id.optional(),
 		bindings: references,
@@ -150,22 +160,44 @@ const applicationSchema = z
 			? !app.received && !app.personalFor && app.history.length === 0 && !app.bindings.length
 			: app.history.length > 0,
 	)
-const dataSchema = z
+export const dataSchema = z
 	.object({
 		...common,
 		kind: z.literal("data"),
 		replica: replicaSchema.optional(),
 		fields: fieldsSchema,
-		history: z.array(z.object({ rows: z.array(rowSchema).max(500), removed: id.optional() })).min(1),
+		collections: collectionsSchema.optional(),
+		definitions: z.array(definitionSchema).min(1).optional(),
+		convertedFrom: id.optional(),
+		history: z.array(z.object({
+			rows: z.array(rowSchema).max(500), removed: id.optional(), reset: z.literal(true).optional(),
+		})).min(1),
 		receipts: z.array(receipt),
 	})
-	.refine((data) =>
-		data.history.every(
-			({ rows }) =>
-				new Set(rows.map((r) => r.id)).size === rows.length &&
-				rows.every((r) => matches(data.fields, r.values)),
-		),
-	)
+	.refine((data) => {
+		const versions = data.definitions ?? []
+		const current = versions.at(-1)
+		if (current && (versions[0]?.from !== 1 || current.from > data.history.length ||
+			JSON.stringify([current.fields, current.collections]) !== JSON.stringify([data.fields, data.collections]) ||
+			new Set(versions.map((d) => d.id)).size !== versions.length ||
+			versions.some((v, i) => !validStructure(v) || (i > 0 &&
+				(v.from <= (versions[i - 1]?.from ?? 0) || !data.history[v.from - 1]?.reset))))) return false
+		const rows = new Map<string, AppRow>()
+		let index = 0
+		for (const [i, change] of data.history.entries()) {
+			if (versions[index + 1]?.from === i + 1) index++
+			const schema = versions[index] ?? data
+			if (change.reset) rows.clear()
+			if (change.removed) rows.delete(change.removed)
+			if (new Set(change.rows.map((r) => r.id)).size !== change.rows.length) return false
+			for (const row of change.rows) {
+				const fields = fieldsFor(schema, row.collection)
+				if (!fields || !matches(fields, row.values)) return false
+				rows.set(row.id, row)
+			}
+		}
+		return validRows(data, [...rows.values()])
+	})
 const itemSchema = z.discriminatedUnion("kind", [
 	taskSchema,
 	resourceSchema,
@@ -301,6 +333,7 @@ export const actionSchema = z.discriminatedUnion("op", [
 	z.strictObject({ op: z.literal("sync"), id }),
 	z.strictObject({
 		op: z.literal("resolveSync"),
+		destination: id.optional(),
 		id,
 		operation: id,
 		version: version.optional(),
@@ -333,10 +366,11 @@ export const actionSchema = z.discriminatedUnion("op", [
 		op: z.literal("review"),
 		task: id,
 		proposal: id,
+		confirmRetire: z.boolean().optional(),
 		apply: z.boolean(),
 		revision: z.string().optional(),
 	}),
-	expected.extend({ op: z.literal("restore"), from: version, revision: z.string().optional() }),
+	expected.extend({ op: z.literal("restore"), from: version, snapshot: z.boolean().optional(), revision: z.string().optional() }),
 	expected.extend({ op: z.literal("unbind"), name: z.string(), target: id }),
 	z.object({
 		op: z.literal("run"),
@@ -414,6 +448,7 @@ export const workspaceSchema = stateSchema
 		canImport: z.boolean().optional(),
 		companionOrigin: z.string().optional(),
 		sharedIds: z.array(id).optional(),
+		workspaceGuests: z.boolean().optional(),
 		workspaceId: id.optional(),
 		workspaces: z.array(z.object({ id, name: label })).optional(),
 		desktopId: id.optional(),

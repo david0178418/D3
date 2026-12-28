@@ -1,8 +1,9 @@
 import { defaultView, isDefault, referenceTo } from "./resource-views"
 import { builtinProgram } from "./builtin-program"
-import type { AppInput, ViewPath } from "./applications"
-import { canEdit, currentProgram, Denied, sourceRows, resourceSource } from "./bindings"
-import type { Application, GuestFrame, Item, Permission, Share } from "./shared"
+import { collectionOf, layoutDefinition, projectRows } from "./layout-data"
+import type { AppInput, Definition, ViewPath } from "./applications"
+import { canEdit, currentProgram, Denied, resourceSource, viewSource } from "./bindings"
+import type { Application, DataResource, GuestFrame, Item, Permission, Resource, Share } from "./shared"
 
 type Scope = Pick<Share, "mode" | "item" | "permissions" | "views" | "access">
 
@@ -63,14 +64,37 @@ export const reviewGrant = function (items: Item[], app: Application, permission
 	return { item: app.id, mode: "application" as const, permissions, views }
 }
 
-export const resolvePath = function (items: Item[], path: ViewPath, scope?: Scope, now = Date.now()) {
+type Input = {
+	name: string
+	writable: boolean
+	source?: DataResource | Resource
+	definition?: Definition
+	collection?: string
+}
+
+const inputs = function (input: Input, app?: Application): Input[] {
+	const { source, name } = input
+	if (source?.kind !== "data") return [input]
+	const definition = app && layoutDefinition(app, source, name)
+	const collections = (definition ?? source).collections ?? []
+	return [
+		{ ...input, definition },
+		...(name === "self" ? collections.map(({ name }) => ({
+			...input, name, collection: collectionOf(name), definition,
+		})) : []),
+	]
+}
+
+export const resolvePath = function (items: Item[], path: ViewPath, scope?: Scope, now = Date.now()): Input[] {
 	if (scope && (!currentGrant(items, scope) || (scope.mode !== "resource" && scope.item !== path[0]?.id)))
 		throw new Denied("This application is outside the invitation.")
 	if (scope?.mode === "resource") {
 		const frame = directFrame(items, scope)
 		if (path.length !== 1 || path[0]?.id !== frame.path[0]?.id || path[0]?.version !== frame.path[0]?.version)
 			throw new Denied("This shared view changed. Reopen it.")
-		return [{ name: "self", writable: frame.editable.length > 0, source: resourceSource(items, scope.item) }]
+		const app = items.find((item) => item.id === path[0]?.id)
+		return inputs({ name: "self", writable: frame.editable.length > 0, source: resourceSource(items, scope.item) },
+			app?.kind === "application" ? app : undefined)
 	}
 	if (!scope && path.length === 1 && path[0]?.version === 1) {
 		const root = items.find((item) => item.id === path[0]?.id)
@@ -99,7 +123,7 @@ export const resolvePath = function (items: Item[], path: ViewPath, scope?: Scop
 	const bindings = app.data ? [{ name: "self", id: app.data, access: "edit" }, ...app.bindings] : app.bindings
 	return bindings
 		.filter((b) => b.access === "read" || b.access === "edit")
-		.map((b) => {
+		.flatMap((b) => {
 			const item = items.find((i) => i.id === b.id)
 			const source =
 				item?.kind === "resource" || (item?.kind === "data" && (!item.replica || item.replica.expires > now))
@@ -114,14 +138,14 @@ export const resolvePath = function (items: Item[], path: ViewPath, scope?: Scop
 			if (scope) grants.push(scope.permissions?.find((p) => p.id === b.id)?.access)
 			const allowed = grants.every((g) => g === "read" || g === "edit")
 			const writable = !!source && b.access === "edit" && grants.every((g) => g === "edit") && canEdit(source)
-			return { name: b.name, writable, source: allowed ? source : undefined }
+			return inputs({ name: b.name, writable, source: allowed ? source : undefined }, app)
 		})
 }
 
 export const readInputs = function (items: Item[], path: ViewPath, scope?: Scope): AppInput[] {
-	return resolvePath(items, path, scope).map(({ name, writable, source }) =>
+	return resolvePath(items, path, scope).map(({ name, writable, source, definition }) =>
 		source
-			? { name, writable, rows: sourceRows(source) }
+			? { name, writable, rows: projectRows(source, name, definition) }
 			: { name, writable: false, rows: [], error: "This item is unavailable or access was removed." },
 	)
 }
@@ -203,6 +227,20 @@ export const directFrame = function (items: Item[], share: Scope): GuestFrame {
 		path: [{ id: view.id, version: view.kind === "application" ? view.history.length : 1 }],
 		program: view.kind === "application" ? currentProgram(view) : builtinProgram(view, writable),
 		missing: view.kind === "application" ? [...view.disconnected, ...view.bindings.map((b) => b.name)] : [],
-		editable: writable ? ["self"] : [],
+		editable: writable ? inputs({ name: "self", writable, source: resourceSource(items, root.id) },
+			view.kind === "application" ? view : undefined).map((b) => b.name) : [],
 	}
+}
+
+// A full data grant follows all collections. A view grant follows just its
+// inputs, including their pinned names. Preview and delivery must agree.
+export const guestInputs = function (items: Item[], id: string, version?: number) {
+	const selected = version ? resolvePath(items, [{ id, version }]) :
+		inputs({ name: "self", source: viewSource(items, id), writable: true })
+	if (selected.some((input) => !input.source)) return
+	return selected.flatMap(({ name, source, writable, definition }) => {
+		// Neither workspace sharing nor a view delegates someone else's grant.
+		if (!source || (source.kind === "data" ? source.replica : source.temporary)) return []
+		return [{ name, source, definition, writable: writable && canEdit(source) }]
+	})
 }

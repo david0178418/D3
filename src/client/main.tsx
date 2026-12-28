@@ -158,6 +158,20 @@ const matchingChat = function (item: Item, query: string) {
 	)
 }
 
+const BetaNotice = function () {
+	const [dismissed, setDismissed] = useState(() => !!localStorage.getItem("d3-beta-dismissed"))
+	if (dismissed) return null
+	return (
+		<div className="card row resource-notice">
+			<span className="grow"><b>D3 is in beta.</b> Keep a separate copy of important information.</span>
+			<button onClick={() => {
+				setDismissed(true)
+				localStorage.setItem("d3-beta-dismissed", "1")
+			}}>Dismiss beta notice</button>
+		</div>
+	)
+}
+
 const App = function () {
 	const [w, setW] = useState<Workspace>()
 	const newDraft = useNewDraft(w)
@@ -634,6 +648,7 @@ const App = function () {
 						)}
 					</aside>
 					<main className={atHome || item?.kind === "application" ? "wide" : tab === "New conversation" ? "compose-page" : undefined}>
+						<BetaNotice />
 						<ManagedSignIn controls={tab === "Settings"} />
 						{!w.desktop && <InstallHelp />}
 						<SubmissionStatus w={w} open={open} />
