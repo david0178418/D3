@@ -1,7 +1,15 @@
 import { Denied, records } from "./bindings"
-import type { Application, Item, Resource, State } from "./shared"
+import type { Application, DataResource, Item, Resource, State } from "./shared"
 
 export type ViewRef = { resourceId: string; viewId: string }
+
+export const storedViews = function (data: DataResource): ViewRef[] {
+	const groups = [data, ...data.collections ?? []]
+	if (!groups.some((group) => group.fields.some((field) => field.name === "resourceId"))) return []
+	return records(data).flatMap(({ values: { resourceId, viewId } }) =>
+		typeof resourceId === "string" && typeof viewId === "string" ? [{ resourceId, viewId }] : [])
+}
+
 type Root = (Application & { personalFor?: undefined }) | Resource
 type Choice = { ref: ViewRef; title: string; viewTitle: string; temporary: boolean }
 
@@ -161,13 +169,9 @@ export const saveReferences = function (items: Item[]) {
 		}
 		if (root.kind !== "application" || !root.data || root.received) continue
 		const data = byId.get(root.data)
-		if (data?.kind !== "data" || !data.fields.some((field) => field.name === "resourceId")) continue
-		for (const {
-			values: { resourceId, viewId },
-		} of records(data)) {
-			if (typeof resourceId !== "string" || typeof viewId !== "string") continue
-			const ref = { resourceId, viewId }
-			if (owners.get(resourceId)?.temporary && resolveView(items, ref)) visit(resourceId)
+		if (data?.kind !== "data") continue
+		for (const ref of storedViews(data)) {
+			if (owners.get(ref.resourceId)?.temporary && resolveView(items, ref)) visit(ref.resourceId)
 		}
 	}
 }

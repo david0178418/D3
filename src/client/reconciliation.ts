@@ -1,4 +1,5 @@
-import { canEdit, sourceFields, sourceRows } from "../bindings"
+import { canEdit, sourceRows } from "../bindings"
+import { ChooseDestination, deliverySource, inputFields, ownerSource, replay } from "../delivery"
 import { viewRevision } from "../resource-views"
 import { resolvePath } from "../grants"
 import type { Workspace } from "../shared"
@@ -9,9 +10,10 @@ import type { Entry } from "./offline"
 export const reviewTarget = function (w: Workspace, entry: Entry) {
 	const r = entry.request
 	if (!("mutation" in r)) return
-	const source = w.items.find((i) => i.id === r.source)
-	if (source?.kind !== "resource" && source?.kind !== "data") return
-	const fields = sourceFields(source)
+	const source = deliverySource(w.items, r.source)
+	if (!source) return
+	const fields = source.kind === "data" && source.collections?.find((c) => c.name === r.mutation.name)?.fields
+		|| inputFields(source, "self")
 	const path = r.path?.map(({ id }) => {
 		const app = w.items.find((i) => i.id === id)
 		if ((app?.kind === "application" || app?.kind === "resource") && !app.defaultView)
@@ -27,7 +29,7 @@ export const reviewTarget = function (w: Workspace, entry: Entry) {
 		} catch {
 			writable = false
 		}
-	} else writable = writable && source.kind === "resource" && r.mutation.name === "self"
+	} else writable = writable && (source.kind === "resource" || source.convertedFrom === r.source) && r.mutation.name === "self"
 	const m = r.mutation
 	let row
 	if (m.op !== "insert") {
@@ -38,7 +40,19 @@ export const reviewTarget = function (w: Workspace, entry: Entry) {
 			writable = false
 		}
 	}
-	const schemaChanged = JSON.stringify(fields) !== JSON.stringify(r.fields)
+	let destinations
+	let retryInsert = false
+	if (m.op === "insert" && writable && !entry.historyMissing) {
+		try {
+			ownerSource(w.items, r, Date.now())
+			replay(source, r)
+			retryInsert = true
+		} catch (error) {
+			if (error instanceof ChooseDestination) destinations = error.destinations
+		}
+	}
+	const definition = source.kind === "data" ? source.definitions?.at(-1)?.id : undefined
+	const schemaChanged = definition !== r.definition || JSON.stringify(fields) !== JSON.stringify(r.fields)
 	const viewChanged = JSON.stringify(path) !== JSON.stringify(r.path)
-	return { fields, path, writable, row, schemaChanged, viewChanged }
+	return { fields, path, writable, row, schemaChanged, viewChanged, destinations, definition, retryInsert }
 }

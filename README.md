@@ -116,7 +116,11 @@ Under **Advanced options** in the review, **Let the model choose built-in skills
 
 Choose **Save app** to keep a new app. Open it from search or your Library. All its layouts share the same data. Calculators and reports that only use other items can have no records of their own. Under **More**, **Manage records** lets you edit without running a model. **Record history** shows saved values and earlier versions on the default layout.
 
-To change the interface, describe the change from the open app or its conversation. Review the proposed version with saving disabled and inspect its code before applying it. **More → Code versions** can restore an earlier presentation with the current data and permissions. Revisions keep the same field names and types. To change the data design, build a new app.
+To change a checklist or an app you own, ask in the open item or its conversation. Try “Add quantities and hide prices” or “Keep my shopping lists by week.” Review the assumptions and try the preview with saving disabled. For larger lists the provider sees up to eight examples from each of the app’s own collections. D3 applies the proposed rules locally to every entry. Defaults apply to new entries. An unknown old price stays unknown. Choose **Revise request** to correct the proposal or **Discard proposal** to leave the app alone.
+
+Applying a revision keeps the same app, Home and compatible layouts. Hiding a field keeps its values in the records. People with access to those records or a layout using them may still see those values. Check the sharing notice before applying. To work independently, ask for a separate app with a one-time import. Existing invitations stay with the original. Check any new live connections and remember that workspace guests can see the new app.
+
+Under **More → App history**, preview a previous layout without contacting a provider. Restore it with today’s records when it still fits. When an earlier record snapshot is available you can also save it as a separate app, leaving later edits in the original. A recovered copy starts without live connections or invitations.
 
 Generated programs can make mistakes. D3 checks structure, syntax, field types and permissions. Try a new program with sample data before giving it write access to important records. A failed view can be closed, reopened or revised. Use D3 desktop or a recent Chromium browser with the `Connection-Allowlist` policy available. Preserve that response header through any proxy. If the isolation check fails, D3 disables generated views and keeps built-in tools available.
 
@@ -183,7 +187,9 @@ For a single recipient, [invite a guest](#invite-a-guest) to the individual view
 
 The host loads an HTML body fragment, CSS and vanilla JavaScript in an isolated frame. Bind event handlers in JavaScript after the markup has loaded. Network access, external navigation, popups, host credentials, cross-view messaging and replacing the document with `document.open` or `document.write` are unavailable.
 
-The lowercase `d3` API uses `"self"` for the resource’s own records when present and aliases such as `"source1"` for approved live data. Names are shown under **Connected items**. A row has a stable `id`, a numeric `version` and a `values` object. Storage paths, access codes and transport details stay outside the API.
+The lowercase `d3` API uses `"self"` for the resource’s primary records when present and aliases such as `"source1"` for approved live data. Names are shown under **Connected items**. A row has a stable `id`, a numeric `version` and a `values` object. Storage paths, access codes and transport details stay outside the API.
+
+An app can own up to 12 additional named collections. Its layouts use the same calls with each collection name, for example `d3.read("weeks")`. A string field with `references: "weeks"` stores the ID of a row in that collection. Subscribe to both collections, update the reference to move an entry, and move or remove related entries before removing their parent.
 
 | Call | Result |
 | --- | --- |
@@ -200,7 +206,7 @@ Writes return promises. Catch errors and show them to the user. On conflict, sho
 
 Store a selection in ordinary string fields named `resourceId` and `viewId` in the same row. A saved resource keeps the referenced result when you save it or add a reference later. The supplied dashboard uses these fields with its own order, dimensions and collapsed state. The host limits inline views to 32 per frame, 64 across a tree and six levels including the root. Circular references stop at the affected view.
 
-Each view can bind up to 12 inputs. Fresh datasets have 1–32 required string, number or boolean fields and support up to 500 current records. A generated write is refused when the resource history and projected records together exceed 16 million serialized characters. Built-in lists expose `label`, `group` and `done`. Charts expose `label` and `value`. Documents have one `text` record. Comparisons expose two read-only `image` records. Snapshots are read-only. Updates to built-in resources retain their existing history and validation rules.
+Each view can bind up to 12 inputs. Each collection has 1–32 string, number or boolean fields. Missing optional values are absent from `values`. Preserve the distinction between a missing value and zero, false or empty text. The limit of 500 current records is shared across the app’s collections. A generated write is refused when the resource history and projected records together exceed 16 million serialized characters. Built-in lists expose `label`, `group` and `done`. Charts expose `label` and `value`. Documents have one `text` record. Comparisons expose two read-only `image` records. Snapshots are read-only. Updates to built-in resources retain their existing history and validation rules.
 
 ## Keep or put away work
 
@@ -252,7 +258,9 @@ Reopen the same address to search the index, organize conversations and edit sav
 
 Model requests, sharing and desktop settings need a connection. D3 never sends an offline prompt on reconnect. For an interrupted reply, use **Previous model request** to check its status before trying again. Provider sign-in, device administration, importing shared items, restoring confirmed copies and shutdown remain on the desktop.
 
-Independent fields can merge. For a conflict, compare the original, proposed and current values. **Keep latest** drops contested fields. **Apply mine** checks the row version you reviewed. An unavailable record or changed binding can require a fresh edit. If a record schema changes, review and correct the rejected values before applying them. When the desktop cannot verify whether an operation already ran, check its history before making a fresh edit.
+Independent fields can merge. For a conflict, compare the original, proposed and current values. **Keep latest** drops contested fields. **Apply mine** checks the row version you reviewed. Compatible edits can follow a renamed field. If an offline entry now needs a destination such as a shopping trip, choose where it belongs. An unavailable record or changed binding can require a fresh edit. When the desktop cannot verify whether an operation already ran, check its history before making a fresh edit.
+
+The app history update uses data format 4. Update other desktops and reload paired browsers to resume syncing. D3 keeps pending edits while it waits for a compatible client. Review older pending proposals with connected inputs again before applying.
 
 You can prepare permanent deletions, side-chat deletions and retention changes offline. These reminders stay in this browser profile. On reconnect, review the current target and confirm each action or discard the reminder. Reconnecting alone never applies them.
 

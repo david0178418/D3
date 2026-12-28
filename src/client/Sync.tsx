@@ -74,16 +74,23 @@ export const Sync = function ({ copy, reload, offline }: { offline: boolean } & 
 								This edit will not move to another item.
 							</small>
 						)}
-						{target?.viewChanged && target.writable && (
+						{target?.viewChanged && target.writable && !target.destinations && (
 							<small>The layout changed. Check this input on the original item before applying.</small>
 						)}
-						{target?.schemaChanged && (
+						{target?.schemaChanged && !target.destinations && (
 							<small>
 								Fields changed. Current fields ·{" "}
 								{target.fields.map((f) => f.name + " (" + f.type + ")").join(", ")}
 							</small>
 						)}
-						{m?.op === "insert" && (
+						{m?.op === "insert" && target?.destinations ? (
+							<div className="row controls">
+								{target.destinations.map((choice) =>
+									<button key={choice.id} disabled={offline} onClick={() => decide(`place:${choice.id}`)}>
+										Add to {choice.label}
+									</button>)}
+							</div>
+						) : m?.op === "insert" && (
 							<small>
 								Check the desktop for this record first. A previous delivery may have succeeded. If needed,
 								re-enter it manually after discarding.
@@ -155,7 +162,7 @@ export const Sync = function ({ copy, reload, offline }: { offline: boolean } & 
 									Delete reviewed record v{row.version}
 								</button>
 							)}
-							{unchanged && m?.op === "insert" && (
+							{target?.retryInsert && (
 								<button disabled={offline} onClick={() => decide("retry")}>
 									Retry original delivery
 								</button>

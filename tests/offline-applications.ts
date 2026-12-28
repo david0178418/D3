@@ -2,7 +2,11 @@
 // Set D3_CHROMIUM to a current Chromium executable if Playwright's is absent.
 import assert from "node:assert/strict"
 import type { Page } from "playwright-core"
+import { stage } from "../src/app-evolution"
 import { records } from "../src/bindings"
+import { invitationList, visitRequest, type GuestWrite } from "../src/guest-protocol"
+import { writeRecord } from "../src/records"
+import { storage } from "../src/storage"
 import type { Application, DataResource, State } from "../src/shared"
 import { browserHost, launchChromium } from "./browser-host"
 
@@ -67,7 +71,10 @@ const seed = function (state: State, title: string) {
 
 const port = Number(process.env.D3_APP_TEST_PORT ?? 52061)
 const browser = await launchChromium()
-const owner = browserHost(port, (state) => seed(state, "Shared groceries"))
+const owner = browserHost(port, (state) => {
+	seed(state, "Shared groceries")
+	seed(state, "Guest groceries")
+})
 const desktop = browserHost(port + 1, (state) => {
 	const child = seed(state, "Groceries")
 	assert(child.data)
@@ -325,8 +332,132 @@ try {
 	await page.getByText("Manage records").click()
 	await page.getByText("Milk", { exact: true }).waitFor()
 	console.log("Offline search and refusal to execute without isolation passed")
+	await page.close()
+
+	// Queue in the old app, restart without a connection and deliver against
+	// an approved rename + optional field. Lose the insert reply after commit.
+	page = await openItem(child.id)
+	await page.getByRole("button", { name: "More", exact: true }).click()
+	await page.getByRole("combobox").first().selectOption({ label: "Default layout" })
+	await clickInView(page, "Check")
+	await expectRows(page, "Milk✓")
+	await clickInView(page, "Add")
+	await expectRows(page, "Milk✓ Butter")
+	await page.close()
+	await desktop.stop()
+	const db = storage(desktop.home)
+	try {
+		const app = db.state.items.find((item) => item.id === child.id)
+		assert(app?.kind === "application")
+		const source = db.state.items.find((item) => item.id === app.data)
+		assert(source?.kind === "data")
+		db.state.items = stage(db.state.items, {
+			id: crypto.randomUUID(), app: app.id, version: app.history.length, bindingCount: 0,
+			program: { ...program(), js: program().js.replaceAll("label", "item") },
+			fields: [
+				{ name: "item", type: "string" }, { name: "done", type: "boolean" },
+				{ name: "aisle", type: "string", optional: true },
+			],
+			plan: { title: app.title, at: source.history.length, stamp: "fixture",
+				change: { mode: "revise", mappings: [{ from: "label", to: "item" }] } },
+		}, Date.now()).items
+		db.save(db.state)
+	} finally {
+		db.close()
+	}
+	await desktop.start()
+	page = await openItem(child.id)
+	await expectRows(page, "Milk✓ Butter")
+	const lost = page.waitForEvent("requestfailed", (request) => request.url().endsWith("/owner-write"))
+	let saved = 0
+	await page.route("**/owner-write", async (route) => {
+		if (!route.request().postData()?.includes('"op":"insert"')) return route.continue()
+		const response = await route.fetch()
+		saved = response.status()
+		await context.setOffline(true)
+		await route.abort()
+	})
+	await online(page)
+	await lost
+	assert.equal(saved, 200)
+	await page.close()
+	await desktop.stop()
+	await desktop.start()
+	page = await openItem(child.id)
+	await online(page)
+	await page.getByText(/pending on this device/).waitFor({ state: "hidden" })
+	await expectRows(page, "Milk✓ Butter")
+	assert.deepEqual((await rows(desktop, child)).map((row) => row.values),
+		[{ item: "Milk", done: true }, { item: "Butter", done: false }])
+	console.log("Offline checkmark and single insert survived a field revision, lost reply and restarts")
 	assert.deepEqual(errors, [])
 	await context.close()
+
+	// A projected guest row can display v2 while the owner's real v2 changed
+	// a different field. Advance the acknowledged checkbox only. The stale
+	// rename must conflict and its dependent delete must never be sent.
+	const shared = await application(owner, "Guest groceries")
+	const guestInvite = invitationList.parse(await owner.call("/invitations", {
+		op: "issue", scope: "view", target: shared.id, name: "Guest", access: "edit", conversations: false,
+		revision: (await owner.workspace()).revision,
+	})).issued
+	assert(guestInvite)
+	const guest = await browser.newContext({ viewport: { width: 390, height: 820 } })
+	guest.setDefaultTimeout(12_000)
+	const device = await guest.newPage()
+	const sent: GuestWrite[] = []
+	device.on("request", (request) => {
+		if (!request.url().endsWith("/guest/visit")) return
+		const { write } = visitRequest.parse(request.postDataJSON())
+		if (write) sent.push(write)
+	})
+	await device.goto(owner.origin + "/invite#invite=" + guestInvite.id + "&workspace=" + (await owner.workspace()).workspaceId)
+	await device.getByPlaceholder("Invitation code").fill(guestInvite.code)
+	await device.getByText("Accept invitation").click()
+	await expectRows(device, "Milk")
+	await guest.setOffline(true)
+	await clickInView(device, "Check")
+	await expectRows(device, "Milk✓")
+	await clickInView(device, "Check")
+	await device.getByText(/2 pending/).waitFor()
+	await clickInView(device, "Rename")
+	await expectRows(device, "Oat✓")
+	await clickInView(device, "Remove")
+	await device.getByText(/4 pending/).waitFor()
+	await owner.stop()
+	const workspace = storage(owner.home)
+	try {
+		const update = stage(workspace.state.items, {
+			id: crypto.randomUUID(), app: shared.id, version: 1, bindingCount: 0,
+			program: { ...program(), js: program().js.replaceAll("label", "item") },
+			fields: [{ name: "item", type: "string" }, { name: "done", type: "boolean" }],
+			plan: { title: shared.title, at: 1, stamp: "fixture",
+				change: { mode: "revise", mappings: [{ from: "label", to: "item" }] } },
+		}, Date.now())
+		workspace.state.items = update.items
+		const first = records(update.data)[0]
+		assert(first)
+		writeRecord(update.items, {
+			path: [{ id: shared.id, version: 2 }],
+			write: { operation: crypto.randomUUID(), mutation: {
+				op: "update", name: "self", id: first.id, version: first.version, values: { item: "Owner" },
+			} },
+		}, Date.now())
+		workspace.save(workspace.state)
+	} finally {
+		workspace.close()
+	}
+	await owner.start()
+	await guest.setOffline(false)
+	await device.evaluate(() => window.dispatchEvent(new Event("online")))
+	await device.getByText(/Unsent edit/).waitFor()
+	await expectRows(device, "Owner✓")
+	assert.deepEqual(sent.map((write) => write.bases), [
+		[{ field: "done", version: 1 }], [{ field: "done", version: 3 }], [{ field: "label", version: 1 }],
+	])
+	assert.deepEqual((await rows(owner, shared)).map((row) => row.values), [{ item: "Owner", done: true }])
+	await guest.close()
+	console.log("Guest edits kept their original field bases and blocked a dependent delete after a conflicting rename")
 } finally {
 	await browser.close()
 	await Promise.all([owner.dispose(), desktop.dispose()])

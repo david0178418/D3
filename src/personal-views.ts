@@ -2,7 +2,7 @@ import type { Reference } from "./applications"
 import {
 	canEdit,
 	currentProgram,
-	dataContext,
+	ownContext, publicFields,
 	Denied,
 	modelContext,
 	sourceFields,
@@ -24,10 +24,10 @@ export const personalContext = function (
 	if (source && references.some((r) => r.id === source.id && r.access !== "view"))
 		throw new Denied("The owner’s records are already available in this view.")
 	const { sources } = modelContext(items, references)
-	if (source) sources.unshift(dataContext(source, "self", canEdit(source) ? "edit" : "read"))
+	if (source) sources.unshift(...ownContext(source, canEdit(source) ? "edit" : "read"))
 	if (!view) return { sources }
 	return {
 		sources,
-		previous: { program: currentProgram(view), fields: source ? sourceFields(source) : [] },
+		previous: { program: currentProgram(view), fields: source ? publicFields(sourceFields(source)) : [] },
 	}
 }

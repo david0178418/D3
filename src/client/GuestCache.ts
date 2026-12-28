@@ -1,10 +1,11 @@
 import { openDB, type DBSchema } from "idb"
-import type { Mutation, Program } from "../applications"
+import { withDefaults, type Mutation, type Program } from "../applications"
+import { collectionOf } from "../layout-data"
 import { visitResult, type EditDelivery, type GuestEdit, type GuestWrite, type Visit } from "../guest-protocol"
 import { guestCall, MissingHistory, RequestDenied } from "./api"
 import { managedAccount } from "./managed-session"
 
-type Pending = GuestWrite & { error?: string }
+type Pending = GuestWrite & { error?: string; destinations?: { id: string; label: string }[] }
 export type GuestCache = Omit<Visit, "selected" | "receipt"> & {
 	associating?: boolean
 	device: string
@@ -15,6 +16,8 @@ export type GuestCache = Omit<Visit, "selected" | "receipt"> & {
 	last: string
 	lastInvite?: string
 	personal: Record<string, Program>
+	previousPersonal?: Record<string, Program>
+	personalDefinition?: Record<string, string>
 }
 interface Guests extends DBSchema {
 	guests: { key: string; value: GuestCache }
@@ -52,11 +55,19 @@ const prune = function (copy: GuestCache) {
 		copy.workspace.readUntil > now && (action.op === "create" || copy.catalog.some((item) => item.id === action.id)))
 	if (copy.workspace.editUntil <= now)
 		for (const edit of copy.edits) edit.error = "Workspace editing is no longer allowed."
-	for (const key of Object.keys(copy.personal)) if (!readable.has(key)) delete copy.personal[key]
+	for (const key of Object.keys(copy.personal)) if (!readable.has(key)) {
+		delete copy.personal[key]
+		delete copy.previousPersonal?.[key]
+		delete copy.personalDefinition?.[key]
+	}
 	for (const write of copy.pending) {
 		const entry = readable.get(write.key)
-		if (entry && entry.editUntil <= now) write.error = "This content is now read-only."
-		else if (entry?.version !== write.version) write.error = "This view changed. Review your edit."
+		const content = copy.contents.find((c) => c.key === write.key)
+		const input = content?.inputs.find((i) => i.name === write.mutation.name)
+		if ((entry && entry.editUntil <= now) || (content && !input?.writable)) {
+			write.error = "This content is now read-only."
+			delete write.destinations
+		}
 	}
 	for (const content of copy.contents) {
 		const entry = readable.get(content.key)
@@ -129,15 +140,27 @@ export const readGuest = async function (id: string) {
 	}
 }
 
+const blockedGuest = function ({ error, mutation, operation }: Pending, blocked: Set<string>) {
+	const row = mutation.op === "insert" ? operation : mutation.id
+	if (!error && !blocked.has(row) && (mutation.op === "remove" ||
+		!Object.values(mutation.values).some((value) => typeof value === "string" && blocked.has(value))))
+		return false
+	blocked.add(row)
+	return true
+}
+
 export const projectGuest = function (cache: GuestCache) {
 	const copy = structuredClone(cache)
-	for (const { error, mutation, operation, source } of copy.pending) {
-		if (error) continue
+	const blocked = new Set<string>()
+	for (const entry of copy.pending) {
+		if (blockedGuest(entry, blocked)) continue
+		const { mutation, operation, source, definition } = entry
 		for (const input of copy.contents.flatMap((c) => c.inputs)) {
-			if (input.source !== source) continue
+			if (input.source !== source || input.definition !== definition ||
+				collectionOf(input.name) !== collectionOf(mutation.name)) continue
 			if (mutation.op === "insert") {
 				if (!input.rows.some((row) => row.id === operation))
-					input.rows.push({ id: operation, values: mutation.values, version: 1 })
+					input.rows.push({ id: operation, values: withDefaults(input.fields, mutation.values), version: 1 })
 			} else if (mutation.op === "remove") input.rows = input.rows.filter((r) => r.id !== mutation.id)
 			else {
 				const row = input.rows.find((r) => r.id === mutation.id)
@@ -148,13 +171,38 @@ export const projectGuest = function (cache: GuestCache) {
 	return copy
 }
 
-export const queueGuest = async function (id: string, key: string, mutation: Mutation) {
-	await update(id, (copy) => {
+export const queueGuest = async function (frame: GuestCache, key: string, mutation: Mutation) {
+	const original = frame.catalog.find((e) => e.key === key)
+	const viewed = frame.contents.find((c) => c.key === key)?.inputs.find((i) => i.name === mutation.name)
+	if (!original || !viewed?.writable) throw Error("This input is read-only.")
+	await update(frame.id, (copy) => {
 		const entry = copy.catalog.find((e) => e.key === key)
 		const input = copy.contents.find((c) => c.key === key)?.inputs.find((i) => i.name === mutation.name)
 		if (!entry || entry.editUntil <= Date.now() || !input?.writable) throw Error("This input is read-only.")
-		copy.pending.push({ key, version: entry.version, source: input.source, mutation, operation: crypto.randomUUID() })
-	})
+		if (entry.version !== original.version || viewed.source !== input.source || viewed.definition !== input.definition)
+			throw Error("This view changed. Check the latest records before saving.")
+		// The frame uses incrementing optimistic versions for its own drafts.
+		// They can collide with an unrelated owner version while this device
+		// is offline. Send only the last confirmed base for each field.
+		let intent = mutation
+		if (mutation.op !== "insert") {
+			const projected = projectGuest(copy).contents.find((c) => c.key === key)?.inputs
+				.find((i) => i.name === mutation.name)?.rows.find((row) => row.id === mutation.id)
+			const seen = viewed.rows.find((row) => row.id === mutation.id)
+			if (projected?.version !== mutation.version || JSON.stringify(seen) !== JSON.stringify(projected))
+				throw Error("This record changed. Review the latest values before saving.")
+			const confirmed = input.rows.find((row) => row.id === mutation.id)
+			if (!confirmed && !copy.pending.some((w) => w.operation === mutation.id && w.mutation.op === "insert"))
+				throw Error("The original record is unavailable.")
+			intent = { ...mutation, version: confirmed?.version ?? 1 }
+		}
+		copy.pending.push({
+			key, version: entry.version, source: input.source, definition: input.definition,
+			mutation: intent, operation: crypto.randomUUID(),
+			bases: intent.op === "update" ?
+				Object.keys(intent.values).map((field) => ({ field, version: intent.version })) : [],
+		})
+	}, frame.device)
 }
 export const queueWorkspaceEdit = async function (id: string, action: GuestEdit) {
 	await update(id, (copy) => {
@@ -174,12 +222,40 @@ export const pinGuest = async function (id: string, key: string) {
 }
 export const savePersonal = async function (id: string, key: string, program?: Program) {
 	await update(id, (copy) => {
-		if (program) copy.personal[key] = program
-		else delete copy.personal[key]
+		if (!program) {
+			delete copy.personal[key]
+			delete copy.previousPersonal?.[key]
+			delete copy.personalDefinition?.[key]
+			return
+		}
+		const original = copy.personal[key]
+		if (original) {
+			copy.previousPersonal ??= {}
+			copy.previousPersonal[key] = original
+		}
+		copy.personal[key] = program
+		copy.personalDefinition ??= {}
+		copy.personalDefinition[key] = copy.contents.find((item) => item.key === key)?.inputs[0]?.definition ?? ""
+	})
+}
+export const placeGuest = async function (id: string, operation: string, destination?: string) {
+	await update(id, (copy) => {
+		const pending = copy.pending.find((p) => p.operation === operation)
+		if (!pending?.destinations || (pending.destinations.length && !pending.destinations.some((d) => d.id === destination)))
+			throw Error("This entry changed. Review its destination again.")
+		pending.destination = destination
+		delete pending.error
+		delete pending.destinations
 	})
 }
 export const discardGuest = async function (id: string, operation: string) {
 	await update(id, (copy) => {
+		const blocked = new Set<string>()
+		for (const write of copy.pending) {
+			if (write.operation === operation) blocked.add(write.mutation.op === "insert" ? operation : write.mutation.id)
+			else if (!write.error && blockedGuest(write, blocked))
+				write.error = "An earlier edit was discarded. Review this entry before entering it again."
+		}
 		copy.pending = copy.pending.filter((p) => p.operation !== operation)
 		copy.edits = copy.edits.filter((p) => p.operation !== operation)
 	})
@@ -220,12 +296,40 @@ const merge = function (cache: GuestCache, reply: Visit) {
 	let recent = 0
 	cache.contents = cache.contents.filter((content) => needed.has(content.key) || ++recent <= 20)
 	const receipt = reply.receipt
+	const placement = reply.placement
+	if (placement) {
+		const pending = cache.pending.find((write) => write.operation === placement.operation)
+		if (pending) {
+			pending.error = placement.destinations.length ? "Where should this entry go?" :
+				"Create a destination in the updated app before retrying."
+			pending.destinations = placement.destinations
+		}
+	}
 	if (!receipt) return
+	const confirmed = cache.pending.find((write) => write.operation === receipt.operation)
 	cache.pending = cache.pending.filter((write) => write.operation !== receipt.operation)
 	cache.edits = cache.edits.filter((edit) => edit.operation !== receipt.operation)
-	for (const { mutation } of cache.pending)
-		if (receipt.assigned && mutation.op !== "insert" && mutation.id === receipt.operation)
+	if (!confirmed || !receipt.assigned || !receipt.version) return
+	const before = confirmed.mutation
+	const version = receipt.version
+	for (const next of cache.pending) {
+		const mutation = next.mutation
+		if (next.source !== confirmed.source || mutation.op === "insert") continue
+		if (before.op === "insert" && mutation.id === receipt.operation) {
 			mutation.id = receipt.assigned
+			mutation.version = version
+			next.bases = []
+		} else if (before.op === "update" && mutation.id === receipt.assigned &&
+			next.definition === confirmed.definition) {
+			if (!next.bases) mutation.version = Math.min(mutation.version, before.version)
+			if (mutation.op === "update") {
+				next.bases = Object.keys(mutation.values).map((field) => ({
+					field, version: Object.hasOwn(before.values, field) ? version :
+						next.bases?.find((base) => base.field === field)?.version ?? mutation.version,
+				}))
+			} else if (receipt.changed && version === mutation.version + 1) mutation.version = version
+		}
+	}
 }
 
 const exchange = async function (cache: GuestCache, invite: string, options: {
@@ -269,10 +373,12 @@ export const syncGuest = async function (id: string, invite: string, code?: stri
 			if (!neededGuest(current).some((key) => !current.contents.some((c) => c.key === key))) break
 			current = await exchange(current, invite, {})
 		}
-		const pending = [...current.pending, ...current.edits].filter((p) => !p.error).map((p) => p.operation)
+		const pending = [...current.pending, ...current.edits].map((p) => p.operation)
+		const blocked = new Set<string>()
 		let changed = false
 		for (const operation of pending) {
-			const write = current.pending.find((w) => w.operation === operation && !w.error)
+			const write = current.pending.find((w) => w.operation === operation)
+			if (write && blockedGuest(write, blocked)) continue
 			const edit = current.edits.find((e) => e.operation === operation && !e.error)
 			if (!write && !edit) continue
 			try {
@@ -285,6 +391,8 @@ export const syncGuest = async function (id: string, invite: string, code?: stri
 					if (queued) queued.error = e.message
 				}, current.device)
 			}
+			const rejected = current.pending.find((w) => w.operation === operation)
+			if (rejected) blockedGuest(rejected, blocked)
 		}
 		return changed ? exchange(current, invite, {}) : current
 	})

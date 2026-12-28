@@ -76,7 +76,7 @@ export const storage = function (root: string, workspaceId?: string) {
 		? stateSchema.parse(
 				JSON.parse(row.content, (key, value: unknown) => {
 					// Model-defined fields (including "asset") are data, never file references.
-					if (key === "values" && typeof value === "string") return JSON.parse(value)
+					if ((key === "values" || key === "records") && typeof value === "string") return JSON.parse(value)
 					if (typeof value !== "object" || value === null || !("asset" in value)) return value
 					const { asset: id } = asset.parse(value)
 					owned.add(id)
@@ -113,7 +113,8 @@ export const storage = function (root: string, workspaceId?: string) {
 				mkdirSync(join(tasks, item.id), { recursive: true, mode: 0o700 })
 			}
 		const content = JSON.stringify(next, (key, value: unknown) => {
-			if (key === "values") return JSON.stringify(value)
+			// Seed records in a pending revision may also have an ordinary field called asset.
+			if (key === "values" || key === "records") return JSON.stringify(value)
 			if (typeof value !== "string" || !value.startsWith("data:image/") || value.length < 128) return value
 			const id = digest(value)
 			const path = join(files, id)

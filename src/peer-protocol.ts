@@ -20,7 +20,9 @@ export const catalogSchema = z.object({
 })
 export const peerStatus = z.object({
 	local: z.array(workspaceSummary.extend({
-		conflicts: z.array(z.object({ key: z.string(), revision: digest, choices: z.array(z.string()) })),
+		conflicts: z.array(z.object({
+			key: z.string(), revision: digest, choices: z.array(z.string()), recoverable: z.array(count),
+		})),
 	})),
 	peers: z.array(z.object({
 		id, name: z.string(), status: z.string(),
@@ -36,6 +38,7 @@ export const peerAction = z.discriminatedUnion("op", [
 		merge: z.strictObject({ id, revision: digest }).optional(),
 	}),
 	z.strictObject({ op: z.literal("remove"), id, revision: digest, detach: z.boolean() }),
+	z.strictObject({ op: z.literal("recover"), id, key: z.string(), revision: digest, choice: count }),
 	z.strictObject({ op: z.literal("resolve"), id, key: z.string(), revision: digest, choice: count }),
 ])
 export type PeerAction = z.infer<typeof peerAction>

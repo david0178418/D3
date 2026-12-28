@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react"
 import { Monitor } from "lucide-react"
-import { canEdit, currentProgram, Denied, sourceRows, viewSource } from "../bindings"
-import { resolvePath } from "../grants"
+import { currentProgram, Denied } from "../bindings"
+import { projectRows } from "../layout-data"
+import { guestInputs } from "../grants"
 import { invitationList, type InvitationList, type InvitationRequest } from "../guest-protocol"
 import { viewRevision } from "../resource-views"
 import { latest, type Application, type Invitation, type Resource, type Workspace } from "../shared"
@@ -61,14 +62,7 @@ const scopes = { workspace: "Entire workspace", resource: "All data and related 
 // replica, an unsaved input, or permission to open a separate embedded view.
 const inputsFor = function (w: Workspace, item: Application | Resource, scope: Subject["scope"]) {
 	try {
-		const inputs = scope === "view"
-			? resolvePath(w.items, [viewRevision(item)])
-			: [{ source: viewSource(w.items, item.id), writable: true }]
-		if (inputs.some(input => !input.source)) return
-		return inputs.flatMap(({ source, writable }) => {
-			if (!source || (source.kind === "data" ? source.replica : source.temporary)) return []
-			return [{ source, writable: writable && canEdit(source) }]
-		})
+		return guestInputs(w.items, item.id, scope === "view" ? viewRevision(item).version : undefined)
 	} catch (error) {
 		if (error instanceof Denied) return
 		throw error
@@ -93,11 +87,11 @@ const Review = function ({ inputs, item, scope, edit }: {
 			<Code program={currentProgram(item)} />
 			<small>Check the code for private details. Embedded items need separate access.</small>
 		</>}
-		{inputs.map(({ source, writable }) => {
-			return <details key={source.id}>
-				<summary>Review {source.title} · {edit && writable ? "Edit" : "View only"}</summary>
+		{inputs.map(({ name, source, writable, definition }) => {
+			return <details key={name}>
+				<summary>Review {source.title}{name !== "self" && " · " + name} · {edit && writable ? "Edit" : "View only"}</summary>
 				{source.kind === "resource" ? <Tool view={latest(source)} /> :
-					<pre className="app-payload">{JSON.stringify(sourceRows(source).map((row) => row.values), null, 2)}</pre>}
+					<pre className="app-payload">{JSON.stringify(projectRows(source, name, definition).map((row) => row.values), null, 2)}</pre>}
 			</details>
 		})}
 	</div>

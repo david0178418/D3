@@ -1,14 +1,28 @@
 import { z } from "zod"
 import { Denied, sourceRows } from "./bindings"
 import { rowSchema, type AppRow } from "./applications"
-import { clockSchema, dominates, mergeRecords, recordClocks, resolveRecords, trackRecords, union } from "./peer-records"
-import { invitationSchema, stateSchema, type State } from "./shared"
+import { layoutStamp } from "./layout-data"
+import { clockSchema, combinedReceipts, dominates, mergeRecords, recordClocks, resolveRecords, trackRecords, union } from "./peer-records"
+import { applicationSchema, dataSchema, invitationSchema, stateSchema, type Application, type State } from "./shared"
 import { digest } from "./storage"
 
 const fields = stateSchema.shape
+// One owner, one replication unit. Code, owned records and local layouts
+// can now be accepted or rejected together, including during conflict review.
+const appEntity = z.object({
+	kind: z.literal("app"), value: applicationSchema, source: dataSchema, layouts: z.array(applicationSchema),
+}).refine(({ value, source, layouts }) => !value.received && !value.personalFor && !source.replica &&
+	value.data === source.id && (!value.defaultView || layouts.some((layout) => layout.id === value.defaultView)) &&
+	layouts.every((layout) => !layout.received && layout.personalFor === value.id && layout.data === source.id) &&
+	[value, ...layouts].every((layout) => {
+		const id = layoutStamp(layout)?.definition
+		return !id || (source.definitions ? source.definitions.some((d) => d.id === id) : source.id === id)
+	}))
+type AppEntity = z.infer<typeof appEntity>
 const entitySchema = z.discriminatedUnion("kind", [
+	appEntity,
 	z.object({ kind: z.literal("item"), value: fields.items.element }),
-	z.object({ kind: z.literal("share"), value: fields.shares.element }),
+	z.object({ kind: z.literal("share"), value: fields.shares.element, programs: z.string().length(64).optional() }),
 	z.object({ kind: z.literal("invitation"), value: invitationSchema }),
 	z.object({ kind: z.literal("connection"), value: fields.connections.unwrap().element }),
 	z.object({ kind: z.literal("ended"), value: fields.endedShares.unwrap().element }),
@@ -20,6 +34,7 @@ type Value = Entity | null
 
 const stampSchema = z.object({
 	clock: clockSchema,
+	program: z.object({ hash: z.string().length(64), clock: clockSchema }).optional(),
 	rows: recordClocks.optional(),
 	hash: z.string().length(64),
 	alternatives: z.array(entitySchema.nullable()),
@@ -40,10 +55,21 @@ export const checksum = function (value: unknown) {
 }
 const keyOf = function (entity: Entity) {
 	if (entity.kind === "policy") return "policy"
+	if (entity.kind === "app") return "item/" + entity.value.id
 	return entity.kind + "/" + (entity.kind === "connection" ? entity.value.data : entity.value.id)
 }
 
 export type Snapshot = { ledger: Ledger; data: Map<string, Entity> }
+
+// Two disconnected desktops can independently create "version 2". A
+// reusable link follows only the exact programs the owner chose to share.
+const sharedPrograms = function (share: State["shares"][number], items: Map<string, State["items"][number]>) {
+	if (share.mode !== "application") return
+	return checksum(share.views?.map(({ id }) => {
+		const view = items.get(id)
+		return view?.kind === "application" ? [view.id, view.history.at(-1), layoutStamp(view)?.definition ?? view.data] : null
+	}) ?? [])
+}
 
 // Only the mutable workspace is shared. A desktop's approvals, device keys,
 // network status and preferences are never inherited by another machine.
@@ -54,7 +80,31 @@ export const project = function (state: State) {
 		if (data.has(key)) throw new Denied("Duplicate identity in workspace.")
 		data.set(key, entity)
 	}
+	const byId = new Map(state.items.map((item) => [item.id, item]))
+	const grouped = new Set<string>()
+	const apps = new Map<string, AppEntity>()
+	for (const value of state.items) {
+		if (value.kind !== "application" || value.received || value.personalFor || !value.data) continue
+		const source = byId.get(value.data)
+		if (source?.kind !== "data" || source.replica) continue
+		if (grouped.has(source.id)) throw new Denied("Two apps claim the same records.")
+		grouped.add(source.id)
+		apps.set(value.id, { kind: "app", value, source, layouts: [] })
+	}
 	for (const item of state.items) {
+		if (item.kind !== "application" || !item.personalFor || item.received) continue
+		const root = apps.get(item.personalFor)
+		if (!root || item.data !== root.source.id) continue
+		root.layouts.push(item)
+		grouped.add(item.id)
+	}
+	for (const item of state.items) {
+		if (grouped.has(item.id)) continue
+		const app = apps.get(item.id)
+		if (app) {
+			add(app)
+			continue
+		}
 		if (item.kind === "task") {
 			const { grant, grantIncludesHistory, grantHost, ...value } = item
 			add({ kind: "item", value })
@@ -63,7 +113,7 @@ export const project = function (state: State) {
 			add({ kind: "item", value: { ...item, replica: { ...replica, online: false } } })
 		} else add({ kind: "item", value: item })
 	}
-	for (const value of state.shares) add({ kind: "share", value })
+	for (const value of state.shares) add({ kind: "share", value, programs: sharedPrograms(value, byId) })
 	for (const value of state.invitations ?? []) add({ kind: "invitation", value })
 	for (const value of state.connections ?? []) add({ kind: "connection", value })
 	for (const value of state.endedShares ?? []) add({ kind: "ended", value })
@@ -82,6 +132,9 @@ export const applyData = function (state: State, data: Map<string, Entity>) {
 	state.legacyViewIds = {}
 	for (const entry of structuredClone(data).values()) {
 		switch (entry.kind) {
+			case "app":
+				state.items.push(entry.source, entry.value, ...entry.layouts)
+				break
 			case "item": {
 				const item = entry.value
 				const old = previous.get(item.id)
@@ -110,10 +163,17 @@ export const applyData = function (state: State, data: Map<string, Entity>) {
 			case "legacy": state.legacyViewIds[entry.value.id] = entry.value.target; break
 		}
 	}
+	const items = new Map(state.items.map((item) => [item.id, item]))
+	if (items.size !== state.items.length)
+		throw new Denied("Incomplete app transfer. The previous copy is unchanged.")
+	state.shares = state.shares.filter((share) => {
+		const entry = data.get("share/" + share.id)
+		return entry?.kind === "share" && entry.programs === sharedPrograms(share, items)
+	})
 }
 
 const isOwned = function (value: Value) {
-	return value?.kind === "item" &&
+	return value?.kind === "app" || value?.kind === "item" &&
 		!(value.value.kind === "data" && value.value.replica) &&
 		!(value.value.kind === "application" && value.value.received)
 }
@@ -122,12 +182,25 @@ const isOwned = function (value: Value) {
 const retained = function (value: Value, choices: Value[]) {
 	if (!value) return choices.filter(isOwned)
 	if (value.kind === "invitation" && (value.value.revoked || value.value.access === "view")) return []
+	if (value.kind === "share" && value.value.mode === "resource" && value.value.access === "read") return []
 	if (value.kind === "item" && value.value.kind === "data" && value.value.replica?.access === "read") return []
 	return choices
 }
 const recordsOf = function (value: Value, clock: Clock, a?: Stamp, b?: Stamp) {
+	if (value?.kind === "app") return trackRecords(value.source, clock, a?.rows, b?.rows)
 	if (value?.kind === "item" && (value.value.kind === "data" || value.value.kind === "resource"))
 		return trackRecords(value.value, clock, a?.rows, b?.rows)
+}
+
+// Separate the last code/layout edit from the last record edit. Two
+// concurrent record writes do not imply competing program revisions.
+const programOf = function (value: Value, clock: Clock, a?: Stamp, b?: Stamp) {
+	if (value?.kind !== "app") return
+	const hash = checksum([value.value, value.layouts, value.source.definitions, value.source.fields, value.source.collections])
+	const left = a?.program
+	const right = b?.program
+	if (left && right) return { hash, clock: union(left.clock, right.clock) }
+	return left?.hash === hash ? left : { hash, clock }
 }
 
 const advance = function (prior: Clock, desktop: string) {
@@ -135,13 +208,16 @@ const advance = function (prior: Clock, desktop: string) {
 }
 // Two relay paths can serialize the same edit with different version
 // numbers and interleavings. Present the actual field choice once.
-const choiceKey = function (value: Value) {
+const choiceKey = function (value: Value): string {
+	if (value?.kind === "app") return checksum({
+		root: value.value, layouts: value.layouts, source: choiceKey({ kind: "item", value: value.source }),
+	})
 	if (value?.kind !== "item" || !isOwned(value)) return checksum(value)
 	const item = value.value
 	if (item.kind !== "data" && (item.kind !== "resource" || !item.rowHistory)) return checksum(value)
 	const { updated, history, receipts, ...metadata } = item
 	if ("rowHistory" in metadata) delete metadata.rowHistory
-	return checksum({ metadata, rows: sourceRows(item).map(({ id, values }) => ({ id, values })) })
+	return checksum({ metadata, rows: sourceRows(item).map(({ id, collection, values }) => ({ id, collection, values })) })
 }
 const unique = function (values: Value[], current: Value) {
 	if (!values.length) return []
@@ -155,23 +231,62 @@ const unique = function (values: Value[], current: Value) {
 	return [...result.keys()].sort().map((key) => result.get(key) ?? null)
 }
 
+// Previous desktops tracked these as independent items. Fold their clocks,
+// pending decisions and row bases into the owner before retiring those keys.
+const previousApp = function (app: AppEntity, root: Stamp, previous: Ledger): Stamp {
+	const data = previous["item/" + app.source.id]
+	let clock = root.clock
+	let programClock = root.clock
+	let unchanged = root.hash === checksum({ kind: "item", value: app.value })
+	const alternatives: Value[] = []
+	for (const item of [app.value, app.source, ...app.layouts]) {
+		const prior = previous["item/" + item.id]
+		if (!prior) continue
+		clock = union(clock, prior.clock)
+		if (item.kind === "application") {
+			programClock = union(programClock, prior.clock)
+			unchanged &&= prior.hash === checksum({ kind: "item", value: item })
+		}
+		for (const other of prior.alternatives) {
+			if (!other) alternatives.push(null)
+			else if (other.kind === "app" || (other.kind === "item" && other.value.kind === "resource"))
+				alternatives.push(other)
+			else if (other.kind === "item" && other.value.kind === "data")
+				alternatives.push({ ...app, source: other.value })
+			else if (other.kind === "item" && other.value.kind === "application") {
+				const next = other.value
+				alternatives.push(next.id === app.value.id ? { ...app, value: next } :
+					{ ...app, layouts: app.layouts.map((layout) => layout.id === next.id ? next : layout) })
+			}
+		}
+	}
+	return {
+		...root, clock, alternatives, rows: data?.rows ?? root.rows, baseRows: data?.baseRows ?? root.baseRows,
+		program: unchanged ? programOf(app, programClock) : undefined,
+	}
+}
+
 // Tombstones outlive disconnections. A subsequent edit advances our component
 // of the vector, even when the owner resolves a conflict by keeping this copy.
 export const capture = function (state: State, previous: Ledger, desktop: string): Snapshot {
 	const data = project(state)
 	const ledger: Ledger = {}
+	const grouped = new Set<string>()
+	for (const entry of data.values()) if (entry.kind === "app")
+		for (const item of [entry.source, ...entry.layouts]) grouped.add("item/" + item.id)
 	for (const key of new Set([...data.keys(), ...Object.keys(previous)])) {
-		const prior = previous[key]
 		const value = data.get(key) ?? null
+		const known = previous[key]
+		const prior = value?.kind === "app" && known && !known.program ? previousApp(value, known, previous) : known
 		const hash = checksum(value)
 		if (prior?.hash === hash) {
 			ledger[key] = prior
 			continue
 		}
 		const clock = advance(prior?.clock ?? {}, desktop)
-		const alternatives = prior?.alternatives ?? []
+		const alternatives = grouped.has(key) ? [] : prior?.alternatives ?? []
 		ledger[key] = {
-			clock, hash, rows: recordsOf(value, clock, prior),
+			clock, hash, rows: recordsOf(value, clock, prior), program: programOf(value, clock, prior),
 			alternatives: unique(retained(value, alternatives), value),
 			baseRows: value ? prior?.baseRows : undefined,
 		}
@@ -210,6 +325,40 @@ export const decodeSnapshot = function (input: z.infer<typeof wireSchema>, base?
 	return { data, ledger }
 }
 
+const mergeApp = function (app: AppEntity, other: Entity, left: Stamp, right: Stamp) {
+	if (!left.rows || !right.rows) return
+	if (other.kind === "app") {
+		if (!left.program || !right.program || app.source.id !== other.source.id) return
+		if (left.program.hash !== right.program.hash &&
+			(!dominates(left.program.clock, right.program.clock) ||
+				dominates(right.program.clock, left.program.clock))) return
+	} else if (other.kind !== "item" || other.value.kind !== "resource" ||
+		other.value.id !== app.source.convertedFrom) return
+	const source = other.kind === "app" ? other.source : other.value
+	if (source.kind !== "resource" && source.kind !== "data") return
+	const merged = mergeRecords(app.source, source, left.rows, right.rows)
+	if (merged?.primary.kind !== "data") return
+	const current: AppEntity = { ...app, source: merged.primary }
+	const alternatives: AppEntity[] = merged.alternative?.kind === "data" ? [{ ...app, source: merged.alternative }] : []
+	return { current, alternatives, baseRows: alternatives.length ? sourceRows(current.source) : undefined }
+}
+
+// A disconnected alias is permanent. Even selecting an older branch must
+// not silently give its program a connection that was revoked elsewhere.
+const restrictApp = function (app: AppEntity, choices: Value[]) {
+	const views = choices.flatMap((choice) => choice?.kind === "app" ? [choice.value, ...choice.layouts] : [])
+	const limit = function (view: Application) {
+		const disconnected = new Set(view.disconnected)
+		for (const other of views) if (other.id === view.id)
+			for (const name of other.disconnected) disconnected.add(name)
+		return {
+			...view, disconnected: [...disconnected],
+			bindings: view.bindings.filter((ref) => !disconnected.has(ref.name)),
+		}
+	}
+	return { ...app, value: limit(app.value), layouts: app.layouts.map(limit) }
+}
+
 const concurrent = function (x: Value, y: Value, left: Stamp, right: Stamp): { current: Value; alternatives: Value[]; baseRows?: AppRow[] } {
 	if (!x || !y) {
 		const value = x ?? y
@@ -220,6 +369,14 @@ const concurrent = function (x: Value, y: Value, left: Stamp, right: Stamp): { c
 	if (x.kind === "invitation" && y.kind === "invitation") {
 		if (x.value.revoked || y.value.revoked) return { current: x.value.revoked ? x : y, alternatives: [] }
 		if (x.value.access !== y.value.access) return { current: x.value.access === "view" ? x : y, alternatives: [] }
+	}
+	if (x.kind === "share" && y.kind === "share" && x.value.mode === "resource" &&
+		y.value.mode === "resource" && x.value.access !== y.value.access)
+		return { current: x.value.access === "read" ? x : y, alternatives: [] }
+	if (x.kind === "app" || y.kind === "app") {
+		const merged = (x.kind === "app" && mergeApp(x, y, left, right)) ||
+			(y.kind === "app" && mergeApp(y, x, right, left))
+		if (merged) return merged
 	}
 	if (x.kind === "item" && y.kind === "item") {
 		const a = x.value
@@ -264,11 +421,13 @@ export const reconcile = function (local: Snapshot, remote: Snapshot): Snapshot 
 					{ current: first ? here : current, alternatives: [first ? current : here] } :
 					first ? concurrent(here, current, a, b) : concurrent(current, here, b, a)
 			current = result.current
-			const hash = checksum(current)
 			const choices = [...a.alternatives, ...b.alternatives, ...result.alternatives]
+			if (current?.kind === "app" && choices.length) current = restrictApp(current, choices)
+			const hash = checksum(current)
 			const alternatives = unique(retained(current, choices), current)
 			const baseRows = current && alternatives.length ? result.baseRows ?? left.baseRows ?? right.baseRows : undefined
-			stamp = { hash, clock, alternatives, baseRows, rows: recordsOf(current, clock, left, right) }
+			stamp = { hash, clock, alternatives, baseRows, rows: recordsOf(current, clock, left, right),
+				program: programOf(current, clock, left, right) }
 		}
 		if (current) data.set(key, current)
 		else data.delete(key)
@@ -277,11 +436,26 @@ export const reconcile = function (local: Snapshot, remote: Snapshot): Snapshot 
 	return { data, ledger }
 }
 
+const fieldName = function (name: string) {
+	return name.replaceAll("_", " ").replace(/([a-z])([A-Z])/g, "$1 $2")
+}
+
 const describe = function (value: Value) {
 	if (!value) return "Deleted"
 	if (value.kind === "policy") return JSON.stringify(value.value)
 	if (value.kind === "invitation") return value.value.name + " · " + value.value.access
 	if (value.kind === "share") return value.value.mode + " · " + (value.value.access ?? "View")
+	if (value.kind === "app") {
+		const { value: app, source } = value
+		const rows = sourceRows(source)
+		const fields = source.fields.map((field) => fieldName(field.name)).join(", ")
+		const collections = (source.collections ?? []).map((collection) => fieldName(collection.name))
+		const examples = rows.slice(0, 5).map((row) => Object.entries(row.values).map(([name, value]) =>
+			typeof value === "boolean" ? (value ? "✓ " : "○ ") + fieldName(name) : value).join(" · ")).join(" / ")
+		const count = rows.length === 1 ? "1 entry" : rows.length + " entries"
+		return [app.title, new Date(Math.max(app.updated, source.updated)).toLocaleString(), count, fields,
+			...collections, examples.slice(0, 1200)].join(" · ")
+	}
 	if (value.kind !== "item") return value.kind
 	const item = value.value
 	const details = item.kind === "task" ? item.messages.at(-1)?.text :
@@ -295,16 +469,68 @@ export const conflicts = function (snapshot: Snapshot) {
 		stamp.alternatives.length ? [{
 			key, revision: checksum(stamp),
 			choices: [snapshot.data.get(key) ?? null, ...stamp.alternatives].map(describe),
+			recoverable: [snapshot.data.get(key), ...stamp.alternatives].flatMap((item, index) =>
+				item?.kind === "app" ? [index] : []),
 		}] : [],
 	)
 }
 
-export const resolvePeer = function (snapshot: Snapshot, desktop: string, key: string, revision: string, choice: number) {
+const reviewed = function (snapshot: Snapshot, key: string, revision: string, choice: number) {
 	const stamp: Stamp | undefined = snapshot.ledger[key]
 	if (!stamp || !stamp.alternatives.length || checksum(stamp) !== revision || choice > stamp.alternatives.length)
 		throw new Denied("This change has moved on. Review it again.")
 	const current = snapshot.data.get(key)
-	let selected = choice ? stamp.alternatives[choice - 1] : current
+	return { stamp, current, selection: choice ? stamp.alternatives[choice - 1] : current }
+}
+
+export const recoverPeer = function (snapshot: Snapshot, key: string, revision: string, choice: number) {
+	const { selection } = reviewed(snapshot, key, revision, choice)
+	if (selection?.kind !== "app") throw new Denied("This app version is no longer available.")
+	const app = { ...selection.value, title: selection.value.title.slice(0, 180) + " (recovered)", temporary: false }
+	return [app, selection.source, ...selection.layouts]
+}
+
+const chooseApp = function (selected: AppEntity, choices: Value[]) {
+	const app = restrictApp(selected, choices)
+	let source = app.source
+	const versions: Application[] = []
+	for (const other of choices) {
+		if (other?.kind !== "app") continue
+		versions.push(other.value, ...other.layouts)
+		const receipts = combinedReceipts(source, other.source)
+		if (!receipts) throw new Denied("Different changes used the same operation ID. Save separate copies.")
+		source = { ...source, receipts }
+	}
+	const advanceView = function (view: Application) {
+		const code = view.history.at(-1)
+		const branches = versions.filter((v) => v.id === view.id)
+		if (!code || !branches.some((v) => v.history.length === view.history.length &&
+			(layoutStamp(v)?.definition !== layoutStamp(view)?.definition ||
+				checksum(v.history.at(-1)) !== checksum(code)))) return view
+		// Invalidate forms that were open on a different branch with the
+		// same version number. Never recycle another active branch's number.
+		const history = [...view.history, code]
+		while (branches.some((v) => v.history.length === history.length)) history.push(code)
+		const stamp = layoutStamp(view)
+		const schemas = stamp && view.schemas ? [...view.schemas,
+			{ ...stamp, version: history.length, at: source.history.length }] : view.schemas
+		return { ...view, history, schemas }
+	}
+	return { ...app, source, value: advanceView(app.value), layouts: app.layouts.map(advanceView) }
+}
+
+export const resolvePeer = function (snapshot: Snapshot, desktop: string, key: string, revision: string, choice: number) {
+	const { stamp, current, selection } = reviewed(snapshot, key, revision, choice)
+	let selected = selection
+	if (selected?.kind === "app") {
+		if (choice && stamp.baseRows && current?.kind === "app" &&
+			selected.source.definitions?.at(-1)?.id === current.source.definitions?.at(-1)?.id) {
+			const source = resolveRecords(stamp.baseRows, selected.source, current.source)
+			if (source?.kind !== "data") throw new Denied("Review this app again. Its records changed.")
+			selected = { ...current, source }
+		}
+		selected = chooseApp(selected, [current ?? null, ...stamp.alternatives])
+	}
 	if (choice && stamp.baseRows && selected?.kind === "item" && current?.kind === "item" &&
 		(selected.value.kind === "data" || selected.value.kind === "resource") &&
 		(current.value.kind === "data" || current.value.kind === "resource")) {
@@ -317,5 +543,6 @@ export const resolvePeer = function (snapshot: Snapshot, desktop: string, key: s
 	const clock = advance(stamp.clock, desktop)
 	snapshot.ledger[key] = {
 		hash: checksum(selected ?? null), clock, rows: recordsOf(selected ?? null, clock, stamp), alternatives: [],
+		program: programOf(selected ?? null, clock, stamp),
 	}
 }

@@ -1,11 +1,13 @@
 import { randomBytes } from "node:crypto"
-import { canEdit, currentProgram, Denied, sourceFields, sourceRows, viewSource } from "./bindings"
+import { currentProgram, Denied, viewSource } from "./bindings"
+import { ChooseDestination, inputFields, originalDefinition, sameSource, structureChanged } from "./delivery"
+import { deliverRecord } from "./deliver-record"
+import { projectRows } from "./layout-data"
 import { builtinProgram } from "./builtin-program"
 import { activeInvitations, guestCatalog, sharable } from "./guest-access"
 import { invitationRequest, visitRequest, type GuestContent, type GuestEdit, type GuestEntry,
 	type InvitationList, type Visit } from "./guest-protocol"
-import { resolvePath } from "./grants"
-import { writeSource } from "./records"
+import { guestInputs } from "./grants"
 import { isRoot, referenceTo, resolveView, viewChoices } from "./resource-views"
 import { latest, type Invitation, type State } from "./shared"
 import { digest, type storage } from "./storage"
@@ -76,23 +78,19 @@ export const serveInvitations = function (state: State, body: unknown, commit: C
 
 const inputsFor = function (state: State, entry: GuestEntry) {
 	if (entry.kind === "chat") return []
-	const inputs = entry.kind === "records"
-		? [{ name: "self", source: viewSource(state.items, entry.id), writable: true }]
-		: resolvePath(state.items, [{ id: entry.id, version: entry.version }])
-	return inputs.flatMap(({ name, source, writable }) => {
-		// Neither workspace sharing nor a view binding delegates someone else's grant.
-		if (!source || (source.kind === "data" ? source.replica : source.temporary)) return []
-		return [{ name, source, writable: !!entry.editUntil && writable && canEdit(source) }]
-	})
+	const inputs = guestInputs(state.items, entry.id, entry.kind === "view" ? entry.version : undefined)
+	return (inputs ?? []).map((input) => ({ ...input, writable: !!entry.editUntil && input.writable }))
 }
 
 const readContent = function (state: State, entry: GuestEntry): GuestContent {
 	const item = state.items.find((i) => i.id === entry.id)
 	if (!item) throw new Denied("This item is unavailable.")
-	const inputs = inputsFor(state, entry).map(({ name, source, writable }) => {
+	const inputs = inputsFor(state, entry).map(({ name, source, writable, definition }) => {
 		const kind = source.kind === "resource" ? latest(source).kind : undefined
 		return {
-			name, source: source.id, writable, fields: sourceFields(source), rows: sourceRows(source),
+			name, source: source.id, writable, fields: inputFields(source, name, definition),
+			rows: projectRows(source, name, definition),
+			definition: definition?.id ?? (source.kind === "data" ? source.definitions?.at(-1)?.id : undefined),
 			builtin: kind === "compare" ? undefined : kind,
 		}
 	})
@@ -220,12 +218,35 @@ export const visit = function (
 		const { write } = request
 		if (write) {
 			const entry = catalog.find((e) => e.key === write.key)
-			if (!entry || entry.version !== write.version) throw new Denied("Reopen this view before editing.")
+			if (!entry || entry.version < write.version) throw new Denied("Reopen this view before editing.")
 			const input = inputsFor(draft, entry).find((i) => i.name === write.mutation.name)
-			if (!input?.writable || input.source.id !== write.source)
+			if (!input?.writable || !sameSource(input.source, write.source))
 				throw new Denied("The binding changed or access is now read-only.")
-			const row = writeSource(input.source, write.operation, write.mutation, now, entry.key)
-			result.receipt = { operation: write.operation, assigned: row?.id }
+			if ((entry.version !== write.version && !structureChanged(input.source, write.definition)) ||
+				(input.definition && input.definition.id !== originalDefinition(input.source, write.definition)?.id))
+				throw new Denied("Reopen this view before editing.")
+			// Older guest queues could send an optimistic version as their
+			// update base. It cannot describe a row newer than the definition
+			// that the guest used. Keep a prior receipt valid for exact retries.
+			const { mutation } = write
+			if (!write.bases && mutation.op !== "insert" && input.source.kind === "data" &&
+				!input.source.receipts.some((r) => r.operation === write.operation) &&
+				structureChanged(input.source, write.definition) && !input.definition) {
+				const previous = originalDefinition(input.source, write.definition)
+				const next = input.source.definitions?.find((d) => previous && d.from > previous.from)
+				if (next && !input.source.history.slice(0, next.from - 1).some((change) =>
+					change.rows.some((row) => row.id === mutation.id && row.version === mutation.version)))
+					throw new Denied("This edit has no confirmed version before the app changed. Review it again.")
+			}
+			try {
+				const row = deliverRecord(input.source, { ...write, bases: write.bases ?? [] }, now, entry.key)
+				result.receipt = { operation: write.operation, assigned: row?.id, version: row?.version, changed: row?.changed }
+			} catch (error) {
+				if (!(error instanceof ChooseDestination)) throw error
+				if (input.definition || /^source[0-9]+$/.test(input.name))
+					throw new Denied("Ask the owner to update this layout before adding the entry.")
+				result.placement = { operation: write.operation, destinations: error.destinations }
+			}
 		}
 		for (const { key, known } of request.reads ?? []) {
 			const entry = catalog.find((e) => e.key === key)

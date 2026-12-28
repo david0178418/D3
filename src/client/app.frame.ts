@@ -251,9 +251,11 @@ const connect = function (safe: boolean) {
 		style.textContent = data.program.css
 		document.head.append(style)
 		document.body.innerHTML = data.program.html
-		new ResizeObserver(() => send({ type: "height", height: document.body.offsetHeight })).observe(
-			document.body,
-		)
+		// The generated body can have margins. Include them so the final
+		// entry or total remains visible when switching layouts.
+		new ResizeObserver(() => send({
+			type: "height", height: Math.max(document.body.offsetHeight, document.documentElement.offsetHeight),
+		})).observe(document.body)
 		const script = document.createElement("script")
 		script.textContent = data.program.js
 		document.body.append(script)

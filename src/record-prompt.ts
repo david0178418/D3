@@ -1,6 +1,6 @@
 import { z } from "zod"
 import { askModel, outputFormat } from "./agent"
-import { matches, rowSchema, type AppRow, type Field, type Mutation } from "./applications"
+import { matches, rowSchema, withDefaults, type AppRow, type Field, type Mutation } from "./applications"
 import { canEdit, Denied, resourceSource, sourceFields, sourceRows } from "./bindings"
 import { promptRequest, promptResult, recordInput, selectionSchema, type Selection } from "./record-selection"
 import { indexView, RecordConflict, writeSource } from "./records"
@@ -71,7 +71,7 @@ const concreteEdits = function (answer: z.infer<typeof proposal>, rows: AppRow[]
 	}
 	if (rows.length - answer.removals.length + answer.inserts.length > 500) throw new Denied(invalid)
 	for (const cells of answer.inserts) {
-		const values = valuesFor(fields, cells)
+		const values = withDefaults(fields, valuesFor(fields, cells))
 		if (!matches(fields, values)) throw new Denied(invalid)
 		add({ op: "insert", name: "self", values })
 	}
@@ -104,13 +104,14 @@ export const recordPrompt = async function (body: unknown, host: Host) {
 		return data
 	}
 	const data = source(host.current())
+	const originalFields = JSON.stringify(sourceFields(data))
 	const input = recordInput(data, prompt)
 	if (edit && data.kind === "resource" && !data.rowHistory)
 		host.commit((draft) => {
 			const target = source(draft)
 			if (target.kind === "resource") indexView(target)
 		})
-	const rows = edit ? sourceRows(source(host.current())) : []
+	const rows = edit ? sourceRows(source(host.current())).filter((r) => !r.collection) : []
 	const result = await askModel(
 		{ model, signal: host.signal, activity: () => {} },
 		edit ? "program" : "chat",
@@ -122,7 +123,7 @@ export const recordPrompt = async function (body: unknown, host: Host) {
 	})
 	host.signal.throwIfAborted()
 	const current = source(host.current())
-	if (data.id !== current.id || JSON.stringify(input.fields) !== JSON.stringify(sourceFields(current)))
+	if (data.id !== current.id || originalFields !== JSON.stringify(sourceFields(current)))
 		throw new Denied("This item changed. Check the latest data and try again.")
 	if (!edit) {
 		const answer = query.safeParse(result)

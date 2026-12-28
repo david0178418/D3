@@ -15,6 +15,7 @@ export const Peers = function ({ reload }: { reload?: () => Promise<void> }) {
 	const [detach, setDetach] = useState(false)
 	const [busy, setBusy] = useState(false)
 	const [error, setError] = useState("")
+	const [saved, setSaved] = useState<string[]>([])
 	useEffect(() => {
 		const controller = new AbortController()
 		const { signal } = controller
@@ -40,6 +41,7 @@ export const Peers = function ({ reload }: { reload?: () => Promise<void> }) {
 		setError("")
 		try {
 			setStatus(peerStatus.parse(await call("/peers", action)))
+			if (action.op === "recover") setSaved((prior) => [...prior, action.revision + "/" + action.choice])
 			setReview(undefined)
 			setRemoving(undefined)
 			if (action.op !== "refresh") await reload?.()
@@ -115,13 +117,23 @@ export const Peers = function ({ reload }: { reload?: () => Promise<void> }) {
 			)}
 			{local.map((workspace) => (
 				<div className="stack" key={workspace.id}>
-					{workspace.conflicts.map(({ key, choices, revision }) => (
+					{workspace.conflicts.map(({ key, choices, revision, recoverable }) => (
 						<div key={key} className="card stack">
 							<h3>Review conflicting changes in {workspace.name}</h3>
 							<p>Choose which version to keep on all desktops. Other changes continue to sync.</p>
+							{!!recoverable.length && <>
+								<p>The app, its layouts and entries stay together. Save any other version you want before choosing.</p>
+								<small className="danger">Workspace guests can see saved copies. Copies have no outside connections.</small>
+							</>}
 							{choices.map((choice, index) => (
 								<div key={index} className="stack">
 									<small style={{ overflowWrap: "anywhere" }}>{choice}</small>
+									{saved.includes(revision + "/" + index) ? <small>Saved as a separate app</small> :
+										recoverable.includes(index) && (
+											<button disabled={busy} onClick={() => send({
+												op: "recover", id: workspace.id, key, revision, choice: index,
+											})}>Save as a separate app</button>
+										)}
 									<button disabled={busy} onClick={() => send({
 										op: "resolve", id: workspace.id, key, revision, choice: index,
 									})}>{index === 0 ? "Keep current version" : "Use this version"}</button>

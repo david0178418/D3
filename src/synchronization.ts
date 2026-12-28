@@ -1,4 +1,5 @@
 import { digest } from "./storage"
+import { updateNeeded, wire } from "./compatibility"
 import { Denied, resourceSource } from "./bindings"
 import { credentials, exchangeResult, type Connection, type Delivery } from "./resource-protocol"
 import {
@@ -36,12 +37,13 @@ const contact = async function (
 		method: "POST",
 		redirect: "error",
 		credentials: "omit",
-		headers: { "Content-Type": "application/json", Origin: origin, "X-D3-Views": "1" },
+		headers: { "Content-Type": "application/json", Origin: origin, "X-D3-Views": "1", "X-D3-Protocol": wire },
 		body: JSON.stringify({ id, code, ...options }),
 		signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
 	})
 	if (!response.ok) {
 		await response.body?.cancel()
+		if (response.status === 426) throw new Denied(updateNeeded)
 		if (response.status >= 500) throw Error("Host unavailable")
 		throw new Denied("The owner did not accept the request. Check the invitation or pending changes.")
 	}
@@ -119,7 +121,7 @@ export const synchronize = function (current: () => State, commit: Commit, signa
 			if (local().access !== "edit") return
 			if (resolution) commit((draft) => resolveSync(draft, resolution))
 			// Keep the worker bounded. New edits may arrive while awaiting an
-			// acknowledgement. Only advance the exact head that was delivered.
+			// acknowledgement. Skip blocked rows and deliver independent edits.
 			for (let i = 0; i < 100 && connected(); i++) {
 				const write = nextDelivery(local())
 				if (!write) {
@@ -138,7 +140,6 @@ export const synchronize = function (current: () => State, commit: Commit, signa
 					return commit((draft) => refreshReplica(draft, id, result, Date.now()))
 				if (result.status !== "saved" && result.status !== "conflict") throw Error("Invalid receipt")
 				commit((draft) => acknowledge(draft, id, write, result))
-				if (result.status === "conflict") return
 			}
 		} catch (error) {
 			if (!connected()) return

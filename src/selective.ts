@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto"
 import { z } from "zod"
-import { records } from "./bindings"
-import { resolveEmbedded } from "./resource-views"
+import { resolveEmbedded, storedViews } from "./resource-views"
 import { closure, homeIds, type Index } from "./selective-cache"
 import { latest, resolveResource, subjects, type Item, type Workspace } from "./shared"
 
@@ -29,7 +28,11 @@ const catalog = function (items: Item[]): Index {
 			add(item.source)
 			add(item.proposal?.app)
 			for (const ref of item.proposal?.additions ?? []) if (ref.access !== "model") add(ref.id)
-			for (const message of item.messages) add(message.resource)
+			for (const message of item.messages) {
+				add(message.resource)
+				add(message.recover)
+				add(message.appSuggestion?.revise)
+			}
 		}
 		if (item.kind === "resource" || item.kind === "application") {
 			if (item.temporary) add(item.task)
@@ -42,14 +45,8 @@ const catalog = function (items: Item[]): Index {
 			for (const embed of item.upstream?.embeds ?? []) add(resolveEmbedded(items, item, embed.target)?.id)
 			// Only live placements count. Resolve a received view in the
 			// sender's namespace, just as the frame host does.
-			if (source?.kind === "data" && source.fields.some((field) => field.name === "resourceId")) {
-				for (const {
-					values: { resourceId, viewId },
-				} of records(source)) {
-					if (typeof resourceId !== "string" || typeof viewId !== "string") continue
-					add(resolveEmbedded(items, item, { resourceId, viewId })?.id)
-				}
-			}
+			if (source?.kind === "data")
+				for (const ref of storedViews(source)) add(resolveEmbedded(items, item, ref)?.id)
 		}
 		const content = resolveResource(items, item)
 		const hidden =

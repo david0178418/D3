@@ -3,6 +3,8 @@ import { createPortal } from "react-dom"
 import { Link2, RefreshCw, Share2, Table2 } from "lucide-react"
 import type { AppInput, AppRow, Field, Mutation, Values } from "../applications"
 import { canEdit } from "../bindings"
+import { inputFields } from "../delivery"
+import { collectionOf, layoutDefinition } from "../layout-data"
 import { isRoot, resolveView, viewRevision } from "../resource-views"
 import type { Replica } from "../resource-protocol"
 import type { Application, Resource } from "../shared"
@@ -98,13 +100,14 @@ export const SyncStatus = function ({ id, replica, send }: Pick<Panel, "send"> &
 	const writable = access === "edit"
 	const latestValues = conflict?.latest?.values
 	const patch = conflict?.mutation.op === "update" ? conflict.mutation.values : undefined
-	const resolve = function (apply: boolean) {
+	const resolve = function (apply: boolean, destination?: string) {
 		if (!conflict) return
 		return send({
 			op: "resolveSync",
 			id,
 			operation: conflict.operation,
 			version: conflict.latest?.version,
+			destination,
 			apply,
 		})
 	}
@@ -154,9 +157,13 @@ export const SyncStatus = function ({ id, replica, send }: Pick<Panel, "send"> &
 						<small>Discarding this new record also drops its later edits.</small>
 					)}
 					<div className="row">
-						<button disabled={!online} onClick={() => resolve(true)}>
+						{conflict.destinations?.map((choice) => <button key={choice.id}
+							disabled={!online} onClick={() => resolve(true, choice.id)}>
+							Add to {choice.label}
+						</button>)}
+						{!conflict.destinations?.length && <button disabled={!online} onClick={() => resolve(true)}>
 							Retry edit
-						</button>
+						</button>}
 						<button disabled={!online} onClick={() => resolve(false)}>
 							Discard edit
 						</button>
@@ -223,17 +230,27 @@ export const SyncStatus = function ({ id, replica, send }: Pick<Panel, "send"> &
 type EditorProps = {
 	fields: Field[]
 	input: AppInput
+	inputs: AppInput[]
 	mutate: (change: Mutation) => Promise<void>
 	builtin?: Replica["builtin"]
 }
 
 // Use the original row version and only changed fields. Runtime owns the
 // operation ID, retry and conflict flow, just as it does for generated views.
-export const Records = function ({ fields, input, mutate, builtin }: EditorProps) {
+export const Records = function ({ fields, input, inputs, mutate, builtin }: EditorProps) {
 	const [draft, setDraft] = useState<AppRow | "new">()
 	const [busy, setBusy] = useState(false)
 	const single = builtin === "document"
 	const labeled = builtin === "list" || builtin === "chart"
+	const choices = new Map(fields.flatMap(({ references }) => {
+		if (!references) return []
+		const rows = inputs.find((i) => i.name === references)?.rows ?? []
+		const labels = new Map(rows.map(({ id, values }, index) => {
+			const title = Object.values(values).find((v) => typeof v === "string" && v.trim())
+			return [id, (index + 1) + ". " + String(title || references).slice(0, 220)]
+		}))
+		return [[references, labels] as const]
+	}))
 	const save = async function (change: Mutation) {
 		setBusy(true)
 		try {
@@ -249,18 +266,20 @@ export const Records = function ({ fields, input, mutate, builtin }: EditorProps
 		const before = draft === "new" ? undefined : draft
 		const submit = function (form: FormData) {
 			const values: Values = {}
-			for (const { name, type } of fields) {
+			for (const { name, type, optional } of fields) {
 				const key = "field_" + name
 				const raw = form.get(key)
-				const value = type === "boolean" ? form.has(key) : type === "number" ? Number(raw) : String(raw)
 				const current = before?.values[name]
+				if (optional && raw === "" && current === undefined) continue
+				const value = type === "boolean" ? (optional ? raw === "true" : form.has(key)) :
+					type === "number" ? Number(raw) : String(raw)
 				// Textareas normalize line endings, even for untouched fields.
 				if (typeof current === "string" && current.replace(/\r\n?/g, "\n") === value) continue
 				if (current !== value) values[name] = value
 			}
-			if (!before) return save({ op: "insert", name: "self", values })
+			if (!before) return save({ op: "insert", name: input.name, values })
 			if (!Object.keys(values).length) return setDraft(undefined)
-			return save({ op: "update", name: "self", id: before.id, version: before.version, values })
+			return save({ op: "update", name: input.name, id: before.id, version: before.version, values })
 		}
 		return (
 			<form
@@ -270,18 +289,30 @@ export const Records = function ({ fields, input, mutate, builtin }: EditorProps
 					void submit(new FormData(event.currentTarget))
 				}}
 			>
-				{fields.map(({ name, type }) => (
+				{fields.map(({ name, type, optional, default: initial, references }) => (
 					<label key={name}>
 						{name}{" "}
-						{type === "boolean" ? (
-							<input type="checkbox" name={"field_" + name} defaultChecked={before?.values[name] === true} />
+						{references ? (
+							<select name={"field_" + name} defaultValue={String(before?.values[name] ?? "")}
+								required={!optional || before?.values[name] !== undefined}>
+								<option value="">{choices.get(references)?.size ? "Choose an entry" : "Add an entry to " + references + " first"}</option>
+								{Array.from(choices.get(references) ?? [], ([id, label]) =>
+									<option key={id} value={id}>{label}</option>)}
+							</select>
+						) : type === "boolean" && optional ? (
+							<select name={"field_" + name} defaultValue={String((before ? before.values[name] : initial) ?? "")}>
+								{before?.values[name] === undefined && <option value="">Unknown</option>}
+								<option value="true">Yes</option><option value="false">No</option>
+							</select>
+						) : type === "boolean" ? (
+							<input type="checkbox" name={"field_" + name} defaultChecked={(before ? before.values[name] : initial) === true} />
 						) : type === "number" ? (
 							<input
 								name={"field_" + name}
 								type="number"
 								step="any"
-								required
-								defaultValue={String(before?.values[name] ?? "")}
+								required={!optional || before?.values[name] !== undefined}
+								defaultValue={String((before ? before.values[name] : initial) ?? "")}
 							/>
 						) : (
 							<textarea
@@ -289,7 +320,7 @@ export const Records = function ({ fields, input, mutate, builtin }: EditorProps
 								maxLength={labeled ? 200 : 100_000}
 								required={labeled && name === "label"}
 								rows={single ? 10 : 2}
-								defaultValue={String(before?.values[name] ?? "")}
+								defaultValue={String((before ? before.values[name] : initial) ?? "")}
 							/>
 						)}
 					</label>
@@ -308,7 +339,7 @@ export const Records = function ({ fields, input, mutate, builtin }: EditorProps
 							disabled={busy}
 							onClick={() => {
 								if (confirm("Delete this record for everyone?"))
-									void save({ op: "remove", name: "self", id: before.id, version: before.version })
+									void save({ op: "remove", name: input.name, id: before.id, version: before.version })
 							}}
 						>
 							Delete record
@@ -349,7 +380,9 @@ export const Records = function ({ fields, input, mutate, builtin }: EditorProps
 									</td>
 								)}
 								{fields.map((f) => (
-									<td key={f.name}>{String(row.values[f.name])}</td>
+									<td key={f.name}>{f.references
+										? choices.get(f.references)?.get(String(row.values[f.name])) ?? "Unknown"
+										: String(row.values[f.name] ?? "Unknown")}</td>
 								))}
 							</tr>
 						))}
@@ -424,15 +457,15 @@ export const ResourceSharing = function ({ w, send, item, reload }: SharingProps
 						key={JSON.stringify(viewRevision(view))}
 						path={[viewRevision(view)]}
 						reload={reload}
-						render={(inputs, mutate) => {
-							const input = inputs.find((entry) => entry.name === "self")
-							return (
-								input &&
-								!input.error && (
-									<Records fields={data.fields} input={input} mutate={mutate} builtin={replica?.builtin} />
-								)
-							)
-						}}
+						render={(inputs, mutate) =>
+							inputs.filter((input) => !input.error && (input.name === "self" || collectionOf(input.name))).map((input) =>
+								<div key={input.name}>
+									{input.name !== "self" && <h3>{input.name}</h3>}
+									<Records fields={inputFields(data, input.name,
+										view.kind === "application" ? layoutDefinition(view, data, "self") : undefined)}
+										input={input} inputs={inputs} mutate={mutate} builtin={replica?.builtin} />
+								</div>
+							)}
 					/>
 				</Modal>,
 				document.body,

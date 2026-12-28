@@ -4,10 +4,11 @@ import { segment, sendPacket, staging } from "./peer-transfer"
 import { combineWorkspaces } from "./peer-join"
 import { catalogSchema, peerAction, type PeerStatus, type WorkspaceSummary } from "./peer-protocol"
 import {
-	applyData, capture, changesFor, checksum, conflicts, decodeSnapshot, ledgerSchema, reconcile, resolvePeer,
+	applyData, capture, changesFor, checksum, conflicts, decodeSnapshot, ledgerSchema, reconcile, recoverPeer, resolvePeer,
 	type Snapshot, wireSchema,
 } from "./peer-state"
 import { isRoot } from "./resource-views"
+import { restoreOwner } from "./recovery"
 import { latest, stateSchema, type State } from "./shared"
 import { canImport, initializeHome } from "./starter"
 import type { storage } from "./storage"
@@ -383,6 +384,15 @@ export const createPeers = function (options: PeerOptions) {
 				else {
 					const workspace = active(action.id)
 					if (action.op === "remove") await remove(workspace, action.revision, action.detach)
+					else if (action.op === "recover") {
+						const { snapshot } = read(workspace)
+						const items = recoverPeer(snapshot, action.key, action.revision, action.choice)
+						workspace.commit((draft) => restoreOwner(draft, {
+							items, workspaceId: action.id, revision: action.revision,
+							checkpoint: workspace.store.checkpoint, settings: false,
+							detailed: draft.detailed, presets: draft.presets, policy: draft.policy,
+						}))
+					}
 					else {
 						const { data, ledger } = read(workspace).snapshot
 						const snapshot = { data: new Map(data), ledger: { ...ledger } }

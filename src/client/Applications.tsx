@@ -1,4 +1,7 @@
-import { useState } from "react"
+import { stage, stageLayout } from "../app-evolution"
+import { historyView, recoverSnapshot } from "../app-history"
+import { definitionAt } from "../layout-data"
+import { useMemo, useState } from "react"
 import { ArrowUpRight, Database, History, Unplug, Copy, Trash2, PanelsTopLeft } from "lucide-react"
 import type { Program, Reference } from "../applications"
 import { Runtime } from "./Runtime"
@@ -215,7 +218,8 @@ export const ApplicationTools = function ({
 	send,
 	open,
 	inline = false,
-}: Pick<Props, "w" | "send" | "open"> & { app: Application; inline?: boolean }) {
+	historyOnly = false,
+}: Pick<Props, "w" | "send" | "open"> & { app: Application; inline?: boolean; historyOnly?: boolean }) {
 	const [history, setHistory] = useState<number>()
 	const [remove, setRemove] = useState<Reference>()
 	const [copy, setCopy] = useState<string>()
@@ -228,7 +232,7 @@ export const ApplicationTools = function ({
 			{!app.received && (
 				<div className="row controls">
 					<small>Version {version}</small>
-					{isDefault(w.items, app) && !app.temporary && (
+					{!historyOnly && isDefault(w.items, app) && !app.temporary && (
 						<>
 							{dataId && root?.kind !== "resource" && (
 								<button onClick={() => open(dataId)}>
@@ -251,7 +255,7 @@ export const ApplicationTools = function ({
 							</button>
 						))}
 					<button onClick={() => setHistory(version)}>
-						<History /> Code versions
+						<History /> App history
 					</button>
 				</div>
 			)}
@@ -274,7 +278,7 @@ export const ApplicationTools = function ({
 					</button>
 				</Modal>
 			)}
-			{!!app.bindings.length && (
+			{!historyOnly && !!app.bindings.length && (
 				<details className="app-preview">
 					<summary>Connected items · {app.bindings.length}</summary>
 					{app.bindings.map((b) => (
@@ -309,97 +313,140 @@ export const ApplicationTools = function ({
 					</button>
 				</Modal>
 			)}
-			{past && (
-				<Modal title="Code versions" close={() => setHistory(undefined)}>
-					<div className="row">
+			{past && history && (
+				<Modal title="App history" close={() => setHistory(undefined)}>
+					<div className="row controls">
 						{app.history.map((_, i) => (
-							<button
-								key={i}
-								className={i + 1 === history ? "primary" : ""}
-								onClick={() => setHistory(i + 1)}
-							>
-								v{i + 1}
-								{i + 1 === version && " · Current"}
+							<button key={i} className={i + 1 === history ? "primary" : ""} onClick={() => setHistory(i + 1)}>
+								v{i + 1}{i + 1 === version && " · Current"}
 							</button>
 						))}
 					</div>
-					<small>Preview with current records · saving disabled</small>
-					{history !== version && <RevisionImpact app={app} w={w} />}
-					<Runtime workspace={w} key={scopeKey([app]) + history} path={pathOf([app])} program={past} preview />
-					<Code program={past} />
-					{history !== version && (
-						<button
-							className="primary"
-							onClick={async () => {
-								if (await send({ op: "restore", id: app.id, version, from: history, revision: w.revision }))
-									setHistory(undefined)
-							}}
-						>
-							Restore v{history} and keep current data
-						</button>
-					)}
+					<EarlierVersion key={history} app={app} w={w} send={send} from={history} close={() => setHistory(undefined)} />
 				</Modal>
 			)}
 		</>
 	)
 }
 
-export const ReviewRevision = function ({ task, w, send }: Panel & { task: Task }) {
+const EarlierVersion = function ({ app, w, send, from, close }: Pick<Panel, "w" | "send"> & {
+	app: Application; from: number; close: () => void
+}) {
+	const { program, view, works, snapshot } = historyView(w.items, app, from)
+	const [copy, setCopy] = useState(!works)
+	const recovered = useMemo(() => copy && snapshot && recoverSnapshot(w.items, app, from, app.updated),
+		[copy, w.items, app, from, !!snapshot])
+	const preview = recovered ? recovered.app : view
+	const items = recovered ? [...w.items, recovered.data, recovered.app] : w.items.map((i) => i.id === app.id ? view : i)
+	const current = from === app.history.length
+	return (
+		<div className="stack">
+			{!works && <p>The old layout cannot use all of today’s records. {snapshot
+				? "Keep the current app and recover an earlier copy."
+				: "No complete copy is available for this version. Choose another version or revise the current layout."}</p>}
+			{!current && snapshot && works && (
+				<div className="row controls">
+					<button className={!copy ? "primary" : ""} onClick={() => setCopy(false)}>Use today’s records</button>
+					<button className={copy ? "primary" : ""} onClick={() => setCopy(true)}>Earlier records</button>
+				</div>
+			)}
+			{!current && !copy && <RevisionImpact app={app} w={w} />}
+			{recovered && (
+				<>
+					<p>Recover {records(recovered.data).length} earlier entries as a separate app. Newer edits stay in {app.title}.
+						Connections and invitations stay with the original.</p>
+					{w.workspaceGuests && <p className="danger">Workspace guests will see this copy and all its records.</p>}
+				</>
+			)}
+			{(recovered || works) && <>
+				<small>Preview with {recovered ? "earlier" : "current"} records · saving disabled</small>
+				<Runtime key={preview.id + from} workspace={w} previewItems={items} path={pathOf([preview])} program={program} preview />
+			</>}
+			<Code program={program} />
+			{!current && (recovered || works) && (
+				<button className="primary" disabled={!!recovered && isLocal(w)} onClick={async () => {
+					if (await send({ op: "restore", id: app.id, version: app.history.length, from,
+						snapshot: recovered ? true : undefined, revision: w.revision })) close()
+				}}>
+					{recovered ? isLocal(w) ? "Reconnect to save the recovered copy" : "Save recovered copy"
+						: "Restore v" + from + " and keep current data"}
+				</button>
+			)}
+		</div>
+	)
+}
+
+export const ReviewRevision = function ({ task, w, send, revise }: Panel & { task: Task; revise?: () => void }) {
 	const pause = useSharingPause()
+	const [confirmed, setConfirmed] = useState("")
 	const proposal = task.proposal
+	const draft = useMemo(() => {
+		if (!proposal) return
+		try {
+			const root = w.items.find((item) => item.id === proposal.app)
+			if (!proposal.accessStamp && (proposal.additions?.length || proposal.bindingCount))
+				return "Choose Revise request to check the current fields and sharing for these connections."
+			if (!proposal.plan && root?.kind === "application") return stageLayout(w.items, root, proposal, task.updated)
+			return stage(w.items, proposal, task.updated)
+		} catch (error) {
+			return error instanceof Error ? error.message : "Reopen this app to review the change."
+		}
+	}, [proposal, task.updated, w.items])
 	if (!proposal) return null
-	const app = w.items.find((item) => item.id === proposal.app)
-	const needsSync = !!pause && (!!proposal.additions?.length || w.sharedIds?.includes(proposal.app))
-	const current =
-		app?.kind === "application" &&
-		app.history.length === proposal.version &&
-		app.bindings.length === proposal.bindingCount
+	const { plan } = proposal
+	const original = w.items.find((i) => i.id === proposal.app)
+	const source = original?.kind === "application" ? w.items.find((i) => i.id === original.data) : original
+	const current = (original?.kind === "application" || original?.kind === "resource") &&
+		original.history.length === proposal.version &&
+		(!plan || ((source?.kind === "data" || source?.kind === "resource") && source.history.length === plan.at)) &&
+		(original.kind === "resource" || original.bindings.length === proposal.bindingCount)
+	const app = typeof draft === "object" ? draft.app : original?.kind === "application" ? original : undefined
+	const needsSync = !!pause && (!!plan || !!proposal.additions?.length || w.sharedIds?.includes(proposal.app))
+	const copy = plan?.change.mode === "copy"
+	const retire = plan?.change.retire ?? []
+	const canApply = current && app && typeof draft !== "string"
+	const review = function (apply: boolean) {
+		return send({ op: "review", task: task.id, proposal: proposal.id, apply,
+			confirmRetire: confirmed === proposal.id, revision: w.revision })
+	}
 	return (
 		<section className="card stack">
 			<h2>Review proposed changes</h2>
-			{current ? (
+			{canApply && app ? (
 				<>
-					<small>Preview with current records · saving disabled</small>
+					{plan && <p>{copy
+						? "Save " + app.title + " as a separate app. These records are imported once. " +
+							(proposal.additions?.length ? "The connections below stay live." : "Changes in either app stay there.")
+						: "Keep editing " + app.title + " here. Earlier versions stay in App history."}</p>}
+					{plan?.change.assumption && <p><b>Assumption</b> · {plan.change.assumption}</p>}
+					{typeof draft === "object" && <small>{draft.descriptions.join(" ")}</small>}
 					{proposal.additions?.map((ref) => (
-						<p key={ref.name}>
-							Connect {findTitle(w.items, ref.id)} · {levels[ref.access]} ({ref.name})
-						</p>
+						<p key={ref.name}>Connect {findTitle(w.items, ref.id)} · {levels[ref.access]} ({ref.name})</p>
 					))}
-					<Runtime
-						workspace={w}
-						previewItems={
-							proposal.additions &&
-							w.items.map((item) =>
-								item === app ? { ...app, bindings: [...app.bindings, ...(proposal.additions ?? [])] } : item,
-							)
-						}
-						key={scopeKey([app]) + proposal.id}
-						path={pathOf([app])}
-						program={proposal.program}
-						preview
-					/>
+					{proposal.impact?.map((notice, i) => <p className="danger" key={i}>{notice}</p>)}
+					{!!retire.length && <label className="row">
+						<input type="checkbox" checked={confirmed === proposal.id}
+							onChange={(e) => setConfirmed(e.target.checked ? proposal.id : "")} />
+						Remove {retire.join(", ")} from current records. Earlier versions keep those values.
+					</label>}
+					<small>Preview with {plan ? "proposed" : "current"} records · saving disabled</small>
+					<Runtime workspace={w}
+						previewItems={typeof draft === "object" ? draft.items : undefined}
+						key={proposal.id} path={pathOf([app])} program={proposal.program} preview />
 					<Code program={proposal.program} />
-					<RevisionImpact app={app} w={w} />
-					{needsSync && <p className="danger">
-						Finish syncing with the desktop before applying this revision. Its data may differ from this preview.
-					</p>}
+					{!plan && !proposal.impact && <RevisionImpact app={app} w={w} />}
+					{needsSync && <p className="danger">Finish syncing with the desktop before applying this revision.</p>}
 				</>
-			) : (
-				<p className="danger">The app changed. Discard this proposal and ask again.</p>
-			)}
-			<div className="row">
-				{[true, false].map((apply) => (
-					<button
-						key={String(apply)}
-						className={apply ? "primary" : ""}
-						disabled={apply && (!current || needsSync)}
-						onClick={() =>
-							send({ op: "review", task: task.id, proposal: proposal.id, apply, revision: w.revision })
-						}
-					>
-						{apply ? "Apply revision" : "Discard proposal"}
-					</button>
-				))}
+			) : <p className="danger">{typeof draft === "string" ? draft : "The app or its entries changed. Review a new proposal using the latest entries."}</p>}
+			<div className="row controls">
+				<button className="primary" disabled={!canApply || needsSync || (!!retire.length && confirmed !== proposal.id)}
+					onClick={() => review(true)}>
+					{copy ? "Save separate app" : "Apply revision"}
+				</button>
+				{revise && <button onClick={async () => {
+					if (await review(false)) revise()
+				}}>Revise request</button>}
+				<button onClick={() => review(false)}>Discard proposal</button>
 			</div>
 		</section>
 	)
@@ -407,7 +454,11 @@ export const ReviewRevision = function ({ task, w, send }: Panel & { task: Task 
 
 export const DataViewer = function ({ data, w, open }: Props & { data: DataResource }) {
 	const [past, setPast] = useState<number>()
-	const rows = records(data, past)
+	const [collection, select] = useState("self")
+	const definition = definitionAt(data, past)
+	const group = definition.collections?.find((c) => c.name === collection)
+	const fields = group?.fields ?? definition.fields
+	const rows = records(data, past).filter((r) => r.collection === group?.name)
 	const linked = w.items.filter(
 		(i) =>
 			i.kind === "application" &&
@@ -427,11 +478,17 @@ export const DataViewer = function ({ data, w, open }: Props & { data: DataResou
 					))}
 				</select>
 			</div>
+			{!!definition.collections?.length && <label>Entries
+				<select value={group?.name ?? "self"} onChange={(e) => select(e.target.value)}>
+					<option value="self">Main entries</option>
+					{definition.collections.map((c) => <option key={c.id}>{c.name}</option>)}
+				</select>
+			</label>}
 			<div className="data-table">
 				<table>
 					<thead>
 						<tr>
-							{data.fields.map((f) => (
+							{fields.map((f) => (
 								<th key={f.name}>
 									{f.name}
 									<small>{f.type}</small>
@@ -442,8 +499,8 @@ export const DataViewer = function ({ data, w, open }: Props & { data: DataResou
 					<tbody>
 						{rows?.map((row) => (
 							<tr key={row.id}>
-								{data.fields.map((f) => (
-									<td key={f.name}>{String(row.values[f.name])}</td>
+								{fields.map((f) => (
+									<td key={f.name}>{Object.hasOwn(row.values, f.name) ? String(row.values[f.name]) : "Unknown"}</td>
 								))}
 							</tr>
 						))}

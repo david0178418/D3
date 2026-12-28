@@ -1,7 +1,8 @@
 import { begin, record, resource, requireItem, current } from "./task-run"
 import { randomBytes } from "node:crypto"
-import { beginBuild, createApplication, manageApp, type BuildJob } from "./app-domain"
-import { currentProgram, Denied, records, viewSource } from "./bindings"
+import { copyAliases, independentData } from "./app-evolution"
+import { beginBuild, manageApp, type BuildJob } from "./app-domain"
+import { currentProgram, Denied, viewSource } from "./bindings"
 import {
 	defaultView,
 	deletionSet,
@@ -210,8 +211,7 @@ export const change = function (
 		case "restore":
 		case "unbind":
 		case "review":
-			manageApp(state, a, now)
-			break
+			return { open: manageApp(state, a, now) }
 		case "replaceDefault": {
 			const root = requireItem(state, a.id)
 			if (!isRoot(root) || root.temporary || (root.kind === "application" && root.received))
@@ -286,18 +286,15 @@ export const change = function (
 					throw new Denied(conflict)
 				const data = viewSource(state.items, original.id)
 				if (data && data.kind !== "data") throw new Denied(conflict)
-				const copy = createApplication(
-					state,
-					{
-						title: a.title,
-						program: currentProgram(original),
-						fields: data?.fields ?? [],
-						records: data ? records(data).map((row) => row.values) : [],
-					},
-					now,
-					original.bindings,
-				)
-				copy.disconnected = [...original.disconnected]
+				const dataset = data && independentData(data, a.title, now)
+				const copy: Item = {
+					...record(a.title, now), kind: "application", data: dataset?.id,
+					history: [currentProgram(original)], bindings: structuredClone(original.bindings),
+					disconnected: [...original.disconnected],
+				}
+				copyAliases(original, data, copy, dataset)
+				if (dataset) state.items.push(dataset)
+				state.items.push(copy)
 				return { open: copy.id }
 			}
 			const r = current(original, a.version)

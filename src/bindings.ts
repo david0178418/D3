@@ -1,3 +1,4 @@
+import { builtinProgram } from "./builtin-program"
 import { latest, type Application, type DataResource, type Item, type Resource, type View } from "./shared"
 import type { AppContext, AppRow, Field, Reference, Values } from "./applications"
 
@@ -46,6 +47,7 @@ export const resourceSource = function (items: Item[], rootId: string): DataReso
 export const records = function (data: DataResource, version = data.history.length) {
 	const rows = new Map<string, AppRow>()
 	for (const change of data.history.slice(0, version)) {
+		if (change.reset) rows.clear()
 		if (change.removed) rows.delete(change.removed)
 		for (const row of change.rows) rows.set(row.id, row)
 	}
@@ -119,14 +121,30 @@ export const dataContext = function (
 	if (!canBind(item)) throw new Denied("This input is no longer available.")
 	if (access === "edit" && !canEdit(item)) throw new Denied("This item is read-only.")
 	const base = { name, access, title: item.title }
-	const fields = sourceFields(item)
+	const fields = publicFields(sourceFields(item))
 	if (item.kind === "data")
-		return { ...base, kind: "data", fields, records: records(item).map((row) => row.values) }
+		return { ...base, kind: "data", fields, records: records(item).filter((r) => !r.collection).map((row) => row.values) }
 	const view = latest(item)
 	return { ...base, kind: view.kind, fields, records: view.kind === "compare" ? [] : legacyValues(view) }
 }
 
-export const modelContext = function (items: Item[], references: Reference[], app?: Application) {
+export const publicFields = function (fields: Field[]) {
+	return fields.map(({ id, ...field }) => field)
+}
+
+export const ownContext = function (data: DataResource | Resource, access: "read" | "edit"): AppContext[] {
+	const sources = [dataContext(data, "self", access)]
+	if (data.kind === "data" && data.collections) {
+		const rows = records(data)
+		for (const collection of data.collections) sources.push({
+			name: collection.name, access, title: collection.name, kind: "data", fields: publicFields(collection.fields),
+			records: rows.filter((row) => row.collection === collection.name).map((row) => row.values),
+		})
+	}
+	return sources.map((s) => s.records.length <= 8 ? s : { ...s, total: s.records.length, records: s.records.slice(0, 8) })
+}
+
+export const modelContext = function (items: Item[], references: Reference[], app?: Application | Resource) {
 	const selected = new Set(references.map((r) => r.id + (r.access === "view" ? "/view" : "/data")))
 	if (
 		selected.size !== references.length ||
@@ -145,14 +163,16 @@ export const modelContext = function (items: Item[], references: Reference[], ap
 		return dataContext(item, name, access)
 	})
 	if (!app) return { sources }
-	if (app.received || app.personalFor) throw new Denied("Only the owner can change this view.")
-	if (app.data && selected.has(app.data + "/data"))
-		throw new Denied("This view already has access to its own records.")
+	if (app.kind === "resource" && (latest(app).kind !== "list" || !canEdit(app) || app.defaultView))
+		throw new Denied("Choose an editable list.")
+	if (app.kind === "application" && (app.received || app.personalFor)) throw new Denied("Only the owner can change this view.")
 	const data = viewSource(items, app.id)
-	if (data) sources.unshift(dataContext(data, "self", "edit"))
+	if (data && selected.has(data.id + "/data"))
+		throw new Denied("This view already has access to its own records.")
+	if (data) sources.unshift(...ownContext(data, "edit"))
 	return {
 		sources,
-		previous: { program: currentProgram(app), fields: data ? sourceFields(data) : [] },
+		previous: { program: app.kind === "resource" ? builtinProgram(app, true) : currentProgram(app), fields: data ? publicFields(sourceFields(data)) : [] },
 	}
 }
 
@@ -167,7 +187,7 @@ export const catalog = function (items: Item[], ids: string[]) {
 			number: index + 1,
 			title: item.title,
 			kind: item.kind === "resource" ? latest(item).kind : item.kind,
-			fields: item.kind === "application" ? [] : sourceFields(item),
+			fields: item.kind === "application" ? [] : publicFields(sourceFields(item)),
 		}
 	})
 }
