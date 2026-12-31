@@ -1,3 +1,4 @@
+import type { Preview } from "./chatgpt-progress"
 import { ChatGPTAuthError, signOut } from "./chatgpt-auth"
 import { chatgptInfer, chatgptStatus, clearModels } from "./chatgpt"
 import { ChatGPTError } from "./chatgpt-responses"
@@ -117,7 +118,7 @@ const codexArgs = function (system: string) {
 }
 
 export const infer = async function (
-	provider: Cloud, system: string, content: string, format: object, signal: AbortSignal, images: string[] = [],
+	provider: Cloud, system: string, content: string, format: object, signal: AbortSignal, images: string[] = [], preview?: Preview,
 ): Promise<unknown> {
 	if (images.length && provider !== "ChatGPT") throw Error("Image input is unavailable for this connection.")
 	if (changing.has(provider) || !available().includes(provider)) throw Error("Sign in on the desktop first.")
@@ -128,7 +129,7 @@ export const infer = async function (
 		const instructions = system + "\nDo not use tools. Return only JSON matching this schema. No Markdown.\n" +
 			JSON.stringify(format)
 		const lifetime = AbortSignal.any([signal, controller.signal])
-		if (provider === "ChatGPT") return await chatgptInfer(instructions, content, lifetime, images)
+		if (provider === "ChatGPT") return await chatgptInfer(instructions, content, lifetime, images, preview)
 		if (provider === "Grok") return await grokInfer(instructions, content, lifetime)
 		const output = provider === "Claude"
 			? await claudeInfer(instructions, content, lifetime)

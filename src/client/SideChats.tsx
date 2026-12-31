@@ -1,10 +1,11 @@
+import { useTurnProgress } from "./TurnProgress"
 import { isLocal } from "./offline"
 import { discard, prepare as saveReview } from "./PreparedActions"
 import { useModelPause } from "./connection"
 import { isCloud } from "../providers"
 import { ProviderDetails, useAI, type AIProvider } from "./RemoteAI"
 import { useEffect, useRef, useState } from "react"
-import { Bot, CornerDownLeft, MessagesSquare, Plus, ShieldCheck, Trash2, X } from "lucide-react"
+import { ArrowUp, Bot, CornerDownLeft, MessagesSquare, Plus, ShieldCheck, Trash2, X } from "lucide-react"
 import { runningTurn, type Action, type Task } from "../shared"
 import { sideContext, sideInput } from "../side-chat"
 import type { Panel } from "./api"
@@ -74,6 +75,8 @@ export const SidePanel = function ({ task, w, busy, send, side, add, reload }: P
 	const chats = task.sideChats ?? []
 	const last = chat?.turns.at(-1)
 	const working = chat && runningTurn(chat)
+	const { elapsed, preview } = useTurnProgress(working ? chat.id : undefined,
+		!!w.features?.includes("live-build") && working?.executionHost === w.desktopId)
 	const settled = task.life.settledAt !== undefined
 	const [review, setReview] = useState<Review>()
 	const [error, setError] = useState("")
@@ -96,19 +99,32 @@ export const SidePanel = function ({ task, w, busy, send, side, add, reload }: P
 	useEffect(() => {
 		const element = transcript.current
 		if (element) element.scrollTop = element.scrollHeight
-	}, [version, !!working])
+	}, [version, !!working, preview?.text])
 
+	const target = chat ? { chat: chat.id, version } : { context: sideContext(task) }
+	const context = !working && !settled ? sideInput(task, target, prompt) : undefined
+	const needsReview = model !== (last?.model ?? task.model ?? task.grant) ||
+		provider?.target.desktopId !== (last?.executionHost ?? task.executionHost ?? task.grantHost ?? w.desktopId) ||
+		(!chat && context?.parent.messages.some(message => message.role === "guest"))
+	const submit = async function (request: Ask, destination: AIProvider) {
+		const result = await send(request, destination.target)
+		setReview(undefined)
+		if (result?.chat) {
+			write("")
+			select(result.chat)
+		}
+	}
 	const prepare = function () {
-		if (review || !ready || !provider) return
-		const target = chat ? { chat: chat.id, version } : { context: sideContext(task) }
+		if (review || !ready || !provider || !context) return
 		setError("")
+		const request: Ask = {
+			op: "askSide", task: task.id, target, prompt: prompt.trim(), model,
+			providerSession: isCloud(model) ? provider.target.providerSession : undefined,
+		}
+		if (!needsReview) return submit(request, provider)
 		setReview({
 			provider, revision: w.revision,
-			request: {
-				op: "askSide", task: task.id, target, prompt: prompt.trim(), model,
-				providerSession: isCloud(model) ? provider.target.providerSession : undefined,
-			},
-			input: sideInput(task, target, prompt),
+			request, input: context,
 		})
 	}
 	const stale = review && (review.revision !== w.revision ||
@@ -117,12 +133,7 @@ export const SidePanel = function ({ task, w, busy, send, side, add, reload }: P
 		review.request.model !== model)
 	const approve = async function () {
 		if (!review || stale) return
-		const result = await send(review.request, review.provider.target)
-		setReview(undefined)
-		if (result?.chat) {
-			write("")
-			select(result.chat)
-		}
+		await submit(review.request, review.provider)
 	}
 	const remove = async function () {
 		if (!chat) return
@@ -229,6 +240,7 @@ export const SidePanel = function ({ task, w, busy, send, side, add, reload }: P
 							))}
 					</div>
 				))}
+				{working && preview && <div className="message"><small>D3</small><p>{preview.text}</p></div>}
 			</div>
 			<div className="stack side-footer">
 				{error && <small className="danger">{error}</small>}
@@ -237,7 +249,7 @@ export const SidePanel = function ({ task, w, busy, send, side, add, reload }: P
 				) : chat && working ? (
 					<div className="row controls">
 						<span className="spin" />
-						<small className="grow">Asking {working.model}…</small>
+						<small className="grow">Asking {working.model} · {elapsed}</small>
 						<button
 							disabled={busy}
 							onClick={() => send({ op: "stopSide", task: task.id, chat: chat.id, version })}
@@ -247,9 +259,11 @@ export const SidePanel = function ({ task, w, busy, send, side, add, reload }: P
 					</div>
 				) : (
 					<>
+						<HistoryPreview history={context?.parent} label="Main conversation text" />
+						<HistoryPreview history={context?.history} label="Side chat text" />
 						<textarea
 							ref={editor}
-							disabled={!!review}
+							disabled={!!review || busy}
 							rows={3}
 							maxLength={8000}
 							placeholder={chat ? "Ask a follow-up…" : "Ask a side question…"}
@@ -270,7 +284,7 @@ export const SidePanel = function ({ task, w, busy, send, side, add, reload }: P
 								<Bot />
 								{picker}
 								<button className="primary" disabled={!ready} onClick={prepare}>
-									<ShieldCheck /> Review
+									{needsReview ? <><ShieldCheck /> Review</> : <><ArrowUp /> Send</>}
 								</button>
 							</div>
 						)}
@@ -287,7 +301,7 @@ export const SidePanel = function ({ task, w, busy, send, side, add, reload }: P
 					<Preview review={review} />
 					{pause && <small>{pause}</small>}
 					<button className="primary" disabled={!!pause || busy || settled || !!working || stale} onClick={approve}>
-						<ShieldCheck /> Allow once
+						<ShieldCheck /> Send question
 					</button>
 				</Modal>
 			)}

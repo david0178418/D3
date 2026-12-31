@@ -71,3 +71,36 @@ test("only the completed assistant answer can supply a ChatGPT result", async ()
 	await expect(readReply(mislabeled, signal)).rejects.toThrow("Content-Type application/json")
 	await expect(readReply(stream(result), AbortSignal.abort())).rejects.toThrow()
 })
+
+test("live ChatGPT previews isolate commentary and ordinary replies from actions, reasoning and app source", async () => {
+	const added = function (id: string, phase?: string) {
+		return { type: "response.output_item.added", item: { type: "message", role: "assistant", id, phase } }
+	}
+	const text = function (item_id: string, delta: string) {
+		return { type: "response.output_text.delta", item_id, delta }
+	}
+	const seen: { kind: string; text: string }[] = []
+	const progress = function (event: { kind: string; text: string }) { seen.push(event) }
+	await expect(readReply(stream(
+		added("update", "commentary"),
+		{ type: "response.reasoning_text.delta", item_id: "update", delta: "private" },
+		text("update", "Checking the list."),
+		added("action", "final_answer"),
+		text("update", "wrong message"),
+		text("action", '{"steps":[{"kind":"create"}],"reply":"Created"}'),
+		added("answer"),
+		text("answer", '{"steps":[],"reply":"First'),
+		text("answer", '\\nsecond"}'),
+	), signal, { kind: "view", progress })).rejects.toThrow("stopped before completing")
+	expect(seen).toEqual([
+		{ kind: "commentary", text: "Checking the list." },
+		{ kind: "reply", text: "First" },
+		{ kind: "reply", text: "First\nsecond" },
+	])
+	seen.length = 0
+	await expect(readReply(stream(
+		added("app"),
+		text("app", '{"reply":"Finished","rows":[["secret"]],"program":{"js":"private source'),
+	), signal, { kind: "program", progress })).rejects.toThrow("stopped before completing")
+	expect(seen).toEqual([{ kind: "progress", text: "Writing app behavior · 14 characters" }])
+})

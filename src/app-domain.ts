@@ -1,6 +1,6 @@
 import { completeStep } from "./request-steps"
 import { currentContext } from "./request-context"
-import { freshStart, approvedDesigns, type Design } from "./designs"
+import { freshStart, starterGuidance, approvedDesigns, type Design } from "./designs"
 import { stage, stageLayout } from "./app-evolution"
 import { recoverSnapshot, restoreLayout } from "./app-history"
 import { createApplication } from "./create-application"
@@ -61,6 +61,17 @@ const extendsBindings = function (app: Application, next: Reference[]) {
 	)
 }
 
+// Continue a single independent creation in the same turn. The planner
+// cannot grant access to workspace designs, records, code or connections.
+export const independentBuild = function (state: State, id: string, model: string, prompt: string, original: string): BuildJob {
+	const starters = { items: [] }
+	const { designs, selectSkills } = starterGuidance(prompt)
+	return {
+		id, model, prompt, sources: [], references: [], inputs: inputStamp(state, []),
+		selectSkills: selectSkills && !freshStart(original), designs: approvedDesigns(starters, designs, prompt),
+	}
+}
+
 export const beginBuild = function (state: State, action: Build, now: number) {
 	const { model, prompt, references, personalFor } = action
 	const app = action.app ? application(state, action.app) : undefined
@@ -112,7 +123,7 @@ export const beginBuild = function (state: State, action: Build, now: number) {
 	if (!step || task.fulfilledThrough !== task.messages.length) delete task.fulfilledThrough
 	else task.fulfilledThrough++
 	task.messages.push({ role: "you", text: prompt, build: true })
-	task.activity.push("Approved once · app request to " + destination(model))
+	task.activity.push("Preparing app request for " + destination(model))
 	task.model = model
 	task.buildingWith = [
 		...references.map((r) => r.id),

@@ -3,7 +3,7 @@ import { choices, guidance } from "./skills"
 import type { catalog } from "./bindings"
 import { validateProgram } from "./program-validation"
 import { z } from "zod"
-import { askModel, conversationGuide, outputFormat } from "./agent"
+import { askModel, conversationGuide, outputFormat, type ModelProgress } from "./agent"
 import type { History } from "./conversation"
 import {
 	appFieldsSchema, appOutputSchema, changeSchema, seedsSchema,
@@ -20,6 +20,7 @@ type Request = {
 	model: string
 	signal: AbortSignal
 	activity: (event: string) => void
+	progress?: (event: ModelProgress) => void
 	sources: AppContext[]
 	personalFor?: string
 	previous?: { program: Program; fields: Field[] }
@@ -114,7 +115,7 @@ const proposal = function (answer: unknown, input: Request) {
 
 const selection = z.strictObject({ skills: z.array(z.string()).max(8), design: z.int().nonnegative().optional(), whole: z.boolean().optional() })
 const selectGuidance = async function (input: Request, designs: Design[]) {
-	input.activity("Selecting optional app guidance")
+	input.activity(designs.length ? "Reviewing matching designs and app guidance" : "Selecting app guidance")
 	const options = designs.map(({ shape, origin }, i) => ({ number: i + 1, origin, ...shape }))
 	const content = JSON.stringify({ request: input.prompt, choices, designs: options })
 	if (Buffer.byteLength(content) > 10_000) return
@@ -166,7 +167,9 @@ export const generateApp = async function (input: Request) {
 	const hint = detail && Buffer.byteLength(detail) + 250 < budget
 		? "\nOptional design to adapt. Group 1 means self. Recreate only useful interactions and structure. Drop irrelevant fields. Never add sample records or connections.\n" + detail : ""
 	const extra = guidance(optional?.skills ?? [], budget - Buffer.byteLength(hint), !existing)
+	if (hint || extra) input.activity(hint ? "Selected a design to adapt" : "Selected app guidance")
 	const answer = await askModel(input, "program", system + hint + extra, content, format)
+	input.activity("Checking the generated app and its controls")
 	const output = appOutputSchema.safeParse(proposal(answer, input))
 	if (!output.success) throw Error(error)
 	try {

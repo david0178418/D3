@@ -614,3 +614,30 @@ main.open-app:has(.with-side) {
 		flex-basis: 105px;
 	}
 }
+
+.turn-progress .turn-body {
+	flex: 1;
+	min-width: 0;
+	gap: 9px;
+}
+.turn-body > small {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+}
+.turn-body > small svg {
+	width: 15px;
+	height: 15px;
+	color: var(--teal);
+}
+.turn-body > .row {
+	scroll-margin-bottom: 32px;
+}
+.turn-stage {
+	flex: 1;
+	min-width: 9em;
+	font-variant-numeric: tabular-nums;
+}
+.turn-stage small {
+	display: block;
+}

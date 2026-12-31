@@ -1,3 +1,4 @@
+import { starterGuidance } from "../designs"
 import { useState } from "react"
 import { canBind, canEdit, records, resourceSource } from "../bindings"
 import { reviewedHistory } from "../conversation"
@@ -64,11 +65,11 @@ const ProposedEntries = function ({ w, step, apply, busy }: {
 }
 
 type Props = Panel & {
-	task: Task; provider?: AIProvider; busy: boolean; paused: boolean; reload: () => Promise<void>
+	task: Task; provider?: AIProvider; reviewBuild: boolean; busy: boolean; paused: boolean; reload: () => Promise<void>
 }
 type Destination = { kind: NonNullable<Build["destination"]>; target?: string; label: string }
 
-const BuildStep = function ({ task, step, w, provider, busy, paused, send, reload }: Props & { step: RequestStep }) {
+const BuildStep = function ({ task, step, w, provider, reviewBuild, busy, paused, send, reload }: Props & { step: RequestStep }) {
 	const [review, setReview] = useState("")
 	const [prompt, edit] = useState(step.request)
 	const [choice, choose] = useState("")
@@ -110,8 +111,11 @@ const BuildStep = function ({ task, step, w, provider, busy, paused, send, reloa
 	}
 	const overLimit = build.references.length > 12
 	const scope = JSON.stringify([build, provider?.target])
+	const inlineRevision = kind === "revise" && step.kind === "revise" && !choice && !reviewBuild &&
+		!build.references.length && !build.personalFor && !!app
+	const needsReview = !inlineRevision && (kind !== "create" || step.kind !== "create" || !!inputs.length || reviewBuild)
 	const generate = async function (selectSkills: boolean, designs: string[]) {
-		if (busy || paused || !provider || review !== scope || !selected) return
+		if (busy || paused || !provider || (needsReview && review !== scope) || !selected) return
 		if (await send({ ...build, designs, selectSkills }, provider.target)) setReview("")
 	}
 	return <>
@@ -133,8 +137,15 @@ const BuildStep = function ({ task, step, w, provider, busy, paused, send, reloa
 			{kind && kind !== "import" && <AppInputs {...{ reload, provider, w, app, inputs, change }} request={build} />}
 		</details>
 		{(choice || prompt !== step.request) && <small>Updated · {selected?.label} · {prompt}</small>}
+		{inlineRevision && provider ? <AppReview w={w} app={app} provider={provider} request={build}
+			compact history={reviewedHistory(task, historyThrough)} approve={generate}
+			busy={busy || paused || !prompt.trim()} /> :
 		<button disabled={busy || paused || overLimit || !provider || !selected || !prompt.trim()}
-			onClick={() => setReview(scope)}>Review request</button>
+			onClick={() => {
+				if (needsReview) return setReview(scope)
+				const { selectSkills, designs } = starterGuidance(prompt)
+				return generate(selectSkills, designs)
+			}}>{needsReview ? "Review request" : "Build app"}</button>}
 		{review === scope && provider && kind && <Modal title={labels[kind]} close={() => setReview("")}>
 			<AppReview w={w} app={app} provider={provider} request={build} busy={busy || paused}
 				history={reviewedHistory(task, historyThrough)} approve={generate} />

@@ -1,3 +1,4 @@
+import { previewStream, type Preview } from "./chatgpt-progress"
 import { createParser } from "eventsource-parser"
 import { z } from "zod"
 
@@ -61,9 +62,9 @@ const event = z.object({
 	response: z.object({ error: providerError.nullish() }).passthrough().optional(),
 })
 
-// Consume only the final snapshot. Deltas, including syntactically complete
+// Commit only the final snapshot. Deltas, including syntactically complete
 // JSON, must never commit a partial reply after cancellation or disconnection.
-export const readReply = async function (response: Response, signal: AbortSignal): Promise<unknown> {
+export const readReply = async function (response: Response, signal: AbortSignal, preview?: Preview): Promise<unknown> {
 	const contentType = response.headers.get("content-type")
 	const mediaType = contentType?.split(";", 1)[0]?.trim().toLowerCase()
 	// Some plan responses omit Content-Type. Require the same completed SSE event below.
@@ -76,11 +77,14 @@ export const readReply = async function (response: Response, signal: AbortSignal
 		throw new ChatGPTError(`ChatGPT did not return a response stream. ${details}.` + requestReference(requestId(response)))
 	}
 	let answer: string | undefined
+	const update = preview && previewStream(preview)
 	const parser = createParser({
 		maxBufferSize: 4_000_000,
 		onEvent({ data }) {
-			if (data === "[DONE]") return
-			const item = event.parse(JSON.parse(data))
+			if (data === "[DONE]" || signal.aborted) return
+			const raw: unknown = JSON.parse(data)
+			const item = event.parse(raw)
+			if (answer === undefined) update?.(item.type, raw)
 			if (item.type === "error" || item.type === "response.failed")
 				throw failure(0, item.response?.error?.code ?? item.code ?? undefined, requestId(response))
 			if (item.type === "response.incomplete" || item.type === "response.refusal.done")
@@ -98,6 +102,7 @@ export const readReply = async function (response: Response, signal: AbortSignal
 		size += chunk.byteLength
 		if (size > 16_000_000) throw new ChatGPTError("ChatGPT response too large. Try a smaller request.")
 		parser.feed(decoder.decode(chunk, { stream: true }))
+		signal.throwIfAborted()
 		if (answer !== undefined) return JSON.parse(answer)
 	}
 	throw new ChatGPTError("ChatGPT stopped before completing the response. No partial result was applied.")

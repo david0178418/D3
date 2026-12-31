@@ -1,3 +1,4 @@
+import { TurnProgress } from "./TurnProgress"
 import { records } from "../bindings"
 import { Snooze } from "./Snooze"
 import { conversationApp, conversationApps } from "../conversation"
@@ -278,7 +279,9 @@ export const Work = function ({
 						// The build stores its approved prompt independently. Don't show
 						// the same request twice unless it was edited before approval.
 						const accepted = item.messages[i - 1]?.appSuggestion
-						if (m.build && accepted && item.messages[accepted.requestIndex]?.text === m.text) return null
+						if (m.build && ((accepted && item.messages[accepted.requestIndex]?.text === m.text) ||
+							(item.messages[i - 1]?.role === "assistant" && item.messages[i - 2]?.role === "you" &&
+								item.messages[i - 2]?.text === m.text))) return null
 						const linked = w.items.find((i) => i.id === m.resource)
 						const recover = m.recover ? w.items.find((i) => i.id === m.recover) : undefined
 						const result = linked?.kind === "application" ? linked : undefined
@@ -331,13 +334,9 @@ export const Work = function ({
 							</div>
 						)
 					})}
-					{running && (
-						<div className="row">
-							<span className="spin" />
-							{item.activity.at(-1)}
-							<button onClick={() => send({ op: "stop", id: item.id })}>Stop</button>
-						</div>
-					)}
+					{running && <TurnProgress key={item.id} task={item}
+						local={!!w.features?.includes("live-build") && item.executionHost === w.desktopId}
+						stop={() => send({ op: "stop", id: item.id })} />}
 					{(item.status === "failed" || item.status === "interrupted") && (
 						<div className="danger">
 							{item.status} · {item.activity.at(-1)}
