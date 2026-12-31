@@ -26,7 +26,7 @@ export const negotiate = function (remote: unknown, local = supported) {
 	if (protocol && data) return { protocol, data, features: local.features.filter(f => result.data.features.includes(f)) }
 }
 
-export const updateNeeded = "Update D3 on this device and the other desktop to resume. Pending work is preserved."
+export const updateNeeded = "These devices use incompatible versions of D3. Update D3 on both devices to resume. Pending work is preserved."
 export const wire = JSON.stringify(supported)
 export const hello = z.object({ desktopId: z.uuid(), capabilities })
 export const directOrigin = z.url().refine(value => {
