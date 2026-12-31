@@ -187,7 +187,9 @@ const App = function () {
 	const revision = useRef("")
 	const confirmed = useRef<Workspace | undefined>(undefined)
 	const [copy, setCopy] = useState<Copy>()
-	const [storage, setStorage] = useState("")
+	const [issue, setIssue] = useState<string | Incompatible>("")
+	const mismatch = issue instanceof Incompatible
+	const storage = mismatch ? issue.message : issue
 	const [alternatives, setAlternatives] = useState<Unavailable["alternatives"]>([])
 	const [previous, setPrevious] = useState<Copy>()
 	const [starter, chooseStarter] = useState<SavedTemplate>()
@@ -217,6 +219,7 @@ const App = function () {
 					return
 				}
 				setAlternatives([])
+				setIssue("")
 				if (live.historyMissing)
 					setError("Desktop history changed. Review restored work before making further edits.")
 				checkSubmission(live)
@@ -224,7 +227,6 @@ const App = function () {
 					const result = await refreshCopy(live)
 					if (token !== ownerKey()) return
 					setCopy(result.copy)
-					setStorage("")
 					setPrevious(undefined)
 					live = result.w
 					confirmed.current = live
@@ -247,7 +249,7 @@ const App = function () {
 					if (hosted && managedAccount()) lockManaged()
 					else forgetCopy()
 					clearSubmission()
-					setStorage(e instanceof ManagedFailure ? e.message : "")
+					setIssue(e instanceof ManagedFailure ? e.message : "")
 					setLocked(true)
 					setW(undefined)
 					setCopy(undefined)
@@ -272,15 +274,17 @@ const App = function () {
 					setPrevious(await readCopy().catch(() => undefined))
 					setCopy(undefined)
 					setLocked(false)
-					setStorage(
+					setIssue(
 						"Offline copy incomplete. Check browser storage and free space. The previous copy was preserved.",
 					)
 					return
 				}
-				if (e instanceof Incompatible || e instanceof Unavailable || e instanceof ManagedFailure) setStorage(e.message)
-				if (e instanceof Unavailable) setAlternatives(e.alternatives)
+				setAlternatives(e instanceof Unavailable ? e.alternatives : [])
+				if (e instanceof Incompatible) setIssue(e)
+				else if (e instanceof Unavailable || e instanceof ManagedFailure) setIssue(e.message)
+				else setIssue(previous => previous instanceof Incompatible ? "" : previous)
 				if (e instanceof SyntaxError || e instanceof z.ZodError)
-					setStorage(
+					setIssue(
 						"Incomplete workspace download. Using the previous copy until a complete download succeeds.",
 					)
 				confirmed.current = undefined
@@ -293,7 +297,7 @@ const App = function () {
 						setNow(Date.now())
 					}
 				} catch {
-					setStorage("Cannot read this offline copy. Reconnect to rebuild it.")
+					setIssue("Cannot read this offline copy. Reconnect to rebuild it.")
 				}
 			}
 		}
@@ -341,7 +345,7 @@ const App = function () {
 				}
 				localStorage.setItem(workspaceKey("d3-change"), crypto.randomUUID())
 			} catch {
-				setStorage("Could not refresh the local preview.")
+				setIssue("Could not refresh the local preview.")
 			} finally {
 				retry()
 			}
@@ -469,13 +473,18 @@ const App = function () {
 		const waiting = managed ? "Waiting for your desktop" : "Desktop unreachable. No complete local copy here. Reconnect to finish setup."
 		return (
 			<div className="guest stack">
-				<h2>{offline ? waiting : "Opening your workspace…"}</h2>
-				{storage}
+				<h2>{mismatch ? "D3 version mismatch" : offline ? waiting : "Opening your workspace…"}</h2>
+				{mismatch && hosted ? <>
+					<p>This web companion and the desktop use incompatible versions of D3.</p>
+					<p>Close all D3 tabs and installed web apps on this device, then reopen the companion.
+						If this continues, the desktop or hosted companion needs an update.</p>
+					<small>Pending edits are preserved. Keep this site’s data.</small>
+				</> : storage}
 				{recovery}
 				<button onClick={() => void load()}>Retry</button>
 				<ManagedSignIn />
 				<GuestSwitcher />
-				{offline && managed && !alternatives.length && <DesktopSetup />}
+				{offline && managed && !mismatch && !alternatives.length && <DesktopSetup />}
 			</div>
 		)
 	}
