@@ -12,7 +12,7 @@ export const capabilities = z.object({
 export type Capabilities = z.infer<typeof capabilities>
 export const supported: Capabilities = {
 	protocol: { min: 4, max: 4 }, data: { min: 6, max: 6 },
-	features: ["index", "guests", "replication", "remote-ai", "workspaces", "app-history"],
+	features: ["index", "guests", "replication", "remote-ai", "workspaces", "app-history", "live-build"],
 }
 export const negotiate = function (remote: unknown, local = supported) {
 	const result = capabilities.safeParse(remote)

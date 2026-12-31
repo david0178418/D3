@@ -40,8 +40,8 @@ import { appRequestSchema } from "./applications"
 import { readInputs, RecordConflict, writeRecord } from "./records"
 import { catalog } from "./bindings"
 import { discover, generateApp } from "./generation"
-import { finishBuild } from "./app-domain"
-import { answerSide, generate, localModels } from "./agent"
+import { finishBuild, independentBuild, type BuildJob } from "./app-domain"
+import { answerSide, generate, localModels, type ModelProgress } from "./agent"
 import { isPicture, parseRecovery, stringifyRecovery } from "./files"
 import { selectedFile } from "./attachments"
 import { finishSide } from "./side-chat"
@@ -175,6 +175,12 @@ type WorkspaceHost = PeerWorkspace & {
 }
 
 const openWorkspace = function (store: Store, name: string, desktopId: string, initial?: State): WorkspaceHost {
+	// Live previews are owner-only and never enter SQLite, replication or shared conversations.
+	type LiveTurn = { started: number; stages: string[]; preview?: ModelProgress }
+	const previews = new Map<string, LiveTurn>()
+	const workspaceShared = function (state: State) {
+		return state.invitations?.some(g => g.scope === "workspace" && !g.revoked && (!g.expires || g.expires > Date.now()))
+	}
 	const jobs = new Map<string, AbortController>()
 	let revision = crypto.randomUUID()
 	const controller = new AbortController()
@@ -216,6 +222,11 @@ const openWorkspace = function (store: Store, name: string, desktopId: string, i
 	const launch = async function (job: Job) {
 		const ctl = new AbortController()
 		jobs.set(job.id, ctl)
+		const live: LiveTurn = { started: Date.now(), stages: [] }
+		previews.set(job.id, live)
+		const progress = function (event: ModelProgress) {
+			if (!ctl.signal.aborted) live.preview = event
+		}
 		const update = function (fn: (task: Task, draft: State) => void) {
 			if (ctl.signal.aborted || jobs.get(job.id) !== ctl) return
 			commit((draft) => {
@@ -225,19 +236,28 @@ const openWorkspace = function (store: Store, name: string, desktopId: string, i
 		}
 		try {
 			if ("parent" in job) {
-				const result = await answerSide(job, ctl.signal)
+				live.stages.push("Asking " + job.model)
+				const result = await answerSide(job, ctl.signal, progress)
 				if (!ctl.signal.aborted) commit((draft) => finishSide(draft, job, result))
 				return
 			}
-			const activity = function (event: string) {
-				update((t) => t.activity.push(event))
+			const approved = providerSession
+			const activity = function (event: string, title?: string) {
+				delete live.preview
+				live.stages.push(event)
+				update(t => {
+					if (title && t.messages.length === 1) t.title = title
+					t.activity.push(event)
+				})
 			}
-			if ("references" in job) {
-				const approved = providerSession
+			const build = async function (job: BuildJob, continuation?: { fulfilled?: boolean }) {
+				ctl.signal.throwIfAborted()
+				if (isCloud(job.model) && approved !== providerSession)
+					throw new Denied("Provider sign-in or model changed. Review the request again.")
 				const output = await generateApp({
 					...job,
 					signal: ctl.signal,
-					activity,
+					activity, progress,
 					checkApproval() {
 						verifyDesigns(state, job.designs)
 						if (isCloud(job.model) && approved !== providerSession)
@@ -245,12 +265,18 @@ const openWorkspace = function (store: Store, name: string, desktopId: string, i
 					},
 				})
 				update((t, draft) => {
+					if (continuation && workspaceShared(draft))
+						throw new Denied("This workspace is now shared. Review who can see new apps before trying again.")
 					verifyDesigns(draft, job.designs)
 					if ("template" in output) finishTemplateBuild(draft, t, job, output.template, Date.now())
 					else finishBuild(draft, t, job, output, Date.now())
+					if (continuation?.fulfilled) t.fulfilledThrough = t.messages.length
 				})
+			}
+			if ("references" in job) {
+				await build(job)
 			} else if (job.templateDraft) {
-				const output = await customizeTemplate(job.templateDraft, { ...job, signal: ctl.signal, activity })
+				const output = await customizeTemplate(job.templateDraft, { ...job, signal: ctl.signal, activity, progress })
 				update((t, draft) => {
 					validateTemplateDraft(draft, output.draft)
 					if (!t.templateDraft || t.templateDraft.trial !== output.draft.trial || t.templateDraft.published ||
@@ -261,7 +287,14 @@ const openWorkspace = function (store: Store, name: string, desktopId: string, i
 					finish(draft, t, { title: output.draft.design.title, reply: output.reply, answer: true }, Date.now())
 				})
 			} else {
-				const output = await generate({ ...job, signal: ctl.signal, activity })
+				const output = await generate({ ...job, signal: ctl.signal, activity, progress })
+				if (job.autoBuild && !workspaceShared(state) && "suggestions" in output && output.suggestions.length === 1 &&
+					output.suggestions[0]?.kind === "create") {
+					const request = output.suggestions[0].request
+					activity("Preparing an independent app", output.title)
+					await build(independentBuild(state, job.id, job.model, request, job.prompt), output)
+					return
+				}
 				update((t, draft) => {
 					const now = Date.now()
 					const apps = job.apps ?? []
@@ -288,7 +321,10 @@ const openWorkspace = function (store: Store, name: string, desktopId: string, i
 				t.activity.push(error)
 			})
 		} finally {
-			if (jobs.get(job.id) === ctl) jobs.delete(job.id)
+			if (jobs.get(job.id) === ctl) {
+				previews.delete(job.id)
+				jobs.delete(job.id)
+			}
 		}
 	}
 
@@ -373,6 +409,12 @@ const openWorkspace = function (store: Store, name: string, desktopId: string, i
 		if (!deviceId) return json({ error: "Open D3 or pair this browser from Settings on the desktop." }, 401)
 		if (["/owner-write", "/owner-action", "/action", "/record-apply", "/model", "/ai/model", "/restore-owner"].includes(path))
 			desktopControl?.activity()
+		if (path === "/progress") {
+			const { id } = z.strictObject({ id: z.uuid() }).parse(body)
+			const live = previews.get(id)
+			if (!live || jobs.get(id)?.signal.aborted) return json({})
+			return json({ preview: live.preview, stages: live.stages.slice(-4), elapsed: Math.max(0, now - live.started) })
+		}
 		if (desktop && path === "/managed") {
 			try {
 				return json(await managed.handle(body))

@@ -348,6 +348,7 @@ export const actionSchema = z.discriminatedUnion("op", [
 		contexts: z.array(requestContext).max(6).optional(),
 		templateDraft: templateDraftSchema.optional(),
 		createApp: z.boolean().optional(),
+		autoBuild: z.boolean().optional(),
 		revision: z.string().optional(),
 		task: id.optional(),
 		source: id.optional(),

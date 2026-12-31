@@ -1,3 +1,4 @@
+import { starterGuidance } from "../designs"
 import { currentContexts } from "../request-context"
 import { RequestSteps } from "./RequestSteps"
 import { useAskContext } from "./AskContext"
@@ -17,7 +18,7 @@ import type { Application, DataResource, Task, Workspace } from "../shared"
 import { readFiles, fileReview, SavedFiles, FileListPreview, type SelectedFile } from "./Attachments"
 import { AppInputs, AppReview, type Build } from "./AppCompose"
 import { HistoryPreview } from "./HistoryPreview"
-import { type Panel } from "./api"
+import { workspaceKey, type Panel } from "./api"
 
 export const Modal = function ({
 	title,
@@ -163,10 +164,6 @@ export const Compose = function ({ w, send, app, personalFor, data, task, busy, 
 	const newConversation = !!newDraft && !createApp
 	const { controls, appPicker, preview, contexts, apps, blocked } = useAskContext(w, prompt, attached, reload, newConversation)
 	const advanced = newConversation && available && !!provider
-	const providerSettings = <>
-		{settings}
-		<ProviderDetails provider={provider} editing={!!settings} />
-	</>
 	const [reviewAsk, setReviewAsk] = useState("")
 	const askScope = JSON.stringify([w.revision, contexts, provider?.target, prompt, attachments.map(file => file.key)])
 	const historyThrough = task?.messages.length ?? 0
@@ -174,7 +171,32 @@ export const Compose = function ({ w, send, app, personalFor, data, task, busy, 
 	const { files, error: unsupported } = fileReview(w.items, attachments, provider, {
 		prompt: prompt.trim(), apps, history, createApp, revisionTarget: contexts[0]?.id,
 	})
-	const needsReview = !!contexts.length || !!attachments.length
+	const sameProvider = !task || (selected === (task.model ?? task.grant) &&
+		provider?.target.desktopId === (task.executionHost ?? task.grantHost ?? w.desktopId))
+	const needsReview = !!contexts.length || !!attachments.length || !sameProvider
+	const guidanceKey = workspaceKey("review-design-guidance")
+	const [reviewGuidance, setReviewGuidance] = useState(() => localStorage.getItem(guidanceKey) === "yes")
+	const autoBuild = w.features?.includes("live-build") && provider?.target.desktopId === w.desktopId &&
+		!reviewGuidance && !needsReview && !task?.templateDraft && !w.workspaceGuests && !w.audience?.length &&
+		!history?.messages.some(m => m.role === "guest")
+	const providerSettings = <>
+		{settings}
+		<ProviderDetails provider={provider} editing={!!settings} />
+		{provider && <details>
+			<summary>App generation</summary>
+			<div className="stack">
+				<small>D3 can use the selected provider to choose built-in guidance and build your app.
+					These extra calls may incur charges. Ask to start from scratch to skip guidance.</small>
+				<label>
+					<input type="checkbox" checked={reviewGuidance} onChange={event => {
+						setReviewGuidance(event.target.checked)
+						localStorage.setItem(guidanceKey, event.target.checked ? "yes" : "no")
+					}} /> Review design guidance before building
+				</label>
+				<small>Review lets you include designs from this workspace. This preference stays on this device.</small>
+			</div>
+		</details>}
+	</>
 	const save = async function () {
 		const uploads = attachments.flatMap(({ ref }) => "url" in ref ? [ref] : [])
 		if (uploads.length && await send({ op: "saveFiles", files: uploads, revision: w.revision }))
@@ -195,8 +217,9 @@ export const Compose = function ({ w, send, app, personalFor, data, task, busy, 
 		references: revising ? [...(layout?.bindings ?? []), ...additions] : inputs,
 	}
 	const requestScope = JSON.stringify([request, provider?.target])
+	const reviewBuild = reviewGuidance || !!request.app || !!request.personalFor || !!request.references.length || !sameProvider
 	const approveApp = async function (selectSkills: boolean, designs: string[]) {
-		if (pause || (preparing && !canPrepare) || !provider || review !== requestScope) return
+		if (pause || busy || (preparing && !canPrepare) || !provider || (reviewBuild && review !== requestScope)) return
 		const result = await send({ ...request, selectSkills, designs }, provider.target)
 		setReview(undefined)
 		if (result) {
@@ -209,6 +232,7 @@ export const Compose = function ({ w, send, app, personalFor, data, task, busy, 
 		if (needsReview && reviewAsk !== askScope) return setReviewAsk(askScope)
 		const result = await send({
 			op: "run",
+			autoBuild: autoBuild || undefined,
 			task: task?.id,
 			prompt,
 			attachments: attachments.length ? attachments.map(file => file.ref) : undefined,
@@ -238,12 +262,17 @@ export const Compose = function ({ w, send, app, personalFor, data, task, busy, 
 			return
 		}
 		if (pause || !selected) return
-		if (appMode) return setReview(requestScope)
+		if (appMode) {
+			if (reviewBuild) return setReview(requestScope)
+			const { selectSkills, designs } = starterGuidance(prompt)
+			return approveApp(selectSkills, designs)
+		}
 		return run()
 	}
 	return (
 		<div className="stack compose-block">
-			{task && <RequestSteps w={w} send={send} reload={reload} task={task} provider={provider} busy={busy} paused={!!pause} />}
+			{task && <RequestSteps w={w} send={send} reload={reload} task={task} provider={provider}
+				reviewBuild={reviewGuidance || !sameProvider} busy={busy} paused={!!pause} />}
 			{!command && <Audience w={w} />}
 			<div className="composer">
 				{suggestion && draft && (
@@ -255,7 +284,7 @@ export const Compose = function ({ w, send, app, personalFor, data, task, busy, 
 							</>
 						) : canPrepare ? (
 							<>
-								<small>Generation requires your approval. You can also continue chatting.</small>
+								<small>You can adjust the request or continue chatting.</small>
 								<button onClick={() => draft.prepare(true)}>
 									<PanelsTopLeft /> {suggestion.revise ? "Prepare revision" : "Prepare app"}
 								</button>
@@ -269,7 +298,7 @@ export const Compose = function ({ w, send, app, personalFor, data, task, busy, 
 					</div>
 				)}
 				{!appMode && !command && controls}
-				{!appMode && !command && <HistoryPreview history={history} />}
+				{!command && <HistoryPreview history={history} />}
 				<textarea
 					ref={draft?.editor}
 					readOnly={!!review}
@@ -354,7 +383,7 @@ export const Compose = function ({ w, send, app, personalFor, data, task, busy, 
 							{command ? (
 								<><MessagesSquare /> Side chat</>
 							) : appMode ? (
-								<><ShieldCheck /> Review request</>
+								reviewBuild ? <><ShieldCheck /> Review request</> : <><ArrowUp /> Build app</>
 							) : (
 								<><ArrowUp /> {needsReview ? "Review request" : "Send"}</>
 							)}
@@ -377,8 +406,9 @@ export const Compose = function ({ w, send, app, personalFor, data, task, busy, 
 			{hostError && <small>Couldn’t check other desktops. D3 will check again.</small>}
 			{!command && connection}
 			{reviewAsk && <Modal title="Review request" close={() => setReviewAsk("")}>
-				<p>Send this request and the selected inputs to <b>{provider?.description}</b>.
-					Included entries can contain hidden information. Changes need separate approval.</p>
+				{!sameProvider && <p>The provider or desktop has changed. Check the destination and previous messages.</p>}
+				<p>Send this request and its context to <b>{provider?.description}</b>.
+					{!!contexts.length && " Included entries can contain hidden information. Changes need separate approval."}</p>
 				<div className="quote">{prompt}</div>
 				<ProviderDetails provider={provider} />
 				<HistoryPreview history={history} />
@@ -390,7 +420,7 @@ export const Compose = function ({ w, send, app, personalFor, data, task, busy, 
 				</>}
 				<Audience w={w} />
 				{askScope !== reviewAsk && <p className="danger">This request changed. Close and review again.</p>}
-				<button className="primary" disabled={busy || !!pause || !!invalid || askScope !== reviewAsk} onClick={run}>Allow once</button>
+				<button className="primary" disabled={busy || !!pause || !!invalid || askScope !== reviewAsk} onClick={run}>Send request</button>
 			</Modal>}
 			{review && (
 				<Modal

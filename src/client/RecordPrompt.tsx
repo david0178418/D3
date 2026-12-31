@@ -188,7 +188,7 @@ const PromptDialog = function ({ item, w, reload, close }: Props & { close: () =
 								disabled={!model || !prompt.trim() || (edit && !writable)}
 								onClick={prepare}
 							>
-								<ShieldCheck /> Review
+								<ShieldCheck /> Review records
 							</button>
 						</div>
 					)}
@@ -260,7 +260,7 @@ const PromptDialog = function ({ item, w, reload, close }: Props & { close: () =
 					{stale && <p className="danger">The workspace or provider changed. Go back and review again.</p>}
 					<div className="row">
 						<button className="primary" disabled={!!pause || stale} onClick={ask}>
-							<ShieldCheck /> Allow once
+							<ShieldCheck /> {edit ? "Suggest changes" : "Send question"}
 						</button>
 						<button onClick={reset}>Back</button>
 						<button onClick={close}>Cancel</button>

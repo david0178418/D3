@@ -107,6 +107,7 @@ export type Job =
 			requestIndex: number
 			apps?: ApprovedApp[]
 			createApp?: boolean
+			autoBuild?: boolean
 			templateDraft?: Task["templateDraft"]
 			revisionTarget?: string
 			attachments?: Attachment[]

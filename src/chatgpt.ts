@@ -1,3 +1,4 @@
+import type { Preview } from "./chatgpt-progress"
 import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { z } from "zod"
@@ -85,7 +86,9 @@ const pauseOnLimit = function (error: unknown): never {
 	throw error
 }
 
-export const chatgptInfer = async function (instructions: string, content: string, signal: AbortSignal, images: string[] = []) {
+export const chatgptInfer = async function (
+	instructions: string, content: string, signal: AbortSignal, images: string[] = [], preview?: Preview,
+) {
 	const menu = chatgptStatus(false)
 	const { selected: model, effort } = menu
 	if (images.length && !selectedModel(menu)?.vision)
@@ -101,7 +104,7 @@ export const chatgptInfer = async function (instructions: string, content: strin
 				...images.map(image_url => ({ type: "input_image", image_url, detail: "auto" })),
 			] : content }],
 		})
-		return await readReply(response, signal)
+		return await readReply(response, signal, preview)
 	} catch (error) {
 		signal.throwIfAborted()
 		pauseOnLimit(error)

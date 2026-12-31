@@ -1,6 +1,7 @@
 import { useState } from "react"
 import { isCloud } from "../providers"
 import type { Task } from "../shared"
+import { starterTemplates } from "../template-starters"
 import type { TemplateDraft } from "../templates"
 import { reviewedHistory } from "../conversation"
 import { type Panel } from "./api"
@@ -19,8 +20,11 @@ export const CustomizeTemplate = function ({ task, draft, w, busy, reload, send 
 	const historyThrough = task?.messages.length ?? 0
 	const contents = { design: draft.design, examples: draft.examples, entries: draft.entries }
 	const scope = JSON.stringify([w.revision, provider?.target, contents, prompt, historyThrough])
+	const starter = starterTemplates.find(template => template.id === draft.source?.id)
+	const needsReview = !!task || !starter || !!draft.entries.length ||
+		JSON.stringify(contents) !== JSON.stringify({ design: starter.design, examples: starter.examples, entries: [] })
 	const submit = async function () {
-		if (!provider || busy || pause || scope !== review) return
+		if (!provider || busy || pause || (needsReview && scope !== review)) return
 		const result = await send({
 			op: "run", task: task?.id, prompt, templateDraft: draft, revision: w.revision,
 			request: isCloud(model)
@@ -44,7 +48,7 @@ export const CustomizeTemplate = function ({ task, draft, w, busy, reload, send 
 		{available && <div className="row controls">
 			{picker}
 			<button className="primary" disabled={!provider || busy || !!pause || !prompt.trim()}
-				onClick={() => setReview(scope)}>Ask D3</button>
+				onClick={() => needsReview ? setReview(scope) : submit()}>{needsReview ? "Review draft" : "Ask D3"}</button>
 		</div>}
 		{settings}
 		{connection}
@@ -59,7 +63,7 @@ export const CustomizeTemplate = function ({ task, draft, w, busy, reload, send 
 				<pre className="app-payload">{JSON.stringify(contents, null, 2)}</pre>
 			</details>
 			{review !== scope && <p className="danger">The draft or provider changed. Close and review again.</p>}
-			<button className="primary" disabled={!!pause || busy || review !== scope} onClick={submit}>Allow once</button>
+			<button className="primary" disabled={!!pause || busy || review !== scope} onClick={submit}>Revise draft</button>
 		</Modal>}
 	</section>
 }

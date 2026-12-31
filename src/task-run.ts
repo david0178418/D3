@@ -49,7 +49,7 @@ export const finish = function (
 			const requestIndex = task.messages.length - 2
 			task.steps = [...(task.steps ?? []), ...output.steps.map(step =>
 				request?.attachments?.length ? { ...step, requestIndex } : step)]
-			task.activity.push("Prepared changes for review")
+			task.activity.push("Prepared actions for review")
 		} else task.activity.push("clarify" in output ? "Asked a question" : "Answered")
 	}
 	task.updated = now
@@ -136,6 +136,8 @@ export const begin = function (
 		open: task.id,
 		job: {
 			id: task.id, ...input,
+			autoBuild: a.autoBuild && !a.source && !a.templateDraft && !attachments && !apps?.length &&
+				!history?.messages.some(m => m.role === "guest"),
 			requestIndex: task.messages.length - 1,
 			templateDraft: a.templateDraft,
 			model: request.model,

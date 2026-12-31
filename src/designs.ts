@@ -145,3 +145,10 @@ export const verifyDesigns = function (state: Catalog, designs?: Design[]) {
 	if (JSON.stringify(actual) !== JSON.stringify(designs))
 		throw new Denied("A selected design changed or became unavailable. Review the request again without it.")
 }
+
+// Direct generation can use bundled starters. Workspace designs stay
+// behind the review that lists their individual descriptions.
+export const starterGuidance = function (prompt: string) {
+	const designs = findDesigns({ items: [] }, prompt).map(option => option.id)
+	return { selectSkills: !freshStart(prompt), designs }
+}

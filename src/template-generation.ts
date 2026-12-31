@@ -1,6 +1,6 @@
 import { validateProgram } from "./program-validation"
 import { z } from "zod"
-import { askModel, outputFormat } from "./agent"
+import { askModel, outputFormat, type ModelProgress } from "./agent"
 import { instructions, storageGuide } from "./generation"
 import { fieldsFor, withDefaults, type AppRow, type Values } from "./applications"
 import type { History } from "./conversation"
@@ -97,6 +97,7 @@ export const reviseDraft = function (original: TemplateDraft, response: unknown)
 }
 
 type Request = {
+	progress?: (event: ModelProgress) => void
 	prompt: string; history?: History; model: string; signal: AbortSignal; activity: (event: string) => void
 }
 export const customizeTemplate = async function (draft: TemplateDraft, input: Request) {

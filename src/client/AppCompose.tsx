@@ -1,5 +1,5 @@
 import { currentContext } from "../request-context"
-import { findDesigns, freshStart } from "../designs"
+import { findDesigns, freshStart, starterGuidance } from "../designs"
 import { Audience } from "./AppIcons"
 import { submitModel, useModelPause } from "./connection"
 import { ProviderDetails, type AIProvider } from "./RemoteAI"
@@ -249,7 +249,7 @@ const Suggestions = function ({
 						<button onClick={() => running.current?.abort()}>Stop search</button>
 					) : (
 						<button disabled={!!pause || !ids.length} onClick={suggest}>
-							Allow once and suggest
+							Send selected details and suggest
 						</button>
 					)}
 				</>
@@ -378,6 +378,7 @@ export const AppInputs = function ({ w, provider, inputs, change, request, app, 
 
 export type Build = Extract<Action, { op: "build" }>
 type Review = {
+	compact?: boolean
 	provider: AIProvider
 	w: Workspace
 	request: Build
@@ -387,7 +388,7 @@ type Review = {
 	busy: boolean
 }
 
-export const AppReview = function ({ w, provider, request, history, app, approve, busy }: Review) {
+export const AppReview = function ({ w, provider, request, history, app, approve, busy, compact }: Review) {
 	const [selectSkills, setSelectSkills] = useState(!freshStart(request.prompt))
 	const [excluded, setExcluded] = useState<string[]>([])
 	const task = w.items.find(i => i.kind === "task" && i.id === request.task)
@@ -402,6 +403,21 @@ export const AppReview = function ({ w, provider, request, history, app, approve
 		return <p className="danger">{e instanceof Error ? e.message : "Check your inputs before continuing."}</p>
 	}
 	const { sources, previous } = context
+	if (compact && previous) {
+		const guidance = starterGuidance(request.prompt)
+		return <>
+			<small>Generate a proposal with {provider.description}. This sends the current code, fields,
+				recent messages and {sources.reduce((n, source) => n + source.records.length, 0)} sample entries.
+				You’ll review the result before applying changes.</small>
+			<details>
+				<summary>View revision inputs</summary>
+				<pre className="app-payload">{JSON.stringify({ previous, sources, history }, null, 2)}</pre>
+			</details>
+			<button className="primary" disabled={busy} onClick={() => approve(guidance.selectSkills, guidance.designs)}>
+				Generate proposal
+			</button>
+		</>
+	}
 	const owner = w.items.find((item) => item.id === request.personalFor)
 	const sharedRecords =
 		(owner?.kind === "application" && owner.received) ||
@@ -478,7 +494,7 @@ export const AppReview = function ({ w, provider, request, history, app, approve
 						? "Both views stay together in your workspace. The original view stays in place."
 						: "This app stays in Apps if you delete this conversation."}
 			</p>
-			<small>File contents and side chats stay out of this model request. This approval covers one build.</small>
+			<small>File contents and side chats stay out of this build request.</small>
 			{selectSkills && (
 				<small>
 					D3 may send your request, built-in guides and the design descriptions below to this model
@@ -512,7 +528,7 @@ export const AppReview = function ({ w, provider, request, history, app, approve
 				</label>
 			</details>
 			<button className="primary" disabled={busy} onClick={() => approve(selectSkills, selectSkills ? ids : [])}>
-				<ShieldCheck /> {request.personalFor && !previous ? "Allow once and add view" : "Allow once"}
+				<ShieldCheck /> {previous ? "Generate proposal" : request.personalFor ? "Add view" : "Build app"}
 			</button>
 		</>
 	)
