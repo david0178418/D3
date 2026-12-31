@@ -1,3 +1,4 @@
+import { AppViewport, ExpandApp, WorkspaceFullscreen } from "./Fullscreen"
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { createPortal } from "react-dom"
 import type { Mutation } from "../applications"
@@ -66,6 +67,7 @@ const Frame = function ({ copy, entry, chain = [], embedded, allowed, changed }:
 	allowed?: Map<string, boolean>; changed: () => void
 }): ReactNode {
 	const [error, setError] = useState("")
+	const [expanded, expand] = useState(false)
 	const content = copy.contents.find((c) => c.key === entry.key)
 	if (!content) return <p>This item isn’t saved on this device. Reconnect to load it.</p>
 	if (chain.includes(entry.id) || chain.length >= 6) return <p>Nested view unavailable.</p>
@@ -110,7 +112,10 @@ const Frame = function ({ copy, entry, chain = [], embedded, allowed, changed }:
 	return <>
 		{repair && <p>The owner changed the app’s fields. Your personal view is saved.
 			Review it below before using it with the updated records.</p>}
-		{isolated}
+		{isolated && !chain.length ? <>
+			<ExpandApp expand={() => expand(true)} />
+			<AppViewport active={expanded} exit={() => expand(false)}>{isolated}</AppViewport>
+		</> : isolated}
 		{rows && inputs.map((input) => <div key={input.name}>
 			{inputs.length > 1 && <h3>{input.name === "self" ? entry.title : input.name}</h3>}
 			<Records fields={input.fields} input={input} inputs={inputs} mutate={mutate} />
@@ -254,6 +259,7 @@ export const GuestWorkspace = function ({ workspace, invite }: { workspace: stri
 			</form>
 		</section>}
 		{copy && copy.access.length > 0 && <>
+			<WorkspaceFullscreen />
 			<InstallHelp />
 			{copy.catalog.length > 1 && <select value={copy.last} onChange={(e) => choose(e.target.value)}>
 				{copy.catalog.map((entry) => <option key={entry.key} value={entry.key}>

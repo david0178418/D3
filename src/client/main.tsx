@@ -1,3 +1,4 @@
+import { WorkspaceFullscreen } from "./Fullscreen"
 import { GuestSwitcher, GuestWorkspace } from "./GuestWorkspace"
 import { ManagedSignIn } from "./Managed"
 import { DesktopSetup, WorkspaceSwitcher, InstallHelp, Welcome } from "./Companion"
@@ -612,6 +613,7 @@ const App = function () {
 								<X />
 							</button>
 						</div>
+						<WorkspaceFullscreen done={() => setMenu(false)} />
 						<WorkspaceSwitcher w={w} busy={busy} />
 						<GuestSwitcher />
 						<button className="primary" onClick={() => open("", "New conversation")}>

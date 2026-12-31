@@ -641,3 +641,51 @@ main.open-app:has(.with-side) {
 .turn-stage small {
 	display: block;
 }
+
+button.workspace-fullscreen,
+button.expand-app {
+	display: none;
+}
+@media (max-width: 930px) {
+	button.workspace-fullscreen,
+	button.expand-app {
+		display: inline-flex;
+	}
+	.expand-app {
+		flex: none;
+		padding: 10px;
+		align-self: center;
+	}
+}
+:fullscreen button.workspace-fullscreen {
+	display: inline-flex;
+}
+.fullscreen-app > .app-close {
+	display: none;
+}
+body:has(.fullscreen-app) {
+	overflow: hidden;
+}
+.stack.fullscreen-app {
+	position: fixed;
+	inset: 0;
+	z-index: 10;
+	background: white;
+	border: 0;
+	border-radius: 0;
+	padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+	overflow: auto;
+	overscroll-behavior: contain;
+	gap: 0;
+}
+.fullscreen-app > .exit-app {
+	position: sticky;
+	top: 0;
+	z-index: 1;
+	align-self: flex-end;
+	font-size: 13px;
+	color: var(--teal);
+}
+.fullscreen-app > .isolated-bounds {
+	flex: 1 0 auto;
+}

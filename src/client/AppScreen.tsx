@@ -1,3 +1,4 @@
+import { AppViewport, ExpandApp, WorkspaceFullscreen } from "./Fullscreen"
 import { useContext, useState, type ReactNode } from "react"
 import {
 	ArrowLeft, ChevronRight, Clock3, Ellipsis, History, MessageSquarePlus, Pencil, Search,
@@ -128,6 +129,7 @@ export const AppScreen = function ({ item, initialView, pin, search, ask, ...pro
 	const { w, busy, open, reload, send } = props
 	const offline = useContext(OfflineContext)
 	const root = isRoot(item) ? item : undefined
+	const [expanded, expand] = useState(false)
 	const [chosen, select] = useState(initialView || root?.preferredView || root?.defaultView || root?.id)
 	const [mode, setMode] = useState<Mode>()
 	const [dialog, setDialog] = useState<"identify" | "delete" | "snooze">()
@@ -176,6 +178,7 @@ export const AppScreen = function ({ item, initialView, pin, search, ask, ...pro
 				<div className="row app-name">
 					<AppIcon icon={iconName(item)} />
 					<h1 className="grow" title={item.title}>{item.title}</h1>
+					{view && <ExpandApp expand={() => expand(true)} />}
 					<button className={"d3-button" + (shared ? " is-shared" : "")} onClick={() => switchMode(view && root ? "ask" : "more")}>D3</button>
 				</div>
 				{root && views.length + Number(!root.defaultView) > 1 && <label className="view-switcher">
@@ -197,9 +200,9 @@ export const AppScreen = function ({ item, initialView, pin, search, ask, ...pro
 				<button onClick={() => send({ op: "life", id: item.id, action: "reopen" })}>End snooze</button>
 			</div>}
 			{root && replica && <SyncStatus id={root.id} replica={replica} send={send} />}
-			{view ? <div className="card stack app-body">
+			{view ? <AppViewport className="card app-body" active={expanded} exit={() => expand(false)}>
 				<LiveView key={view.id} apps={[view]} w={w} reload={reload} />
-			</div> :
+			</AppViewport> :
 				<div className="card stack">
 					<p>{offline ? "This view isn’t saved here. Reconnect to open it." : "This view is unavailable."}</p>
 					<div className="row">
@@ -244,6 +247,7 @@ export const AppScreen = function ({ item, initialView, pin, search, ask, ...pro
 						<div className="panel-routes stack">
 							<QuickNav open={(id, page) => { setMode(undefined); open(id, page) }} />
 							<div className="row controls">
+								<WorkspaceFullscreen done={() => setMode(undefined)} />
 								<button onClick={search}><Search /> Search all work</button>
 								<button onClick={() => open("", "Settings")}><Settings /> Settings</button>
 							</div>
