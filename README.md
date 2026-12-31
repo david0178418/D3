@@ -4,7 +4,7 @@ Turn a request into an app you can use again. Record observations, track spendin
 
 D3 is a preview for small personal workspaces. Start with the desktop. Find packaged builds and their companion link in [GitHub releases](https://github.com/david0178418/D3/releases), or [build from source](#build-from-source). Local use and private network pairing work without a D3 account.
 
-**This pre-release uses a new workspace format.** The 0.6.0 desktop package defaults to `~/.local/share/d3-preview-0.6`. Source builds and explicit overrides keep their existing paths. Use a fresh, private `D3_HOME` for those and a separate browser profile for the companion. Quit the previous version before launching the preview. There is no migration from earlier previews. Finish syncing older edits with the matching old client and keep the original data directory and private exports. Use this build on all participating desktops and browsers, pair again and issue new invitations.
+**This pre-release uses a new workspace format.** The 0.7.0 desktop package defaults to `~/.local/share/d3-preview-0.7`. Source builds and explicit overrides keep their existing paths. Use a fresh, private `D3_HOME` for those and a separate browser profile for the companion. Quit the previous version before launching the preview. There is no migration from earlier previews. Finish syncing older edits with the matching old client and keep the original data directory and private exports. Use this build on all participating desktops and browsers, pair again and issue new invitations.
 
 ## Try an example
 
@@ -310,7 +310,7 @@ An ordinary JSON export remains a separate readable archive.
 
 ## Storage and current limits
 
-Back up `~/.local/share/d3-preview-0.6` for the packaged 0.6.0 preview. The stable desktop and source builds default to `~/.local/share/d3`. An explicit `D3_HOME` takes precedence for all builds. Set `D3_HOME` to a dedicated private directory for a separate installation and `D3_PORT` to change the loopback port. Run one host per data directory. Protect the desktop account, disk and backups.
+Back up `~/.local/share/d3-preview-0.7` for the packaged 0.7.0 preview. The stable desktop and source builds default to `~/.local/share/d3`. An explicit `D3_HOME` takes precedence for all builds. Set `D3_HOME` to a dedicated private directory for a separate installation and `D3_PORT` to change the loopback port. Run one host per data directory. Protect the desktop account, disk and backups.
 
 - `desktop.sqlite` identifies the installation and tracks its workspace catalog and pairings. `desktop-settings.json`, `managed.json` and `providers/` contain local preferences or private connection data.
 - The original workspace stays in place under `workspace.sqlite`, `files/` and `workspaces/`. Additional workspaces use separate directories under `replicas/`. Desktop databases retain receipts and checkpoints for safe retries and grow with use.

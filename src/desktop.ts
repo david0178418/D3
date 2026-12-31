@@ -13,7 +13,7 @@ const silent = restoreLogin(process.argv) || process.argv.includes("--d3-backgro
 
 // A manual preview must never open the stable installation by default.
 if (app.isPackaged && prerelease && !process.env.D3_HOME)
-	process.env.D3_HOME = join(app.getPath("home"), ".local/share/d3-preview-0.6")
+	process.env.D3_HOME = join(app.getPath("home"), ".local/share/d3-preview-0.7")
 
 // Scope the single-instance lock to the workspace so separate D3_HOME hosts still work.
 if (process.env.D3_HOME) {
