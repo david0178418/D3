@@ -1,13 +1,14 @@
-**0.6.0 is a manual-install preview.** Keep your 0.5.0 installation and data. Finish syncing pending edits with the matching old client before switching. Quit D3 from the tray and save the new download in a separate folder. Run one version at a time.
+**0.7.0 is a manual-install preview.** It uses a new workspace format. There is no migration from the published 0.6.0 preview or 0.5.0. Keep your existing installation, browser profile, data and private backups. Quit D3 from the tray before switching versions.
 
-The packaged preview starts a separate workspace in `~/.local/share/d3-preview-0.6`. If you set `D3_HOME`, unset it or choose a new empty directory. Use a separate browser profile, pair devices again and create new invitations. There is no migration from earlier previews. Keep the original browser profile and private backups. The 0.6.0 companion cannot sync with 0.5.0 desktops.
+The packaged preview starts a separate workspace in `~/.local/share/d3-preview-0.7`. If you set `D3_HOME`, unset it or choose a fresh private directory. The preview companion now requires protocol 4 and data format 6. Use a separate browser profile if you used the earlier format. Keep any unsynced edits in the original profile. Pair devices again and issue new invitations for the new workspace.
 
 ## What's new
 
-- Find your apps in **Apps** even after deleting the conversation that created them. Star favorites and switch between named views.
-- Start a fresh conversation or use **Ask D3** inside an app to ask about it or propose changes.
-- Try Grocery Lists and To-do List with example data, customize a template privately or create an independent copy.
-- Review changes to an existing app, keep its records and recover earlier layouts. Review conflicting edits after reconnecting.
+- Ask for an independent app in a private workspace and D3 can build it in one conversation turn. Review private inputs and proposed edits before applying changes.
+- Follow live ChatGPT replies, commentary when available, app generation stages and elapsed time. Stop a request while it runs.
+- Start a conversation from the simplified composer. Find model settings and optional design review under **Advanced**.
+- Save uploads as reusable apps without sending them to AI. Try starter views and reuse saved files in later requests.
+- See a clear version mismatch message when a desktop and companion cannot sync. D3 also handles complete ChatGPT streams that arrive without a content type.
 
 ## Install
 
