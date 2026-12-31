@@ -241,7 +241,7 @@ const Running = function (props: Props & { stop: (reason: string) => void }) {
 				</div>
 			))}
 			{!props.embedded && (
-				<div className="row controls">
+				<div className={ready ? "row controls app-close" : "row controls"}>
 					{!ready && <small>Opening…</small>}
 					<button onClick={() => stop("")}>Close app</button>
 				</div>
